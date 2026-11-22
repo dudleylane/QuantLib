@@ -17,7 +17,10 @@
  FOR A PARTICULAR PURPOSE.  See the license for more details.
 */
 
+#include <ql/math/expm1.hpp>
 #include <ql/pricingengines/asian/analytic_discr_geom_av_price_heston.hpp>
+#include <cmath>
+#include <limits>
 #include <utility>
 
 namespace QuantLib
@@ -189,8 +192,27 @@ namespace QuantLib
                 omega_kp1 = omega_tilde(s, w, k + 1, kStar, n, tauK);
             }
 
-            std::complex<Real> ratio = F_tilde(z_kp1, omega_kp1, dTauk) / F(z_kp1, omega_kp1, dTauk);
-            std::complex<Real> result = omega_k + kappa_ / pow(sigma_, 2) - 2.0 * ratio / pow(sigma_, 2);
+            // kappa / sigma^2 - 2 F~ / (F sigma^2) = [w' cosh x + (2z - kappa w') sinh(x) / temp] / F, w' = omega_kp1,
+            // with no 1 / sigma^2 left (#384). Where |x| >= 1e-4, the numerator and F are both taken times e^-x, from
+            // e^-2x - 1 without cancellation; below, from F's series.
+            const std::complex<Real> temp = std::sqrt(kappa_ * kappa_ - 2.0 * z_kp1 * sigma_ * sigma_);
+            const std::complex<Real> x = 0.5 * dTauk * temp;
+            const std::complex<Real> c = kappa_ - omega_kp1 * sigma_ * sigma_, d = 2.0 * z_kp1 - kappa_ * omega_kp1;
+            std::complex<Real> num, den;
+            if (std::norm(x) < 1e-8)
+            {
+                const std::complex<Real> S = 0.5 * dTauk * (1.0 + x * x / 6.0), ch = std::cosh(x);
+                num = omega_kp1 * ch + d * S;
+                den = ch + c * S;
+            }
+            else
+            {
+                const std::complex<Real> em = expm1(-2.0 * x), ce = 1.0 + 0.5 * em, se = -0.5 * em / temp;
+                num = omega_kp1 * ce + d * se;
+                den = ce + c * se;
+            }
+            // den, e^-2x where c = -temp, can round to 0 there once e^-2x is lost against 1; the quotient's limit is w'
+            std::complex<Real> result = omega_k + (den == 0.0 ? omega_kp1 : num / den);
 
             // Store this value in our mutable lookup map
             omegaTildeLookupTable_[k] = result;
@@ -214,20 +236,46 @@ namespace QuantLib
         Size n = t_n.size();
         std::complex<Real> aTerm = a(s, w, t, T, kStar, t_n);
         std::complex<Real> omegaTerm = v0_ * omega_tilde(s, w, kStar, kStar, n, tauK);
-        Real term3 = kappa_ * kappa_ * theta_ * (T - t) / pow(sigma_, 2);
 
-        std::complex<Real> summation = 0.0;
+        // term3 - term4, kappa^2 theta (T - t) / sigma^2 - (2 kappa theta / sigma^2) sum log F, an interval at a time:
+        // (2 kappa theta / sigma^2)(kappa dTau / 2 - log F), with log F = x + log(1 + q), q = (c - temp) e^-x sinh(x) /
+        // temp and c - temp = sigma^2 [2z / (kappa + temp) - w'], is 2 kappa theta z dTau / (kappa + temp) - (2 kappa
+        // theta / sigma^2) log(1 + q). q is of order sigma^2, so no two terms of order 1 / sigma^2 cancel (#384). The
+        // log takes the branch of the principal log of F.
+        std::complex<Real> sum34 = 0.0;
         for (Size i = kStar + 1; i <= n + 1; i++)
         {
             Real dTau = tauK[i] - tauK[i - 1];
             std::complex<Real> z_k = z(s, w, i, n);
             std::complex<Real> omega_tilde_k = omega_tilde(s, w, i, kStar, n, tauK);
 
-            summation += std::log(F(z_k, omega_tilde_k, dTau));
+            const std::complex<Real> temp = std::sqrt(kappa_ * kappa_ - 2.0 * z_k * sigma_ * sigma_);
+            const std::complex<Real> x = 0.5 * dTau * temp, c = kappa_ - omega_tilde_k * sigma_ * sigma_;
+            const std::complex<Real> kpt = kappa_ + temp;
+            const bool small = std::norm(x) < 1e-8;
+            // e^-x sinh(x) / temp, from F's series where |x| < 1e-4
+            const std::complex<Real> se =
+                small ? std::exp(-x) * (0.5 * dTau) * (1.0 + x * x / 6.0) : -0.5 * expm1(-2.0 * x) / temp;
+            std::complex<Real> l1;
+            if (!small && 1.0 + c / temp == 0.0)
+                l1 = -2.0 * x; // F = e^-x
+            else
+            {
+                const std::complex<Real> q = kpt == 0.0 ? -omega_tilde_k : 2.0 * z_k / kpt - omega_tilde_k;
+                l1 = log1p(sigma_ * sigma_ * q * se);
+            }
+            const std::complex<Real> zPart =
+                kpt == 0.0 ? std::complex<Real>(0.0) : 2.0 * kappa_ * theta_ * z_k * dTau / kpt;
+            // The branch is the principal log of F as written: m turns of 2 pi between it and x + log(1 + q). Where
+            // that F has overflowed, its log's angle no longer follows F's, so m isn't known and no value is returned.
+            const std::complex<Real> f = F(z_k, omega_tilde_k, dTau);
+            if (!std::isfinite(f.real()) || !std::isfinite(f.imag()))
+                return {std::numeric_limits<Real>::quiet_NaN(), std::numeric_limits<Real>::quiet_NaN()};
+            const Real m = std::round((std::log(f).imag() - x.imag() - l1.imag()) / (2.0 * M_PI));
+            sum34 += zPart - 2.0 * kappa_ * theta_ * (l1 + std::complex<Real>(0.0, 2.0 * M_PI * m)) / (sigma_ * sigma_);
         }
-        std::complex<Real> term4 = 2 * kappa_ * theta_ * summation / pow(sigma_, 2);
 
-        return std::exp(aTerm + omegaTerm + term3 - term4);
+        return std::exp(aTerm + omegaTerm + sum34);
     }
 
     void AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::calculate() const

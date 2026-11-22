@@ -54,6 +54,15 @@ namespace QuantLib
         Geometric Asian Option Prices", B. Kim, J. Kim, J. Kim & I. S. Wee,
         Bull. Korean Math. Soc. 53, 733-749 (2016)
 
+        The exponent of Phi is formed without the published terms in
+        1/sigma^2, which grow and cancel as the volatility of variance
+        sigma falls: the recursion for omega tilde (Equation 19), and
+        kappa^2 theta (T - t) / sigma^2 against the sum of the logs of
+        F, are recast so that neither forms them (#384). Terms in
+        1/sigma remain, so rounding still grows as sigma falls. Where
+        an interval's F, as published, isn't finite, the branch of its
+        log can't be followed, and the price is NaN (#392).
+
         \ingroup asianengines
 
         \test
