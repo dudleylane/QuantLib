@@ -162,8 +162,9 @@ namespace QuantLib
            of valuation dates, a front and back stub will do. However notice
            that if the global evaluation date moves forward it might run past
            the front stub of valuation dates we build here (which incorporates
-           a grace period of 7 business after the evaluation date). This will
-           lead to false coupon projections (see the warning the class header). */
+           a grace period of 7 business after the evaluation date). From the
+           fixing date of the period between the stubs on, the pricers take the
+           dense dates instead (see pricingDates()). */
 
         if (telescopic)
         {

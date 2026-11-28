@@ -38,6 +38,7 @@
 #include <ql/termstructures/volatility/optionlet/constantoptionletvol.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
 #include <ql/termstructures/yield/forwardcurve.hpp>
+#include <ql/termstructures/yield/oisratehelper.hpp>
 #include <ql/termstructures/yield/zerocurve.hpp>
 #include <ql/time/calendars/target.hpp>
 #include <ql/time/calendars/unitedstates.hpp>
@@ -4286,6 +4287,214 @@ BOOST_AUTO_TEST_CASE(testSpreadCompoundedDailySplitOverTheRatePeriod)
     for (Date d(2, March, 2026); d < Date(1, July, 2026); d = TARGET().advance(d, 1, Days))
         target->addFixing(d, 0.03);
     checkAllOnTarget();
+}
+
+BOOST_AUTO_TEST_CASE(testTelescopicValueDatesPastTheFrontStub)
+{
+    BOOST_TEST_MESSAGE("Testing overnight coupons with telescopic value dates priced past their front stub...");
+
+    const WeekendsOnly calendar;
+    const Actual360 dayCounter;
+    RelinkableHandle<YieldTermStructure> curve;
+    const auto index = ext::make_shared<OvernightIndex>("T447", 0, USDCurrency(), calendar, dayCounter, curve);
+    const Handle<OptionletVolatilityStructure> vol(
+        ext::make_shared<ConstantOptionletVolatility>(0, calendar, Following, 0.20, dayCounter));
+    const Real nominal = 10000.0;
+    const Date start(1, October, 2026), end(20, November, 2026);
+
+    // the pricers: the one the coupon gives itself, or the approximation for an averaged coupon, the Black pricer,
+    // and the arithmetic pricer without its approximation
+    enum PricerKind
+    {
+        Plain,
+        Black,
+        Exact
+    };
+    // a coupon with telescopic value dates and the same coupon with dense ones, built on the same day
+    struct Pair
+    {
+        ext::shared_ptr<OvernightIndexedCoupon> telescopic, dense;
+        PricerKind pricer;
+        std::string what;
+    };
+    const auto makePair = [&](RateAveraging::Type averaging, Natural lookbackDays, Natural lockoutDays,
+                              bool observationShift, PricerKind pricer)
+    {
+        Pair p;
+        for (bool telescopic : {true, false})
+        {
+            auto coupon = ext::make_shared<OvernightIndexedCoupon>(end, nominal, start, end, index, 1.0, 0.0, Date(),
+                                                                   Date(), dayCounter, telescopic, averaging,
+                                                                   lookbackDays, lockoutDays, observationShift);
+            if (pricer == Black)
+                coupon->setPricer(makeBlackOvernightPricer(averaging, vol));
+            else if (averaging == RateAveraging::Simple)
+                coupon->setPricer(ext::make_shared<ArithmeticAveragedOvernightIndexedCouponPricer>(pricer == Plain));
+            (telescopic ? p.telescopic : p.dense) = coupon;
+        }
+        p.pricer = pricer;
+        std::ostringstream what;
+        what << (averaging == RateAveraging::Compound ? "compounded" : "averaged") << ", built on "
+             << Settings::instance().evaluationDate() << ", lookback "
+             << (lookbackDays == Null<Natural>() ? index->fixingDays() : lookbackDays) << ", lockout " << lockoutDays
+             << (observationShift ? ", observation shift" : "")
+             << (pricer == Black                    ? ", on the Black pricer" :
+                 pricer == Exact                    ? ", on the arithmetic pricer" :
+                 averaging == RateAveraging::Simple ? ", on the approximation" :
+                                                      "");
+        p.what = what.str();
+        return p;
+    };
+
+    // fixings of 2 % on 1 October 2026, changing by 0.05 % a business day, stored up to today, or to the day before
+    const auto storeFixings = [&](const Date& from, const Date& today, bool storeToday)
+    {
+        index->clearFixings();
+        for (Date d = from; d < today || (storeToday && d == today); d = calendar.advance(d, 1, Days))
+            index->addFixing(d, 0.02 + 0.0005 * calendar.businessDaysBetween(start, d));
+    };
+
+    // On each pricer, a coupon with telescopic value dates has the rate and accrued amounts, and the caps and floors on
+    // its rate and on each day's, of the same coupon with dense ones: to the bit, but for accrued amounts inside the
+    // period between its stubs before that period's fixing is due, which are worked out otherwise.
+    const auto check = [&](const Pair& p, bool dueBetweenTheStubs)
+    {
+        BOOST_TEST_CONTEXT(p.what << ", today " << Settings::instance().evaluationDate())
+        {
+            CHECK_OIS_COUPON_RESULT("rate", p.telescopic->rate(), p.dense->rate(), 0.0);
+            const Real accruedTolerance = dueBetweenTheStubs ? 0.0 : 1e-9;
+            for (const Date& d : {Date(15, October, 2026), Date(2, November, 2026), Date(19, November, 2026)})
+            {
+                BOOST_TEST_CONTEXT("accrued to " << d)
+                {
+                    CHECK_OIS_COUPON_RESULT("accrued amount", p.telescopic->accruedAmount(d), p.dense->accruedAmount(d),
+                                            accruedTolerance);
+                }
+            }
+            if (p.pricer != Black)
+                return;
+            for (bool daily : {false, true})
+            {
+                for (bool capped : {true, false})
+                {
+                    const Rate cap = capped ? 0.0255 : Null<Rate>(), floor = capped ? Null<Rate>() : 0.0235;
+                    CappedFlooredOvernightIndexedCoupon cfTelescopic(p.telescopic, cap, floor, false, daily);
+                    cfTelescopic.setPricer(p.telescopic->pricer());
+                    CappedFlooredOvernightIndexedCoupon cfDense(p.dense, cap, floor, false, daily);
+                    cfDense.setPricer(p.dense->pricer());
+                    BOOST_TEST_CONTEXT((capped ? "capped" : "floored") << (daily ? " day by day" : ""))
+                    {
+                        CHECK_OIS_COUPON_RESULT("capped or floored rate", cfTelescopic.rate(), cfDense.rate(), 0.0);
+                    }
+                }
+            }
+        }
+    };
+
+    // Built on Tuesday 1 September 2026, the coupons from Thursday 1 October to Friday 20 November 2026 have telescopic
+    // value dates on the fixing days from 1 to 12 October and on 19 and 20 November; under observation shift with a
+    // lookback of 2 days, the period between the stubs has its fixing on 8 October.
+    Settings::instance().evaluationDate() = Date(1, September, 2026);
+    std::vector<Pair> pairs;
+    for (PricerKind pricer : {Plain, Black})
+    {
+        pairs.push_back(makePair(RateAveraging::Compound, Null<Natural>(), 0, false, pricer));
+        pairs.push_back(makePair(RateAveraging::Compound, Null<Natural>(), 2, false, pricer));
+        pairs.push_back(makePair(RateAveraging::Compound, 2, 0, true, pricer));
+    }
+    for (PricerKind pricer : {Plain, Black, Exact})
+        pairs.push_back(makePair(RateAveraging::Simple, Null<Natural>(), 0, false, pricer));
+
+    struct Day
+    {
+        Date today;
+        bool storeToday;
+    };
+    for (const Day& day :
+         {Day{Date(9, October, 2026), false}, Day{Date(12, October, 2026), false}, Day{Date(12, October, 2026), true},
+          Day{Date(13, October, 2026), false}, Day{Date(30, October, 2026), false}, Day{Date(19, November, 2026), true},
+          Day{Date(20, November, 2026), false}})
+    {
+        BOOST_TEST_CONTEXT((day.storeToday ? "today's fixing stored" : "today's fixing not stored"))
+        {
+            Settings::instance().evaluationDate() = day.today;
+            curve.linkTo(ext::make_shared<FlatForward>(day.today, 0.03, dayCounter, Continuous));
+            storeFixings(Date(1, September, 2026), day.today, day.storeToday);
+            for (const Pair& p : pairs)
+            {
+                const Date gapFixingDate =
+                    p.telescopic->applyObservationShift() ? Date(8, October, 2026) : Date(12, October, 2026);
+                check(p, gapFixingDate <= day.today);
+            }
+        }
+    }
+
+    // Built on Thursday 15 October 2026, the coupons' front stub runs to Monday 26 October; under observation shift,
+    // lookbacks of 5, 7 and 10 days take the fixing of the period between the stubs to 19, 15 and 12 October, so the
+    // last two are due on the day they are built. The fixings stored from 1 September follow the same rule.
+    const Date today(15, October, 2026);
+    Settings::instance().evaluationDate() = today;
+    curve.linkTo(ext::make_shared<FlatForward>(today, 0.03, dayCounter, Continuous));
+    for (bool storeToday : {false, true})
+    {
+        storeFixings(Date(1, September, 2026), today, storeToday);
+        for (Natural lookbackDays : {5u, 7u, 10u})
+        {
+            BOOST_TEST_CONTEXT((storeToday ? "today's fixing stored" : "today's fixing not stored"))
+            {
+                for (PricerKind pricer : {Plain, Black})
+                    check(makePair(RateAveraging::Compound, lookbackDays, 0, true, pricer), lookbackDays != 5);
+            }
+        }
+    }
+
+    // A helper's implied quote is the one its swap would have with dense value dates: from dates, built on 1 September
+    // 2026 and priced later, when it keeps the coupon it was built with; from a tenor under observation shift, built on
+    // 15 October 2026 to start on 19 October, when its front stub runs to 28 October and lookbacks of 9 and 10 days
+    // take the fixing of the period between its stubs to 15 and 14 October.
+    std::vector<ext::shared_ptr<YieldTermStructure>> flatCurves;
+    const auto checkHelpers = [&](const std::vector<ext::shared_ptr<OISRateHelper>>& helpers, const Date& today)
+    {
+        flatCurves.push_back(ext::make_shared<FlatForward>(today, 0.03, dayCounter, Continuous));
+        for (const auto& helper : helpers)
+            helper->setTermStructure(flatCurves.back().get());
+        CHECK_OIS_COUPON_RESULT("helper's implied quote", helpers[0]->impliedQuote(), helpers[1]->impliedQuote(), 0.0);
+    };
+    Settings::instance().evaluationDate() = Date(1, September, 2026);
+    std::vector<ext::shared_ptr<OISRateHelper>> dated;
+    for (bool telescopic : {true, false})
+        dated.push_back(
+            ext::make_shared<OISRateHelper>(start, end, 0.03, index, Handle<YieldTermStructure>(), telescopic));
+    for (const Day& day :
+         {Day{Date(9, October, 2026), false}, Day{Date(12, October, 2026), true}, Day{Date(30, October, 2026), false}})
+    {
+        Settings::instance().evaluationDate() = day.today;
+        storeFixings(Date(1, September, 2026), day.today, day.storeToday);
+        BOOST_TEST_CONTEXT("helper from dates, today " << day.today
+                                                       << (day.storeToday ? ", today's fixing stored" : ""))
+        {
+            checkHelpers(dated, day.today);
+        }
+    }
+    Settings::instance().evaluationDate() = today;
+    for (bool storeToday : {false, true})
+    {
+        storeFixings(Date(1, September, 2026), today, storeToday);
+        for (Natural lookbackDays : {9u, 10u})
+        {
+            std::vector<ext::shared_ptr<OISRateHelper>> helpers;
+            for (bool telescopic : {true, false})
+                helpers.push_back(ext::make_shared<OISRateHelper>(
+                    2, 7 * Weeks, 0.03, index, Handle<YieldTermStructure>(), telescopic, 0, Following, Annual,
+                    Calendar(), 0 * Days, 0.0, Pillar::LastRelevantDate, Date(), RateAveraging::Compound, ext::nullopt,
+                    ext::nullopt, Calendar(), lookbackDays, 0, true));
+            BOOST_TEST_CONTEXT("helper from a tenor, lookback " << lookbackDays << ", observation shift"
+                                                                << (storeToday ? ", today's fixing stored" : ""))
+            {
+                checkHelpers(helpers, today);
+            }
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

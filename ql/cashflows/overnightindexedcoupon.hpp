@@ -50,17 +50,22 @@ namespace QuantLib
         day counter, as the fixings are; its own day counter, the index's
         unless another is given, scales its amounts.
 
-        \warning telescopicValueDates optimizes the schedule for calculation speed,
-        but might fail to produce correct results if the coupon ages by more than
-        a grace period of 7 days. It is therefore recommended not to set this flag
-        to true unless you know exactly what you are doing. The intended use is
-        rather by the OISRateHelper which is safe, since it reinitialises the
-        instrument each time the evaluation date changes. A compounded coupon
-        with a nonzero spread compounded daily is priced day by day, so it
-        builds all its value dates whatever telescopicValueDates says. An
-        averaged coupon priced without the approximation, as
-        BlackAveragingOvernightIndexedCouponPricer prices it, is priced on its
-        dense dates (denseDates()) whatever telescopicValueDates says.
+        \warning telescopicValueDates optimizes the schedule for calculation
+        speed: the coupon keeps the value dates of a front stub, from the start
+        of its rate computation period to 7 business days past that start or the
+        evaluation date at construction, whichever is later, and of a back stub,
+        from the business day before its lockout, or before the period's end
+        without one, to that end. Where the two don't meet, one period runs from
+        the front stub's last value date to the back stub's first, and its
+        forecast is taken from the curve's discount factors at those dates. The
+        inspectors give the coupon's own dates. The pricers take its dense dates
+        (denseDates()), built on first use, once that period's fixing date is on
+        or before the evaluation date (pricingDates()), so an aged coupon takes
+        each fixing stored for the period; and an averaged coupon priced without
+        the approximation, as BlackAveragingOvernightIndexedCouponPricer prices
+        it, is priced on them always. A compounded coupon with a nonzero spread
+        compounded daily is priced day by day, so it builds all its value dates
+        whatever telescopicValueDates says.
     */
     class OvernightIndexedCoupon : public FloatingRateCoupon
     {
@@ -117,6 +122,18 @@ namespace QuantLib
             leave out fixing days between their front and back stubs, when they are built on first use as the
             constructor builds them without telescopic value dates */
         const Dates& denseDates() const;
+        /*! the dates the pricers take at an evaluation date: the coupon's own, unless telescopic value dates leave
+            out fixing days between their front and back stubs and the fixing date of the period between the stubs
+            is on or before the evaluation date, when its dense dates */
+        const Dates& pricingDates(const Date& evaluationDate) const
+        {
+            // Once the fixing of the period between the stubs is due, the period's fixings are taken one fixing day at
+            // a time, as without telescopic value dates; until then the period is forecast as a whole, from the curve's
+            // discount factors at its value dates, which are the dense dates' first and last there. Inline, because out
+            // of line the call takes the evaluation date's address, and compute() then reloads it at each stored
+            // fixing.
+            return gapFixingDate_ != Date() && gapFixingDate_ <= evaluationDate ? denseDates() : dates_;
+        }
         //! averaging method
         RateAveraging::Type averagingMethod() const { return averagingMethod_; }
         //! lockout days

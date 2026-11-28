@@ -135,10 +135,12 @@ namespace QuantLib
 
         const ext::shared_ptr<OvernightIndex>& index = coupon_->overnightIndex();
 
-        const auto& fixingDates = coupon_->fixingDates();
-        const auto& valueDates = coupon_->valueDates();
-        const auto& interestDates = coupon_->interestDates();
-        const auto& dt = coupon_->dt();
+        // the coupon's dense dates once the fixing between telescopic value dates' stubs is due
+        const OvernightIndexedCoupon::Dates& couponDates = coupon_->pricingDates(today);
+        const auto& fixingDates = couponDates.fixingDates;
+        const auto& valueDates = couponDates.valueDates;
+        const auto& interestDates = couponDates.interestDates;
+        const auto& dt = couponDates.dt;
         const bool applyObservationShift = coupon_->applyObservationShift();
         // with observation shift and a lookback, each fixing counted is applied for its whole period, over the
         // observation period, and the rate is annualised over the span of the periods counted
@@ -398,8 +400,9 @@ namespace QuantLib
 
         // Without the approximation each fixing is forecast on its own and accrued over its own period, so the coupon's
         // dense dates are taken, whose periods are each one fixing day's: telescopic value dates leave out the fixing
-        // days between their front and back stubs.
-        const OvernightIndexedCoupon::Dates& couponDates = byApprox_ ? coupon_->dates() : coupon_->denseDates();
+        // days between their front and back stubs. With it, they are taken once the fixing between the stubs is due.
+        const OvernightIndexedCoupon::Dates& couponDates =
+            byApprox_ ? coupon_->pricingDates(Settings::instance().evaluationDate()) : coupon_->denseDates();
         const auto& fixingDates = couponDates.fixingDates;
         const auto& interestDates = couponDates.interestDates;
         const auto& dt = couponDates.dt;
