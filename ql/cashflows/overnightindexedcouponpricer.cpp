@@ -395,9 +395,13 @@ namespace QuantLib
         // a raw pointer, so that the forecast loop below doesn't reload it from the coupon for each fixing
         const OvernightIndex* index = coupon_->overnightIndex().get();
 
-        const auto& fixingDates = coupon_->fixingDates();
-        const auto& interestDates = coupon_->interestDates();
-        const auto& dt = coupon_->dt();
+        // Without the approximation each fixing is forecast on its own and accrued over its own period, so the coupon's
+        // dense dates are taken, whose periods are each one fixing day's: telescopic value dates leave out the fixing
+        // days between their front and back stubs.
+        const OvernightIndexedCoupon::Dates& couponDates = byApprox_ ? coupon_->dates() : coupon_->denseDates();
+        const auto& fixingDates = couponDates.fixingDates;
+        const auto& interestDates = couponDates.interestDates;
+        const auto& dt = couponDates.dt;
 
         Size i = 0;
         const Size n = determineNumberOfFixings(interestDates, date);
@@ -446,7 +450,7 @@ namespace QuantLib
             Handle<YieldTermStructure> curve = index->forwardingTermStructure();
             QL_REQUIRE(!curve.empty(), "null term structure set to this instance of " << index->name());
 
-            const auto& dates = coupon_->valueDates();
+            const auto& dates = couponDates.valueDates;
             const Time te = curve->timeFromReference(dates[n]);
             // a fixing's forecast, accrued over its period, or up to the date in the period that contains it, as a
             // known fixing is

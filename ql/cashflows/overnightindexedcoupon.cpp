@@ -116,17 +116,6 @@ namespace QuantLib
                                            << rateEnd << ") must not be later than the accrual end date (" << endDate
                                            << ")");
 
-        // value dates
-        Date tmpEndDate = rateEnd;
-
-        /* For the coupon's valuation only the first and last future valuation
-           dates matter, therefore we can avoid to construct the whole series
-           of valuation dates, a front and back stub will do. However notice
-           that if the global evaluation date moves forward it might run past
-           the front stub of valuation dates we build here (which incorporates
-           a grace period of 7 business after the evaluation date). This will
-           lead to false coupon projections (see the warning the class header). */
-
         QL_REQUIRE(canApplyTelescopicFormula() || !telescopicValueDates,
                    "Telescopic formula cannot be applied for a coupon with lookback.");
 
@@ -135,105 +124,8 @@ namespace QuantLib
         const bool telescopic = telescopicValueDates &&
                                 !(averagingMethod == RateAveraging::Compound && compoundSpreadDaily && spread != 0.0);
 
-        if (telescopic)
-        {
-            // build optimised value dates schedule: front stub goes
-            // from rateStart to max(evalDate, rateStart) + 7bd
-            Date evalDate = Settings::instance().evaluationDate();
-            tmpEndDate = overnightIndex->fixingCalendar().advance(std::max(rateStart, evalDate), 7, Days, Following);
-            tmpEndDate = std::min(tmpEndDate, rateEnd);
-        }
-        // A start that isn't a fixing day takes the fixing of the business day before it, which applies from the
-        // start to the next business day; with observation shift and a lookback, the observation period starts the
-        // lookback's business days before the first business day on or after the start.
-        const Date firstValueDate = overnightIndex->fixingCalendar().adjust(
-            rateStart, applyObservationShift_ && fixingDays_ > 0 ? Following : Preceding);
-        Schedule sch = MakeSchedule()
-                           .from(firstValueDate)
-                           // .to(endDate)
-                           .to(tmpEndDate)
-                           .withTenor(1 * Days)
-                           .withCalendar(overnightIndex->fixingCalendar())
-                           .withConvention(overnightIndex->businessDayConvention())
-                           .backwards();
-        valueDates_ = sch.dates();
-
-        if (telescopic)
-        {
-            // the back stub covers the lockout period and the business day
-            // before it, whose fixing the lockout repeats
-            tmpEndDate = overnightIndex->fixingCalendar().adjust(rateEnd, overnightIndex->businessDayConvention());
-            Date tmpLockoutDate = overnightIndex->fixingCalendar().advance(
-                rateEnd, -static_cast<Integer>(lockoutDays_) - 1, Days, Preceding);
-            while (tmpLockoutDate <= tmpEndDate)
-            {
-                if (tmpLockoutDate > valueDates_.back())
-                    valueDates_.push_back(tmpLockoutDate);
-                tmpLockoutDate = overnightIndex->fixingCalendar().advance(tmpLockoutDate, 1, Days, Following);
-            }
-        }
-
-        QL_ENSURE(valueDates_.size() >= 2, "degenerate schedule");
-
-        n_ = valueDates_.size() - 1;
-
-        // the interest dates are the value dates but the last, the rate computation end, up to which the last fixing
-        // applies, and the first, the rate computation start, from which the first fixing applies; with observation
-        // shift and a lookback, the first is the first business day on or after the start, the day the first fixing is
-        // observed for
-        interestDates_ = valueDates_;
-        if (!(applyObservationShift_ && fixingDays_ > 0))
-            interestDates_.front() = rateStart;
-        interestDates_.back() = rateEnd;
-
-        if (fixingDays_ == overnightIndex->fixingDays() && fixingDays_ == 0)
-        {
-            fixingDates_ = vector<Date>(valueDates_.begin(), valueDates_.end() - 1);
-        }
-        else
-        {
-            // Lookback (fixing days):
-            // The date that the fixing rate is pulled  from (the observation date) is k
-            // business days before the date that interest is applied (the interest date).
-            // Without observation shift it is applied for the number of calendar days
-            // until the next business day following the interest date; with it, for the
-            // days from its value date to the next observation date's (see the accrual
-            // periods below). The interest dates are the rate computation period's either way.
-            fixingDates_.resize(n_);
-            for (Size i = 0; i <= n_; ++i)
-            {
-                Date tmp = applyLookbackPeriod(overnightIndex, valueDates_[i], fixingDays_);
-                if (i < n_)
-                    fixingDates_[i] = tmp;
-                if (fixingDays_ != overnightIndex->fixingDays())
-                    // If fixing dates of the coupon deviate from fixing days in the index
-                    // we need to correct the value dates such that they reflect dates
-                    // corresponding to a deposit instrument linked to the index.
-                    // This is to ensure that future projections (which are computed
-                    // based on the value dates) of the index do not
-                    // yield any convexity corrections.
-                    valueDates_[i] = overnightIndex->valueDate(tmp);
-            }
-        }
-        // When lockout is used the fixing rate applied for the last k days of the
-        // interest period is frozen at the rate observed k days before the period ends.
-        if (lockoutDays_ != 0)
-        {
-            QL_REQUIRE(lockoutDays_ > 0 && lockoutDays_ < n_,
-                       "Lockout period cannot be negative or exceed the number of fixing days.");
-            Date lockoutDate = fixingDates_[n_ - 1 - lockoutDays_];
-            for (Size i = n_ - 1; i > n_ - 1 - lockoutDays_; --i)
-                fixingDates_[i] = lockoutDate;
-        }
-
-        // accrual (compounding) periods: between interest dates or, with observation shift
-        // and a lookback, between value dates, the days the observed fixings are for, so
-        // that the fixings compound over the observation period
-        const vector<Date>& periodDates = applyObservationShift_ && fixingDays_ > 0 ? valueDates_ : interestDates_;
-        dt_.resize(n_);
-        const DayCounter& dc = overnightIndex->dayCounter();
-        for (Size i = 0; i < n_; ++i)
-            dt_[i] = dc.yearFraction(periodDates[i], periodDates[i + 1]);
+        dates_ = makeDates(telescopic, gapFixingDate_);
+        n_ = dates_.dt.size();
 
         switch (averagingMethod)
         {
@@ -248,6 +140,157 @@ namespace QuantLib
             default:
                 QL_FAIL("unknown compounding convention (" << Integer(averagingMethod) << ")");
         }
+    }
+
+    OvernightIndexedCoupon::Dates OvernightIndexedCoupon::makeDates(bool telescopic, Date& gapFixingDate) const
+    {
+        const Date rateStart =
+            rateComputationStartDate_ == Null<Date>() ? accrualStartDate_ : rateComputationStartDate_;
+        const Date rateEnd = rateComputationEndDate_ == Null<Date>() ? accrualEndDate_ : rateComputationEndDate_;
+
+        Dates dates;
+        vector<Date>& valueDates = dates.valueDates;
+        vector<Date>& interestDates = dates.interestDates;
+        vector<Date>& fixingDates = dates.fixingDates;
+        vector<Time>& dt = dates.dt;
+
+        // value dates
+        Date tmpEndDate = rateEnd;
+
+        /* For the coupon's valuation only the first and last future valuation
+           dates matter, therefore we can avoid to construct the whole series
+           of valuation dates, a front and back stub will do. However notice
+           that if the global evaluation date moves forward it might run past
+           the front stub of valuation dates we build here (which incorporates
+           a grace period of 7 business after the evaluation date). This will
+           lead to false coupon projections (see the warning the class header). */
+
+        if (telescopic)
+        {
+            // build optimised value dates schedule: front stub goes
+            // from rateStart to max(evalDate, rateStart) + 7bd
+            Date evalDate = Settings::instance().evaluationDate();
+            tmpEndDate = overnightIndex_->fixingCalendar().advance(std::max(rateStart, evalDate), 7, Days, Following);
+            tmpEndDate = std::min(tmpEndDate, rateEnd);
+        }
+        // A start that isn't a fixing day takes the fixing of the business day before it, which applies from the
+        // start to the next business day; with observation shift and a lookback, the observation period starts the
+        // lookback's business days before the first business day on or after the start.
+        const Date firstValueDate = overnightIndex_->fixingCalendar().adjust(
+            rateStart, applyObservationShift_ && fixingDays_ > 0 ? Following : Preceding);
+        Schedule sch = MakeSchedule()
+                           .from(firstValueDate)
+                           // .to(endDate)
+                           .to(tmpEndDate)
+                           .withTenor(1 * Days)
+                           .withCalendar(overnightIndex_->fixingCalendar())
+                           .withConvention(overnightIndex_->businessDayConvention())
+                           .backwards();
+        valueDates = sch.dates();
+
+        // where the back stub starts more than one fixing day after the front stub's last value date, the period
+        // between them, at that value date, spans fixing days of its own
+        bool skipsFixingDays = false;
+        Size gap = 0;
+        if (telescopic)
+        {
+            const Size frontStubEnd = valueDates.size() - 1;
+            // the back stub covers the lockout period and the business day
+            // before it, whose fixing the lockout repeats
+            tmpEndDate = overnightIndex_->fixingCalendar().adjust(rateEnd, overnightIndex_->businessDayConvention());
+            Date tmpLockoutDate = overnightIndex_->fixingCalendar().advance(
+                rateEnd, -static_cast<Integer>(lockoutDays_) - 1, Days, Preceding);
+            while (tmpLockoutDate <= tmpEndDate)
+            {
+                if (tmpLockoutDate > valueDates.back())
+                    valueDates.push_back(tmpLockoutDate);
+                tmpLockoutDate = overnightIndex_->fixingCalendar().advance(tmpLockoutDate, 1, Days, Following);
+            }
+            if (frontStubEnd + 1 < valueDates.size() &&
+                overnightIndex_->fixingCalendar().advance(valueDates[frontStubEnd], 1, Days) <
+                    valueDates[frontStubEnd + 1])
+            {
+                skipsFixingDays = true;
+                gap = frontStubEnd;
+            }
+        }
+
+        QL_ENSURE(valueDates.size() >= 2, "degenerate schedule");
+
+        const Size n = valueDates.size() - 1;
+
+        // the interest dates are the value dates but the last, the rate computation end, up to which the last fixing
+        // applies, and the first, the rate computation start, from which the first fixing applies; with observation
+        // shift and a lookback, the first is the first business day on or after the start, the day the first fixing is
+        // observed for
+        interestDates = valueDates;
+        if (!(applyObservationShift_ && fixingDays_ > 0))
+            interestDates.front() = rateStart;
+        interestDates.back() = rateEnd;
+
+        if (fixingDays_ == overnightIndex_->fixingDays() && fixingDays_ == 0)
+        {
+            fixingDates = vector<Date>(valueDates.begin(), valueDates.end() - 1);
+        }
+        else
+        {
+            // Lookback (fixing days):
+            // The date that the fixing rate is pulled  from (the observation date) is k
+            // business days before the date that interest is applied (the interest date).
+            // Without observation shift it is applied for the number of calendar days
+            // until the next business day following the interest date; with it, for the
+            // days from its value date to the next observation date's (see the accrual
+            // periods below). The interest dates are the rate computation period's either way.
+            fixingDates.resize(n);
+            for (Size i = 0; i <= n; ++i)
+            {
+                Date tmp = applyLookbackPeriod(overnightIndex_, valueDates[i], fixingDays_);
+                if (i < n)
+                    fixingDates[i] = tmp;
+                if (fixingDays_ != overnightIndex_->fixingDays())
+                    // If fixing dates of the coupon deviate from fixing days in the index
+                    // we need to correct the value dates such that they reflect dates
+                    // corresponding to a deposit instrument linked to the index.
+                    // This is to ensure that future projections (which are computed
+                    // based on the value dates) of the index do not
+                    // yield any convexity corrections.
+                    valueDates[i] = overnightIndex_->valueDate(tmp);
+            }
+        }
+        // When lockout is used the fixing rate applied for the last k days of the
+        // interest period is frozen at the rate observed k days before the period ends.
+        if (lockoutDays_ != 0)
+        {
+            QL_REQUIRE(lockoutDays_ > 0 && lockoutDays_ < n,
+                       "Lockout period cannot be negative or exceed the number of fixing days.");
+            Date lockoutDate = fixingDates[n - 1 - lockoutDays_];
+            for (Size i = n - 1; i > n - 1 - lockoutDays_; --i)
+                fixingDates[i] = lockoutDate;
+        }
+
+        // accrual (compounding) periods: between interest dates or, with observation shift
+        // and a lookback, between value dates, the days the observed fixings are for, so
+        // that the fixings compound over the observation period
+        const vector<Date>& periodDates = applyObservationShift_ && fixingDays_ > 0 ? valueDates : interestDates;
+        dt.resize(n);
+        const DayCounter& dc = overnightIndex_->dayCounter();
+        for (Size i = 0; i < n; ++i)
+            dt[i] = dc.yearFraction(periodDates[i], periodDates[i + 1]);
+
+        gapFixingDate = skipsFixingDays ? fixingDates[gap] : Date();
+        return dates;
+    }
+
+    const OvernightIndexedCoupon::Dates& OvernightIndexedCoupon::denseDates() const
+    {
+        if (gapFixingDate_ == Date())
+            return dates_;
+        if (!denseDates_)
+        {
+            Date gapFixingDate;
+            denseDates_ = ext::make_shared<Dates>(makeDates(false, gapFixingDate));
+        }
+        return *denseDates_;
     }
 
     Real OvernightIndexedCoupon::accruedAmount(const Date& d) const
@@ -283,7 +326,7 @@ namespace QuantLib
     {
         fixings_.resize(n_);
         for (Size i = 0; i < n_; ++i)
-            fixings_[i] = index_->fixing(fixingDates_[i]);
+            fixings_[i] = index_->fixing(dates_.fixingDates[i]);
         return fixings_;
     }
 

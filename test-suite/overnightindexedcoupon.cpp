@@ -4051,6 +4051,124 @@ BOOST_AUTO_TEST_CASE(testAccruedAmountBetweenTelescopicValueDates)
     check(index, Date(2, November, 2026), Date(30, November, 2026), 2, 0, true);
 }
 
+BOOST_AUTO_TEST_CASE(testAveragedExactForecastOnTelescopicValueDates)
+{
+    BOOST_TEST_MESSAGE("Testing averaged overnight coupons forecast day by day on telescopic value dates...");
+
+    const WeekendsOnly calendar;
+    const Actual360 dayCounter;
+    RelinkableHandle<YieldTermStructure> curve;
+    const auto index = ext::make_shared<OvernightIndex>("T443", 0, USDCurrency(), calendar, dayCounter, curve);
+    const Handle<OptionletVolatilityStructure> vol(
+        ext::make_shared<ConstantOptionletVolatility>(0, calendar, Following, 0.20, dayCounter));
+    const Real nominal = 10000.0;
+
+    // the pricers that forecast each fixing on its own: the arithmetic pricer without its approximation, with and
+    // without a convexity adjustment, and the Black averaging pricer, which takes its swaplet rate from it
+    const auto makePricer = [&](int k) -> ext::shared_ptr<OvernightIndexedCouponPricer>
+    {
+        if (k == 0)
+            return ext::make_shared<ArithmeticAveragedOvernightIndexedCouponPricer>();
+        if (k == 1)
+            return ext::make_shared<ArithmeticAveragedOvernightIndexedCouponPricer>(0.03, 0.01);
+        return ext::make_shared<BlackAveragingOvernightIndexedCouponPricer>(vol);
+    };
+    const std::string pricerNames[] = {"the arithmetic pricer", "the arithmetic pricer with a convexity adjustment",
+                                       "the Black averaging pricer"};
+
+    // On each of them an averaged coupon with telescopic value dates has the rate, accrued amounts and caps and floors
+    // of the same coupon with dense ones, to the bit; where every fixing is still to come, its rate is the sum of its
+    // fixing days' forecasts over their periods.
+    const auto check = [&](const Date& start, const Date& end, const std::vector<Date>& accrualDates)
+    {
+        const auto dense = ext::make_shared<OvernightIndexedCoupon>(end, nominal, start, end, index, 1.0, 0.0, Date(),
+                                                                    Date(), dayCounter, false, RateAveraging::Simple);
+        const auto telescopic = ext::make_shared<OvernightIndexedCoupon>(
+            end, nominal, start, end, index, 1.0, 0.0, Date(), Date(), dayCounter, true, RateAveraging::Simple);
+        const Date today = Settings::instance().evaluationDate();
+        BOOST_TEST_CONTEXT("today " << today << ", coupon from " << start << " to " << end)
+        {
+            // the telescopic coupon leaves out fixing days, and its dense dates are the dense coupon's
+            const OvernightIndexedCoupon::Dates& dates = telescopic->denseDates();
+            BOOST_CHECK_LT(telescopic->valueDates().size(), dates.valueDates.size());
+            BOOST_CHECK(dates.valueDates == dense->valueDates());
+            BOOST_CHECK(dates.interestDates == dense->interestDates());
+            BOOST_CHECK(dates.fixingDates == dense->fixingDates());
+            BOOST_CHECK(dates.dt == dense->dt());
+            BOOST_CHECK(&dense->denseDates() == &dense->dates());
+
+            Real sum = 0.0;
+            for (Date d = start; d < end; d = calendar.advance(d, 1, Days))
+                sum += curve->discount(d) / curve->discount(calendar.advance(d, 1, Days)) - 1.0;
+            const Rate forecastsRate = sum / dayCounter.yearFraction(start, end);
+
+            for (int k = 0; k < 3; ++k)
+            {
+                dense->setPricer(makePricer(k));
+                telescopic->setPricer(makePricer(k));
+                BOOST_TEST_CONTEXT("on " << pricerNames[k])
+                {
+                    CHECK_OIS_COUPON_RESULT("rate", telescopic->rate(), dense->rate(), 0.0);
+                    if (k == 0 && today <= start)
+                        CHECK_OIS_COUPON_RESULT("rate from its fixing days' forecasts", dense->rate(), forecastsRate,
+                                                1e-12);
+                    for (const Date& d : accrualDates)
+                    {
+                        BOOST_TEST_CONTEXT("accrued to " << d)
+                        {
+                            CHECK_OIS_COUPON_RESULT("accrued amount", telescopic->accruedAmount(d),
+                                                    dense->accruedAmount(d), 0.0);
+                        }
+                    }
+                    if (k != 2)
+                        continue;
+                    // capped at 2.5 % and floored at 3.5 %, on the coupon's rate and on each day's
+                    for (bool daily : {false, true})
+                    {
+                        for (bool capped : {true, false})
+                        {
+                            const Rate cap = capped ? 0.025 : Null<Rate>(), floor = capped ? Null<Rate>() : 0.035;
+                            CappedFlooredOvernightIndexedCoupon cfDense(dense, cap, floor, false, daily);
+                            cfDense.setPricer(dense->pricer());
+                            CappedFlooredOvernightIndexedCoupon cfTelescopic(telescopic, cap, floor, false, daily);
+                            cfTelescopic.setPricer(telescopic->pricer());
+                            BOOST_TEST_CONTEXT((capped ? "capped" : "floored") << (daily ? " day by day" : ""))
+                            {
+                                CHECK_OIS_COUPON_RESULT("capped or floored rate", cfTelescopic.rate(), cfDense.rate(),
+                                                        0.0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    // today Wednesday 1 April 2026, a coupon from Monday 1 June 2026 to Tuesday 1 June 2027, whose telescopic value
+    // dates are the fixing days from 1 to 10 June 2026 and 31 May and 1 June 2027, forecast from a forward of 2 % up to
+    // 1 October 2026, 3 % up to 1 April 2027 and 4 % after
+    Settings::instance().evaluationDate() = Date(1, April, 2026);
+    curve.linkTo(ext::make_shared<ForwardCurve>(
+        std::vector<Date>{Date(1, April, 2026), Date(1, October, 2026), Date(1, April, 2027), Date(1, April, 2028)},
+        std::vector<Rate>{0.01, 0.02, 0.03, 0.04}, dayCounter));
+    const Date yearStart(1, June, 2026), yearEnd(1, June, 2027);
+    const std::vector<Date> yearAccrualDates = {Date(16, July, 2026), Date(15, December, 2026), Date(29, May, 2027)};
+    check(yearStart, yearEnd, yearAccrualDates);
+    // the same, today Thursday 4 June 2026 with the fixings before it stored at 1.5 %
+    Settings::instance().evaluationDate() = Date(4, June, 2026);
+    index->clearFixings();
+    for (Date d(1, June, 2026); d < Date(4, June, 2026); d = calendar.advance(d, 1, Days))
+        index->addFixing(d, 0.015);
+    check(yearStart, yearEnd, yearAccrualDates);
+
+    // today Tuesday 1 September 2026, a coupon from Thursday 1 October to Friday 20 November 2026, whose telescopic
+    // value dates are the fixing days from 1 to 12 October and 19 and 20 November, forecast from a flat forward of 3 %
+    Settings::instance().evaluationDate() = Date(1, September, 2026);
+    curve.linkTo(ext::make_shared<FlatForward>(Date(1, September, 2026), 0.03, dayCounter, Continuous));
+    check(Date(1, October, 2026), Date(20, November, 2026),
+          {Date(15, October, 2026), Date(2, November, 2026), Date(19, November, 2026)});
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()
