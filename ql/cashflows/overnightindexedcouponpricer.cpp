@@ -348,7 +348,6 @@ namespace QuantLib
             }
         }
 
-        const Rate tau = index->dayCounter().yearFraction(valueDates.front(), valueDates.back());
         // the period the rate is over: with observation shift and a lookback, the part of the observation period the
         // fixings counted span; else, or where none is counted yet, the rate computation period up to the date. No
         // fixing is due by a date at or before the rate computation start, as early in the accrual period of a coupon
@@ -369,7 +368,9 @@ namespace QuantLib
         }
         else
         {
-            effectiveSpread = rate - (compoundFactorWithoutSpread - 1.0) / tau;
+            // the fixings' part, compounded without the spread, is annualised over the period the rate is
+            const Rate indexPart = n > 0 ? (compoundFactorWithoutSpread - 1.0) / ratePeriod : 0.0;
+            effectiveSpread = rate - indexPart;
             effectiveIndexFixing = rate - effectiveSpread;
         }
 

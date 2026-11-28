@@ -129,7 +129,9 @@ namespace QuantLib
             coupon amount = notional * accrualPeriod * ( gearing * effectiveIndexFixing + effectiveSpread )
             notice that
               - gearing = 1 is required if compoundSpreadDaily = true
-              - effectiveSpread = spread() if compoundSpreadDaily = false */
+              - effectiveSpread = spread() if compoundSpreadDaily = false
+              - effectiveIndexFixing is the fixings compounded without the spread if compoundSpreadDaily = true,
+                annualised over the period the coupon's rate is */
         Real effectiveSpread() const;
         Real effectiveIndexFixing() const;
         //! rate computation start date, from which the rate is computed; a null date stands for the accrual start
