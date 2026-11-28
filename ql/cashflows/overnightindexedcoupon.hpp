@@ -248,6 +248,8 @@ namespace QuantLib
         bool isCapped() const { return cap_ != Null<Real>(); }
         bool isFloored() const { return floor_ != Null<Real>(); }
 
+        /*! sets the pricer of the coupon and of its underlying, whose rate is the coupon's before its options, as
+            CappedFlooredCoupon::setPricer does; an underlying priced on another pricer is given it afterwards */
         void setPricer(const ext::shared_ptr<FloatingRateCouponPricer>& pricer) override;
 
         ext::shared_ptr<OvernightIndexedCoupon> underlying() const { return underlying_; }

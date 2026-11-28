@@ -593,6 +593,9 @@ namespace QuantLib
         auto p = ext::dynamic_pointer_cast<OvernightIndexedCouponPricer>(pricer);
         QL_REQUIRE(p, "The pricer is required to be an instance of OvernightIndexedCouponPricer");
         FloatingRateCoupon::setPricer(p);
+        // the underlying's rate is the coupon's before its options, so it is priced on the same pricer, as a capped
+        // or floored Ibor coupon's underlying is
+        underlying_->setPricer(p);
     }
 
     // OvernightLeg implementation

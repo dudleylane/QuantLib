@@ -2468,10 +2468,11 @@ BOOST_AUTO_TEST_CASE(testCappedFlooredOvernightCouponPricerErrors)
                                                         "ArithmeticAveragedOvernightIndexedCouponPricer") +
                                  "::floorletRate(Rate, bool) not implemented"));
 
+        // the underlying's pricer taken away after the coupon's setPricer, which sets it too
         auto underlying = vars.makeBaseCoupon(start, end, averaging);
-        underlying->setPricer(ext::shared_ptr<FloatingRateCouponPricer>());
         auto withoutUnderlyingPricer = ext::make_shared<CappedFlooredOvernightIndexedCoupon>(underlying, 0.045, 0.035);
         withoutUnderlyingPricer->setPricer(black);
+        underlying->setPricer(ext::shared_ptr<FloatingRateCouponPricer>());
         BOOST_CHECK_EXCEPTION(withoutUnderlyingPricer->rate(), Error,
                               ExpectedErrorMessage("underlying coupon pricer not set"));
     }
@@ -2505,6 +2506,17 @@ namespace
         if (floorletVol != aloneFloorletVol)
             BOOST_ERROR(what << ": effective floorlet volatility " << std::setprecision(17) << floorletVol << ", alone "
                              << aloneFloorletVol);
+    }
+
+    // a pricer of the coupon's own and another of its underlying's, set after the coupon's, whose setPricer sets its
+    // underlying's too
+    void setOwnPricers(CappedFlooredOvernightIndexedCoupon& coupon,
+                       RateAveraging::Type averaging,
+                       const Handle<OptionletVolatilityStructure>& vol)
+    {
+        coupon.setPricer(makeBlackOvernightPricer(averaging, vol));
+        coupon.underlying()->setPricer(makeBlackOvernightPricer(averaging, vol));
+        BOOST_CHECK(coupon.underlying()->pricer() != coupon.pricer());
     }
 
     std::string describe(RateAveraging::Type averaging, bool dailyCapFloor)
@@ -2585,9 +2597,8 @@ namespace
                         << ": the pricer was initialized " << onCoupon << " times on the capped coupon, not 2");
 
         auto aloneUnderlying = vars.makeBaseCoupon(start, end, averaging);
-        aloneUnderlying->setPricer(makeBlackOvernightPricer(averaging, vars.vol));
         CappedFlooredOvernightIndexedCoupon alone(aloneUnderlying, 0.045, 0.035, false, dailyCapFloor);
-        alone.setPricer(makeBlackOvernightPricer(averaging, vars.vol));
+        setOwnPricers(alone, averaging, vars.vol);
         checkAsAlone(*coupon, alone, describe(averaging, dailyCapFloor));
     }
 }
@@ -2644,8 +2655,7 @@ BOOST_AUTO_TEST_CASE(testCappedFlooredOvernightLegOnOneBlackPricer)
                 const auto alone = makeLeg(nullptr);
                 for (Size i = 0; i < n; ++i)
                 {
-                    alone[i]->underlying()->setPricer(makeBlackOvernightPricer(averaging, vars.vol));
-                    alone[i]->setPricer(makeBlackOvernightPricer(averaging, vars.vol));
+                    setOwnPricers(*alone[i], averaging, vars.vol);
                     checkAsAlone(*coupons[i], *alone[i],
                                  describe(averaging, daily) + " " + std::to_string(i) + ", order " +
                                      std::to_string(order));
@@ -2665,17 +2675,15 @@ BOOST_AUTO_TEST_CASE(testCappedFlooredOvernightCouponOnAnotherPricer)
         {
             vars.forecastCurve.linkTo(flatRate(vars.today, 0.04, vars.dc));
             auto underlying = vars.makeBaseCoupon(start, end, averaging);
-            underlying->setPricer(makeBlackOvernightPricer(averaging, vars.vol));
             auto coupon = ext::make_shared<CappedFlooredOvernightIndexedCoupon>(underlying, 0.045, 0.035, false, daily);
-            coupon->setPricer(makeBlackOvernightPricer(averaging, vars.vol));
+            setOwnPricers(*coupon, averaging, vars.vol);
             coupon->rate();
             // priced again after the curve moves
             vars.forecastCurve.linkTo(flatRate(vars.today, 0.042, vars.dc));
 
             auto aloneUnderlying = vars.makeBaseCoupon(start, end, averaging);
-            aloneUnderlying->setPricer(makeBlackOvernightPricer(averaging, vars.vol));
             CappedFlooredOvernightIndexedCoupon alone(aloneUnderlying, 0.045, 0.035, false, daily);
-            alone.setPricer(makeBlackOvernightPricer(averaging, vars.vol));
+            setOwnPricers(alone, averaging, vars.vol);
             checkAsAlone(*coupon, alone, describe(averaging, daily));
         }
 }
@@ -2700,9 +2708,8 @@ BOOST_AUTO_TEST_CASE(testCappedFlooredOvernightCouponOnDerivedUnderlying)
             vars.forecastCurve.linkTo(flatRate(vars.today, 0.042, vars.dc));
 
             auto aloneUnderlying = ext::make_shared<PresetRateOvernightCoupon>(start, end, vars.sofr, averaging, 0.041);
-            aloneUnderlying->setPricer(makeBlackOvernightPricer(averaging, vars.vol));
             CappedFlooredOvernightIndexedCoupon alone(aloneUnderlying, 0.045, 0.035, false, daily);
-            alone.setPricer(makeBlackOvernightPricer(averaging, vars.vol));
+            setOwnPricers(alone, averaging, vars.vol);
             checkAsAlone(*coupon, alone, describe(averaging, daily));
         }
 }
@@ -2735,9 +2742,8 @@ BOOST_AUTO_TEST_CASE(testDerivedCappedFlooredOvernightCoupon)
             coupon.setPricer(pricer);
 
             auto aloneUnderlying = vars.makeBaseCoupon(start, end, averaging);
-            aloneUnderlying->setPricer(makeBlackOvernightPricer(averaging, vars.vol));
             CappedCouponWithOwnGearing alone(aloneUnderlying, 0.045, 0.035, daily);
-            alone.setPricer(makeBlackOvernightPricer(averaging, vars.vol));
+            setOwnPricers(alone, averaging, vars.vol);
             checkAsAlone(coupon, alone, describe(averaging, daily));
         }
 }
@@ -2767,10 +2773,9 @@ BOOST_AUTO_TEST_CASE(testCappedAndFlooredOvernightCouponsOnOneUnderlying)
                 auto alone = [&](Rate cap, Rate floor)
                 {
                     auto aloneUnderlying = vars.makeBaseCoupon(start, end, averaging);
-                    aloneUnderlying->setPricer(makeBlackOvernightPricer(averaging, vars.vol));
                     auto c = ext::make_shared<CappedFlooredOvernightIndexedCoupon>(aloneUnderlying, cap, floor, false,
                                                                                    daily);
-                    c->setPricer(makeBlackOvernightPricer(averaging, vars.vol));
+                    setOwnPricers(*c, averaging, vars.vol);
                     return c;
                 };
                 const std::string what =
@@ -2797,9 +2802,8 @@ BOOST_AUTO_TEST_CASE(testCappedFlooredOvernightCouponOnFrozenUnderlying)
             coupon.setPricer(pricer);
 
             auto aloneUnderlying = vars.makeBaseCoupon(start, end, averaging);
-            aloneUnderlying->setPricer(makeBlackOvernightPricer(averaging, vars.vol));
             CappedFlooredOvernightIndexedCoupon alone(aloneUnderlying, 0.045, 0.035, false, daily);
-            alone.setPricer(makeBlackOvernightPricer(averaging, vars.vol));
+            setOwnPricers(alone, averaging, vars.vol);
 
             coupon.rate();
             alone.rate();
@@ -4495,6 +4499,66 @@ BOOST_AUTO_TEST_CASE(testTelescopicValueDatesPastTheFrontStub)
             }
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(testCappedFlooredOvernightCouponSetsItsUnderlyingsPricer)
+{
+    BOOST_TEST_MESSAGE("Testing that a capped or floored overnight coupon's setPricer sets its underlying's pricer...");
+
+    const Date today(12, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const WeekendsOnly calendar;
+    const Actual360 dayCounter;
+    const Handle<YieldTermStructure> curve(ext::make_shared<FlatForward>(today, 0.025, dayCounter, Continuous));
+    const auto index = ext::make_shared<OvernightIndex>("T450", 0, USDCurrency(), calendar, dayCounter, curve);
+    index->addFixing(Date(9, November, 2026), 0.02);
+    index->addFixing(Date(10, November, 2026), 0.03);
+    index->addFixing(Date(11, November, 2026), 0.03);
+    // a lognormal volatility from today, so that the options on today's fixing, the coupons' last, are worth what they
+    // pay at its forecast
+    const Handle<OptionletVolatilityStructure> vol(
+        ext::make_shared<ConstantOptionletVolatility>(today, calendar, Following, 0.05, dayCounter));
+    const Date start(9, November, 2026), end(13, November, 2026);
+
+    // Coupons from Monday 9 to Friday 13 November 2026 floored at 3.2 % or capped at 2.5 %, on their rate or on each
+    // day's: each is priced on the pricer its setPricer is given, its underlying included, so its rate is, to the bit,
+    // that of the same coupon whose underlying is given the pricer too, and on its rate, where the floor or the cap
+    // binds, the floor's or the cap's.
+    for (auto averaging : {RateAveraging::Simple, RateAveraging::Compound})
+        for (bool telescopic : {true, false})
+            for (bool daily : {false, true})
+                for (bool capped : {true, false})
+                {
+                    const Rate strike = capped ? 0.025 : 0.032;
+                    const auto makeCoupon = [&](const ext::shared_ptr<OvernightIndexedCoupon>& underlying)
+                    {
+                        return ext::make_shared<CappedFlooredOvernightIndexedCoupon>(
+                            underlying, capped ? strike : Null<Rate>(), capped ? Null<Rate>() : strike, false, daily);
+                    };
+                    const auto makeUnderlying = [&]()
+                    {
+                        return ext::make_shared<OvernightIndexedCoupon>(end, 1.0, start, end, index, 1.0, 0.0, Date(),
+                                                                        Date(), dayCounter, telescopic, averaging);
+                    };
+                    const auto underlying = makeUnderlying();
+                    const auto coupon = makeCoupon(underlying);
+                    const auto pricer = makeBlackOvernightPricer(averaging, vol);
+                    coupon->setPricer(pricer);
+                    const auto referenceUnderlying = makeUnderlying();
+                    const auto reference = makeCoupon(referenceUnderlying);
+                    const auto referencePricer = makeBlackOvernightPricer(averaging, vol);
+                    referenceUnderlying->setPricer(referencePricer);
+                    reference->setPricer(referencePricer);
+                    BOOST_TEST_CONTEXT(describe(averaging, daily) << (telescopic ? ", telescopic value dates" : "")
+                                                                  << (capped ? ", capped" : ", floored"))
+                    {
+                        BOOST_CHECK(underlying->pricer() == pricer);
+                        CHECK_OIS_COUPON_RESULT("capped or floored rate", coupon->rate(), reference->rate(), 0.0);
+                        if (!daily)
+                            CHECK_OIS_COUPON_RESULT("capped or floored rate against its strike", coupon->rate(), strike,
+                                                    1e-15);
+                    }
+                }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
