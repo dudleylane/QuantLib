@@ -135,10 +135,12 @@ namespace QuantLib
 
         const ext::shared_ptr<OvernightIndex>& index = coupon_->overnightIndex();
 
-        const auto& fixingDates = coupon_->fixingDates();
-        const auto& valueDates = coupon_->valueDates();
-        const auto& interestDates = coupon_->interestDates();
-        const auto& dt = coupon_->dt();
+        // the coupon's dense dates once the fixing between telescopic value dates' stubs is due
+        const OvernightIndexedCoupon::Dates& couponDates = coupon_->pricingDates(today);
+        const auto& fixingDates = couponDates.fixingDates;
+        const auto& valueDates = couponDates.valueDates;
+        const auto& interestDates = couponDates.interestDates;
+        const auto& dt = couponDates.dt;
         const bool applyObservationShift = coupon_->applyObservationShift();
         // with observation shift and a lookback, each fixing counted is applied for its whole period, over the
         // observation period, and the rate is annualised over the span of the periods counted
@@ -348,7 +350,6 @@ namespace QuantLib
             }
         }
 
-        const Rate tau = index->dayCounter().yearFraction(valueDates.front(), valueDates.back());
         // the period the rate is over: with observation shift and a lookback, the part of the observation period the
         // fixings counted span; else, or where none is counted yet, the rate computation period up to the date. No
         // fixing is due by a date at or before the rate computation start, as early in the accrual period of a coupon
@@ -369,7 +370,9 @@ namespace QuantLib
         }
         else
         {
-            effectiveSpread = rate - (compoundFactorWithoutSpread - 1.0) / tau;
+            // the fixings' part, compounded without the spread, is annualised over the period the rate is
+            const Rate indexPart = n > 0 ? (compoundFactorWithoutSpread - 1.0) / ratePeriod : 0.0;
+            effectiveSpread = rate - indexPart;
             effectiveIndexFixing = rate - effectiveSpread;
         }
 
@@ -395,9 +398,14 @@ namespace QuantLib
         // a raw pointer, so that the forecast loop below doesn't reload it from the coupon for each fixing
         const OvernightIndex* index = coupon_->overnightIndex().get();
 
-        const auto& fixingDates = coupon_->fixingDates();
-        const auto& interestDates = coupon_->interestDates();
-        const auto& dt = coupon_->dt();
+        // Without the approximation each fixing is forecast on its own and accrued over its own period, so the coupon's
+        // dense dates are taken, whose periods are each one fixing day's: telescopic value dates leave out the fixing
+        // days between their front and back stubs. With it, they are taken once the fixing between the stubs is due.
+        const OvernightIndexedCoupon::Dates& couponDates =
+            byApprox_ ? coupon_->pricingDates(Settings::instance().evaluationDate()) : coupon_->denseDates();
+        const auto& fixingDates = couponDates.fixingDates;
+        const auto& interestDates = couponDates.interestDates;
+        const auto& dt = couponDates.dt;
 
         Size i = 0;
         const Size n = determineNumberOfFixings(interestDates, date);
@@ -446,7 +454,7 @@ namespace QuantLib
             Handle<YieldTermStructure> curve = index->forwardingTermStructure();
             QL_REQUIRE(!curve.empty(), "null term structure set to this instance of " << index->name());
 
-            const auto& dates = coupon_->valueDates();
+            const auto& dates = couponDates.valueDates;
             const Time te = curve->timeFromReference(dates[n]);
             // a fixing's forecast, accrued over its period, or up to the date in the period that contains it, as a
             // known fixing is

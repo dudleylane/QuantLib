@@ -138,6 +138,10 @@ namespace QuantLib
     //! Base pricer for arithmetically averaged overnight-indexed floating coupons
     /*! Reference: Katsumi Takada 2011, Valuation of Arithmetically Average of
         Fed Funds Rates and Construction of the US Dollar Swap Yield Curve
+
+        Without the approximation, each fixing is forecast on its own and accrued over its own period, on the
+        coupon's dense dates (OvernightIndexedCoupon::denseDates()), so a coupon's rate is the same with telescopic
+        value dates as without them.
     */
     class ArithmeticAveragedOvernightIndexedCouponPricer : public OvernightIndexedCouponPricer
     {

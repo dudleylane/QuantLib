@@ -50,18 +50,38 @@ namespace QuantLib
         day counter, as the fixings are; its own day counter, the index's
         unless another is given, scales its amounts.
 
-        \warning telescopicValueDates optimizes the schedule for calculation speed,
-        but might fail to produce correct results if the coupon ages by more than
-        a grace period of 7 days. It is therefore recommended not to set this flag
-        to true unless you know exactly what you are doing. The intended use is
-        rather by the OISRateHelper which is safe, since it reinitialises the
-        instrument each time the evaluation date changes. A compounded coupon
-        with a nonzero spread compounded daily is priced day by day, so it
-        builds all its value dates whatever telescopicValueDates says.
+        \warning telescopicValueDates optimizes the schedule for calculation
+        speed: the coupon keeps the value dates of a front stub, from the start
+        of its rate computation period to 7 business days past that start or the
+        evaluation date at construction, whichever is later, and of a back stub,
+        from the business day before its lockout, or before the period's end
+        without one, to that end. Where the two don't meet, one period runs from
+        the front stub's last value date to the back stub's first, and its
+        forecast is taken from the curve's discount factors at those dates. The
+        inspectors give the coupon's own dates. The pricers take its dense dates
+        (denseDates()), built on first use, once that period's fixing date is on
+        or before the evaluation date (pricingDates()), so an aged coupon takes
+        each fixing stored for the period; and an averaged coupon priced without
+        the approximation, as BlackAveragingOvernightIndexedCouponPricer prices
+        it, is priced on them always. A compounded coupon with a nonzero spread
+        compounded daily is priced day by day, so it builds all its value dates
+        whatever telescopicValueDates says.
     */
     class OvernightIndexedCoupon : public FloatingRateCoupon
     {
       public:
+        //! the dates a coupon's fixings are taken on and applied over, and its accrual periods
+        struct Dates
+        {
+            //! value dates for the rates to be compounded
+            std::vector<Date> valueDates;
+            //! interest dates, the rate computation period's with or without observation shift
+            std::vector<Date> interestDates;
+            //! fixing dates for the rates to be compounded
+            std::vector<Date> fixingDates;
+            //! accrual (compounding) periods
+            std::vector<Time> dt;
+        };
         OvernightIndexedCoupon(const Date& paymentDate,
                                Real nominal,
                                const Date& startDate,
@@ -85,17 +105,35 @@ namespace QuantLib
         //! overnight index, the object index() gives
         const ext::shared_ptr<OvernightIndex>& overnightIndex() const { return overnightIndex_; }
         //! fixing dates for the rates to be compounded
-        const std::vector<Date>& fixingDates() const { return fixingDates_; }
+        const std::vector<Date>& fixingDates() const { return dates_.fixingDates; }
         /*! accrual (compounding) periods: between the interest dates or, with observation shift and a lookback,
             between the value dates, the days the observed fixings are for */
-        const std::vector<Time>& dt() const { return dt_; }
+        const std::vector<Time>& dt() const { return dates_.dt; }
         //! fixings to be compounded
         const std::vector<Rate>& indexFixings() const;
         //! value dates for the rates to be compounded
-        const std::vector<Date>& valueDates() const { return valueDates_; }
+        const std::vector<Date>& valueDates() const { return dates_.valueDates; }
         /*! interest dates for the rates to be compounded, the rate computation period's with or without observation
             shift */
-        const std::vector<Date>& interestDates() const { return interestDates_; }
+        const std::vector<Date>& interestDates() const { return dates_.interestDates; }
+        //! the coupon's value, interest and fixing dates and accrual periods, as the inspectors above give them
+        const Dates& dates() const { return dates_; }
+        /*! the dates the coupon would have without telescopic value dates: its own, unless telescopic value dates
+            leave out fixing days between their front and back stubs, when they are built on first use as the
+            constructor builds them without telescopic value dates */
+        const Dates& denseDates() const;
+        /*! the dates the pricers take at an evaluation date: the coupon's own, unless telescopic value dates leave
+            out fixing days between their front and back stubs and the fixing date of the period between the stubs
+            is on or before the evaluation date, when its dense dates */
+        const Dates& pricingDates(const Date& evaluationDate) const
+        {
+            // Once the fixing of the period between the stubs is due, the period's fixings are taken one fixing day at
+            // a time, as without telescopic value dates; until then the period is forecast as a whole, from the curve's
+            // discount factors at its value dates, which are the dense dates' first and last there. Inline, because out
+            // of line the call takes the evaluation date's address, and compute() then reloads it at each stored
+            // fixing.
+            return gapFixingDate_ != Date() && gapFixingDate_ <= evaluationDate ? denseDates() : dates_;
+        }
         //! averaging method
         RateAveraging::Type averagingMethod() const { return averagingMethod_; }
         //! lockout days
@@ -108,7 +146,9 @@ namespace QuantLib
             coupon amount = notional * accrualPeriod * ( gearing * effectiveIndexFixing + effectiveSpread )
             notice that
               - gearing = 1 is required if compoundSpreadDaily = true
-              - effectiveSpread = spread() if compoundSpreadDaily = false */
+              - effectiveSpread = spread() if compoundSpreadDaily = false
+              - effectiveIndexFixing is the fixings compounded without the spread if compoundSpreadDaily = true,
+                annualised over the period the coupon's rate is */
         Real effectiveSpread() const;
         Real effectiveIndexFixing() const;
         //! rate computation start date, from which the rate is computed; a null date stands for the accrual start
@@ -119,7 +159,7 @@ namespace QuantLib
         //! \name FloatingRateCoupon interface
         //@{
         //! the date when the coupon is fully determined
-        Date fixingDate() const override { return fixingDates_.back(); }
+        Date fixingDate() const override { return dates_.fixingDates.back(); }
         Real accruedAmount(const Date&) const override;
         const OvernightIndexedCoupon* overnightIndexedCoupon() const final { return this; }
         //@}
@@ -140,16 +180,20 @@ namespace QuantLib
         //@}
       private:
         ext::shared_ptr<OvernightIndex> overnightIndex_;
-        std::vector<Date> valueDates_, interestDates_, fixingDates_;
+        Dates dates_;
+        // where telescopic value dates leave out fixing days between their stubs, the fixing date of the period
+        // between them, else a null date; and the dense dates, once built
+        Date gapFixingDate_;
+        mutable ext::shared_ptr<const Dates> denseDates_;
         mutable std::vector<Rate> fixings_;
         Size n_;
-        std::vector<Time> dt_;
         RateAveraging::Type averagingMethod_;
         Natural lockoutDays_;
         bool applyObservationShift_;
         bool compoundSpreadDaily_;
         Date rateComputationStartDate_, rateComputationEndDate_;
 
+        Dates makeDates(bool telescopic, Date& gapFixingDate) const;
         Rate averageRate(const Date& date) const;
     };
 
@@ -204,6 +248,8 @@ namespace QuantLib
         bool isCapped() const { return cap_ != Null<Real>(); }
         bool isFloored() const { return floor_ != Null<Real>(); }
 
+        /*! sets the pricer of the coupon and of its underlying, whose rate is the coupon's before its options, as
+            CappedFlooredCoupon::setPricer does; an underlying priced on another pricer is given it afterwards */
         void setPricer(const ext::shared_ptr<FloatingRateCouponPricer>& pricer) override;
 
         ext::shared_ptr<OvernightIndexedCoupon> underlying() const { return underlying_; }

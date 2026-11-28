@@ -162,9 +162,12 @@ namespace QuantLib
 
         const ext::shared_ptr<OvernightIndex>& index = coupon_->overnightIndex();
 
-        const std::vector<Date>& fixingDates = coupon_->fixingDates();
-        const std::vector<Time>& dt = coupon_->dt();
-        const std::vector<Date>& interestDates = coupon_->interestDates();
+        const Date today = Settings::instance().evaluationDate();
+        // the coupon's dense dates once the fixing between telescopic value dates' stubs is due, as for its rate
+        const OvernightIndexedCoupon::Dates& couponDates = coupon_->pricingDates(today);
+        const std::vector<Date>& fixingDates = couponDates.fixingDates;
+        const std::vector<Time>& dt = couponDates.dt;
+        const std::vector<Date>& interestDates = couponDates.interestDates;
         // Each fixing is applied as the coupon's own rate applies it, over its period: with observation shift and a
         // lookback, between value dates; otherwise over its interest days, within the rate computation period, which
         // ends at the accrual end, or before it for a coupon fixed in advance.
@@ -181,7 +184,6 @@ namespace QuantLib
         Real compoundFactor = 1.0, compoundFactorRaw = 1.0;
 
         // already fixed part
-        Date today = Settings::instance().evaluationDate();
         // As the plain pricers do for the coupon's swaplet, the loops below read the index's stored history, and only
         // at fixings due by today, starting from the first, so a coupon whose first fixing is after today doesn't
         // look it up.
@@ -228,7 +230,7 @@ namespace QuantLib
         }
 
         // forward part, approximation by pricing a cap / floor in the middle of the future period
-        const std::vector<Date>& dates = coupon_->valueDates();
+        const std::vector<Date>& dates = couponDates.valueDates;
         if (i < n)
         {
             Handle<YieldTermStructure> curve = index->forwardingTermStructure();
@@ -480,10 +482,13 @@ namespace QuantLib
 
         const ext::shared_ptr<OvernightIndex>& index = coupon_->overnightIndex();
 
-        const std::vector<Date>& fixingDates = coupon_->fixingDates();
-        const std::vector<Time>& dt = coupon_->dt();
-        const std::vector<Date>& dates = coupon_->valueDates();
-        const std::vector<Date>& interestDates = coupon_->interestDates();
+        const Date today = Settings::instance().evaluationDate();
+        // the coupon's dense dates once the fixing between telescopic value dates' stubs is due
+        const OvernightIndexedCoupon::Dates& couponDates = coupon_->pricingDates(today);
+        const std::vector<Date>& fixingDates = couponDates.fixingDates;
+        const std::vector<Time>& dt = couponDates.dt;
+        const std::vector<Date>& dates = couponDates.valueDates;
+        const std::vector<Date>& interestDates = couponDates.interestDates;
         // Each fixing is applied as the coupon's own rate applies it, over its interest days, within the rate
         // computation period, which ends at the accrual end, or before it for a coupon fixed in advance.
         const Date& rateEnd = interestDates.back();
@@ -498,7 +503,6 @@ namespace QuantLib
         Real accumulatedRate = 0.0, accumulatedRateRaw = 0.0;
 
         // already fixed part
-        Date today = Settings::instance().evaluationDate();
         // As the plain pricers do for the coupon's swaplet, the loops below read the index's stored history, and only
         // at fixings due by today, starting from the first, so a coupon whose first fixing is after today doesn't
         // look it up.
