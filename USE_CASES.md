@@ -353,6 +353,16 @@ does, 220,461 instructions a tick on 65 fixings where it took 2,033
 time it is initialized: a five-year compounded OIS's NPV takes 150
 instructions a tick more, 0.65 %, and a quote tick and a discount
 factor on the curve of 9 OIS helpers 0.96 % more.
+#443 and #447 price a coupon with telescopic value dates on its dense
+dates on the arithmetic pricer's exact loop, and on every pricer once
+the fixing of the period between its stubs is due, where those pricers
+took the wrong rate; there it costs what the same coupon with dense
+value dates does. On the exact loop, which an averaged coupon with
+telescopic value dates takes only when given the exact pricer or a
+Black averaging pricer (it gives itself the approximation), a quarter
+wholly to come takes 122,900 instructions a reprice where it took
+18,540 (#416); a compounded coupon built at its start and priced two
+months later takes 6,490 where it took 3,560.
 
 **What works today:**
 - End-of-day batch pricing of book-sized portfolios is fine on modern
