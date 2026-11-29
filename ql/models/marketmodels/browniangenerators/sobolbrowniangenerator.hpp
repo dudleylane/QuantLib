@@ -106,6 +106,10 @@ namespace QuantLib
     class Burley2020SobolBrownianGenerator : public SobolBrownianGeneratorBase
     {
       public:
+        /*! The seed, the direction integers and the scrambleSeed are passed to the Burley2020SobolRsg of factors times
+            steps dimensions that the generator draws from, whose documentation says what each does. With a
+            scrambleSeed of 0 the generator is scrambled differently each time it is built.
+         */
         Burley2020SobolBrownianGenerator(Size factors,
                                          Size steps,
                                          Ordering ordering,
@@ -121,6 +125,10 @@ namespace QuantLib
     class Burley2020SobolBrownianGeneratorFactory : public BrownianGeneratorFactory
     {
       public:
+        /*! Each call of create() builds a new Burley2020SobolBrownianGenerator with the ordering, the seed, the
+            direction integers and the scrambleSeed given here, so with a scrambleSeed of 0 each generator it builds is
+            scrambled differently.
+         */
         explicit Burley2020SobolBrownianGeneratorFactory(
             SobolBrownianGenerator::Ordering ordering,
             unsigned long seed = 42,

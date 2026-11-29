@@ -55,6 +55,10 @@ namespace QuantLib
       public:
         typedef Sample<std::vector<Real>> sample_type;
 
+        /*! The seed, the direction integers and the scrambleSeed are passed to the Burley2020SobolBrownianGenerator it
+            draws from, and so to that generator's Burley2020SobolRsg, whose documentation says what each does. With a
+            scrambleSeed of 0 its sequence is scrambled differently each time it is built.
+         */
         Burley2020SobolBrownianBridgeRsg(Size factors,
                                          Size steps,
                                          SobolBrownianGenerator::Ordering ordering = SobolBrownianGenerator::Diagonal,
