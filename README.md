@@ -256,6 +256,7 @@ no longer checks them, and no CI job builds any of them.
 | #447 | `ql/cashflows/{overnightindexedcoupon.{hpp,cpp},overnightindexedcouponpricer.cpp,blackovernightindexedcouponpricer.cpp}` | An overnight coupon with telescopic value dates is priced on its dense dates once the fixing of the period between its stubs is due, where the pricers took that one fixing for the whole period |
 | #450 | `ql/cashflows/overnightindexedcoupon.{hpp,cpp}` | `CappedFlooredOvernightIndexedCoupon::setPricer` gives the underlying the pricer too, as `CappedFlooredCoupon::setPricer` does |
 | #452 | `ql/cashflows/{blackovernightindexedcouponpricer.cpp,overnightindexedcoupon.hpp}` | The Black overnight pricers' caps and floors on each day's rate take the days still to fix at the rate the swaplet's forecasts of them compound, or add up, to over their periods, on the coupon's dense dates, so a cap or floor certain to bind pays its strike; they took the curve's continuously compounded average, which the compounding pricer compounded by calendar day, and were 2.17e-7 to 1.191e-5 over on #452's coupons |
+| #396 | `ql/instruments/asianoption.cpp` | A geometric `DiscreteAveragingAsianOption` refuses a running product of past fixings that isn't a normal double, where the engines priced it at inf, NaN or a wrong number |
 
 ### New in this fork
 

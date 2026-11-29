@@ -76,8 +76,10 @@ needs the full menu.
   collapsing to the European value under negative carry (#128)),
   Bermudan.
 - Single + double barrier, Asian (discrete + continuous, geometric +
-  arithmetic via Turnbull-Wakeman or MC), lookback, cliquet, chooser,
-  compound, forward-start.
+  arithmetic via Turnbull-Wakeman or MC; a seasoned geometric option
+  whose past fixings' product leaves a double's normal range is refused,
+  not mispriced (#396), and pricing it is #460), lookback, cliquet,
+  chooser, compound, forward-start.
 - Rates: caps/floors, vanilla swaps, OIS, FRAs, Bermudan swaptions
   (tree/PDE engines under Hull-White / G2++ / BK).
 - Structured: autocallables (MVP, single-underlying BS MC).
