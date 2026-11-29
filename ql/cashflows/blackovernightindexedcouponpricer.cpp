@@ -133,6 +133,36 @@ namespace QuantLib
                 return std::max(r, k);
             }
         }
+
+        // The rate that, compounded over the periods dt[first], ..., dt.back(), gives factor. The compound factor's
+        // logarithm is concave in the rate and no greater than the rate times the periods' sum, so Newton's method from
+        // the logarithm of factor over that sum stays below the root and converges to it quadratically. It stops once
+        // the residual is within the rounding of the compound factor's products: two or three steps at the rates a
+        // curve gives, four at 1,000 % a year.
+        Rate rateCompoundingTo(const std::vector<Time>& dt, Size first, Real factor)
+        {
+            const Real target = std::log(factor);
+            Time span = 0.0;
+            for (Size k = first; k < dt.size(); ++k)
+                span += dt[k];
+            const Real accuracy = static_cast<Real>(dt.size() - first) * QL_EPSILON;
+            Rate rate = target / span;
+            for (Size iteration = 0; iteration < 10; ++iteration)
+            {
+                Real compound = 1.0, slope = 0.0;
+                for (Size k = first; k < dt.size(); ++k)
+                {
+                    const Real growth = 1.0 + rate * dt[k];
+                    compound *= growth;
+                    slope += dt[k] / growth;
+                }
+                const Real residual = target - std::log(compound);
+                rate += residual / slope;
+                if (std::fabs(residual) <= accuracy)
+                    break;
+            }
+            return rate;
+        }
     } // namespace
 
     Real BlackCompoundingOvernightIndexedCouponPricer::optionletRateLocal(Option::Type optionType, Real effStrike) const
@@ -163,8 +193,10 @@ namespace QuantLib
         const ext::shared_ptr<OvernightIndex>& index = coupon_->overnightIndex();
 
         const Date today = Settings::instance().evaluationDate();
-        // the coupon's dense dates once the fixing between telescopic value dates' stubs is due, as for its rate
-        const OvernightIndexedCoupon::Dates& couponDates = coupon_->pricingDates(today);
+        // The coupon's dense dates, whose periods are each one fixing day's: each day's rate is capped or floored, so
+        // the days still to fix are compounded over their own periods, where telescopic value dates take one period
+        // between their stubs. The fixings stored lie in the front stub, whose periods are the dense ones.
+        const OvernightIndexedCoupon::Dates& couponDates = coupon_->denseDates();
         const std::vector<Date>& fixingDates = couponDates.fixingDates;
         const std::vector<Time>& dt = couponDates.dt;
         const std::vector<Date>& interestDates = couponDates.interestDates;
@@ -229,30 +261,27 @@ namespace QuantLib
             }
         }
 
-        // forward part, approximation by pricing a cap / floor in the middle of the future period
+        // the rates are on the index's basis; the coupon's day counter scales its amount. They annualise over the
+        // period the coupon's own rate does: with observation shift and a lookback the fixings compound over the
+        // observation period, between the value dates, and so annualise over it; otherwise over the rate computation
+        // period
         const std::vector<Date>& dates = couponDates.valueDates;
+        Real tau = shiftsObservation ? index->dayCounter().yearFraction(dates.front(), dates.back()) :
+                                       index->dayCounter().yearFraction(interestDates.front(), rateEnd);
+
+        // forward part, approximation by pricing a cap / floor in the middle of the future period
         if (i < n)
         {
-            Handle<YieldTermStructure> curve = index->forwardingTermStructure();
-            QL_REQUIRE(!curve.empty(), "null term structure set to this instance of " << index->name());
-
-            DiscountFactor startDiscount = curve->discount(dates[i]);
-            DiscountFactor endDiscount = curve->discount(dates[std::max(nCutoff, i)]);
-
-            // handle the rate cutoff period (if there is any, i.e. if nCutoff < n)
-            if (nCutoff < n)
-            {
-                // forward discount factor for one calendar day on the cutoff date
-                DiscountFactor discountCutoffDate =
-                    curve->discount(dates[nCutoff] + 1) / curve->discount(dates[nCutoff]);
-                // keep the above forward discount factor constant during the cutoff period
-                endDiscount *= std::pow(discountCutoffDate, dates[n] - dates[nCutoff]);
-            }
-
-            // estimate the average daily rate over the future period (approximate the continuously compounded rate),
-            // on the index's basis, as the fixings and the strike are
-            Real tau = index->dayCounter().yearFraction(dates[i], dates.back());
-            Real averageRate = -std::log(endDiscount / startDiscount) / tau;
+            // The days still to fix take one rate, the one the swaplet's forecasts of their fixings compound to over
+            // their periods: the swaplet's rate before its gearing, and before a spread added after compounding, gives
+            // the compound factor of all the coupon's fixings over tau, of which compoundFactorRaw is the stored ones'.
+            // A spread compounded daily is in both, and the gearing is then 1.
+            const Rate swapletCompoundedRate =
+                coupon_->compoundSpreadDaily() ? swapletRate_ / gearing_ : effectiveIndexFixing_;
+            const Rate averageRateRaw =
+                rateCompoundingTo(dt, i, (1.0 + swapletCompoundedRate * tau) / compoundFactorRaw);
+            // the cap or floor is on the fixing, without a spread compounded daily (see absStrike above)
+            const Rate forward = coupon_->compoundSpreadDaily() ? averageRateRaw - coupon_->spread() : averageRateRaw;
 
             // compute the value of a cap or floor with fixing in the middle of the future period
             // (but accounting for the rate cutoff here)
@@ -263,8 +292,8 @@ namespace QuantLib
             Real stdDev = vol * std::sqrt(midPoint);
             Real shift = capletVolatility()->displacement();
             bool shiftedLn = capletVolatility()->volatilityType() == ShiftedLognormal;
-            Rate cfValue = shiftedLn ? blackFormula(optionType, effStrike, averageRate, stdDev, 1.0, shift) :
-                                       bachelierBlackFormula(optionType, effStrike, averageRate, stdDev, 1.0);
+            Rate cfValue = shiftedLn ? blackFormula(optionType, effStrike, forward, stdDev, 1.0, shift) :
+                                       bachelierBlackFormula(optionType, effStrike, forward, stdDev, 1.0);
             // the effective volatility is the standard deviation over the square root of the time from the volatility's
             // reference date to the coupon's last fixing date or, where that time isn't positive, the volatility the
             // standard deviation was taken at
@@ -275,35 +304,18 @@ namespace QuantLib
             else
                 effectiveFloorletVolatility_ = effectiveVolatility;
 
-            // add spread to average rate
-            if (coupon_->compoundSpreadDaily())
-            {
-                averageRate += coupon_->spread();
-            }
-
             // incorporate cap/floor into average rate
-            Real averageRateRaw = averageRate;
-            averageRate += optionType == Option::Call ? (-cfValue) : cfValue;
+            const Rate averageRate = averageRateRaw + (optionType == Option::Call ? -cfValue : cfValue);
 
             // now assume the averageRate is the effective rate over the future period and update the compoundFactor
-            // over the days the coupon applies those fixings for, as above: with observation shift and a lookback, from
-            // the first one's value date to the last value date; otherwise from its interest date to the rate
-            // computation end
-            // this is an approximation, see "Ester / Daily Spread Curve Setup in ORE": set tau to avg value
-            const Date from = shiftsObservation ? dates[i] : interestDates[i];
-            const Date to = shiftsObservation ? dates.back() : rateEnd;
-            Real dailyTau = index->dayCounter().yearFraction(from, to) / (to - from);
-            // now use formula (4) from the paper
-            compoundFactor *= std::pow(1.0 + dailyTau * averageRate, static_cast<int>(to - from));
-            compoundFactorRaw *= std::pow(1.0 + dailyTau * averageRateRaw, static_cast<int>(to - from));
+            // over the periods of the days still to fix, as the coupon compounds their fixings
+            for (Size k = i; k < n; ++k)
+            {
+                compoundFactor *= 1.0 + averageRate * dt[k];
+                compoundFactorRaw *= 1.0 + averageRateRaw * dt[k];
+            }
         }
 
-        // the rates are on the index's basis; the coupon's day counter scales its amount. They annualise over the
-        // period the coupon's own rate does: with observation shift and a lookback the fixings compound over the
-        // observation period, between the value dates, and so annualise over it; otherwise over the rate computation
-        // period
-        Real tau = shiftsObservation ? index->dayCounter().yearFraction(dates.front(), dates.back()) :
-                                       index->dayCounter().yearFraction(interestDates.front(), rateEnd);
         Rate rate = (compoundFactor - 1.0) / tau;
         Rate rawRate = (compoundFactorRaw - 1.0) / tau;
 
@@ -483,8 +495,9 @@ namespace QuantLib
         const ext::shared_ptr<OvernightIndex>& index = coupon_->overnightIndex();
 
         const Date today = Settings::instance().evaluationDate();
-        // the coupon's dense dates once the fixing between telescopic value dates' stubs is due
-        const OvernightIndexedCoupon::Dates& couponDates = coupon_->pricingDates(today);
+        // The coupon's dense dates, whose periods are each one fixing day's, as for its swaplet: each day's rate is
+        // capped or floored, so the days still to fix are added up over their own periods.
+        const OvernightIndexedCoupon::Dates& couponDates = coupon_->denseDates();
         const std::vector<Date>& fixingDates = couponDates.fixingDates;
         const std::vector<Time>& dt = couponDates.dt;
         const std::vector<Date>& dates = couponDates.valueDates;
@@ -546,29 +559,25 @@ namespace QuantLib
             }
         }
 
+        // the rates are on the index's basis; the coupon's day counter scales its amount. They annualise over the
+        // rate computation period, as the coupon's own rate does
+        Rate tau = index->dayCounter().yearFraction(interestDates.front(), rateEnd);
+
         // forward part, approximation by pricing a cap / floor in the middle of the future period
         if (i < n)
         {
-            Handle<YieldTermStructure> curve = index->forwardingTermStructure();
-            QL_REQUIRE(!curve.empty(), "null term structure set to this instance of " << index->name());
-
-            DiscountFactor startDiscount = curve->discount(dates[i]);
-            DiscountFactor endDiscount = curve->discount(dates[std::max(nCutoff, i)]);
-
-            // handle the rate cutoff period (if there is any, i.e. if nCutoff < n)
-            if (nCutoff < n)
-            {
-                // forward discount factor for one calendar day on the cutoff date
-                DiscountFactor discountCutoffDate =
-                    curve->discount(dates[nCutoff] + 1) / curve->discount(dates[nCutoff]);
-                // keep the above forward discount factor constant during the cutoff period
-                endDiscount *= std::pow(discountCutoffDate, dates[n] - dates[nCutoff]);
-            }
-
-            // estimate the average daily rate over the future period (approximate the continuously compounded rate),
-            // on the index's basis, as the fixings and the strike are
-            Real tau = index->dayCounter().yearFraction(dates[i], dates.back());
-            Real averageRate = -std::log(endDiscount / startDiscount) / tau;
+            // The days still to fix take one rate, the average of the swaplet's forecasts of their fixings over their
+            // periods: the swaplet's rate before its gearing and spread, over tau, is what all the coupon's fixings add
+            // up to, of which accumulatedRateRaw is what the stored ones add up to, with a spread compounded daily.
+            Time span = 0.0;
+            for (Size k = i; k < n; ++k)
+                span += dt[k];
+            Real averageRate =
+                ((coupon_->compoundSpreadDaily() ? forwardRate_ + coupon_->spread() : forwardRate_) * tau -
+                 accumulatedRateRaw) /
+                span;
+            // the cap or floor is on the fixing, without a spread compounded daily (see absStrike above)
+            const Rate forward = coupon_->compoundSpreadDaily() ? averageRate - coupon_->spread() : averageRate;
 
             // compute the value of a cap or floor with fixing in the middle of the future period
             // (but accounting for the rate cutoff here)
@@ -579,8 +588,8 @@ namespace QuantLib
             Real stdDev = vol * std::sqrt(midPoint);
             Real shift = capletVolatility()->displacement();
             bool shiftedLn = capletVolatility()->volatilityType() == ShiftedLognormal;
-            Rate cfValue = shiftedLn ? blackFormula(optionType, effStrike, averageRate, stdDev, 1.0, shift) :
-                                       bachelierBlackFormula(optionType, effStrike, averageRate, stdDev, 1.0);
+            Rate cfValue = shiftedLn ? blackFormula(optionType, effStrike, forward, stdDev, 1.0, shift) :
+                                       bachelierBlackFormula(optionType, effStrike, forward, stdDev, 1.0);
 
             // the effective volatility is the standard deviation over the square root of the time from the volatility's
             // reference date to the coupon's last fixing date or, where that time isn't positive, the volatility the
@@ -592,29 +601,16 @@ namespace QuantLib
             else
                 effectiveFloorletVolatility_ = effectiveVolatility;
 
-            // add spread to average rate
-            if (coupon_->compoundSpreadDaily())
-            {
-                averageRate += coupon_->spread();
-            }
-
             // incorporate cap/floor into average rate
             Real averageRateRaw = averageRate;
             averageRate += optionType == Option::Call ? (-cfValue) : cfValue;
 
             // now assume the averageRate is the effective rate over the future period and update the average rate
-            // over the days the coupon applies those fixings for, as above, from the first one's interest date to the
-            // rate computation end
-            // this is an approximation, see "Ester / Daily Spread Curve Setup in ORE": set tau to avg value
-            const Date& from = interestDates[i];
-            Real dailyTau = index->dayCounter().yearFraction(from, rateEnd) / (rateEnd - from);
-            accumulatedRate += dailyTau * averageRate * static_cast<Real>(rateEnd - from);
-            accumulatedRateRaw += dailyTau * averageRateRaw * static_cast<Real>(rateEnd - from);
+            // over the periods of the days still to fix, as the coupon adds up their fixings
+            accumulatedRate += averageRate * span;
+            accumulatedRateRaw += averageRateRaw * span;
         }
 
-        // the rates are on the index's basis; the coupon's day counter scales its amount. They annualise over the
-        // rate computation period, as the coupon's own rate does
-        Rate tau = index->dayCounter().yearFraction(interestDates.front(), rateEnd);
         Rate rate = accumulatedRate / tau;
         Rate rawRate = accumulatedRateRaw / tau;
 
