@@ -3466,6 +3466,135 @@ BOOST_AUTO_TEST_CASE(testContinuousSeasonedAsianOptions)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testRunningProductOutsideTheNormalRange)
+{
+    BOOST_TEST_MESSAGE("Testing geometric running products outside a double's normal range...");
+
+    Date today(22, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    DayCounter dc = Actual365Fixed();
+    const Date expiry = today + 30;
+
+    using Engines = std::vector<std::pair<std::string, ext::shared_ptr<PricingEngine>>>;
+    // the discrete geometric average-price engines at a spot of s, the analytic Heston one where asked
+    auto engines = [&](Real s, bool analyticHeston)
+    {
+        Handle<Quote> spot(ext::make_shared<SimpleQuote>(s));
+        Handle<YieldTermStructure> rTS(flatRate(today, 0.05, dc)), qTS(flatRate(today, 0.01, dc));
+        Handle<BlackVolTermStructure> vol(flatVol(today, 0.20, dc));
+        auto bs = ext::make_shared<BlackScholesMertonProcess>(spot, qTS, rTS, vol);
+        auto heston = ext::make_shared<HestonProcess>(rTS, qTS, spot, 0.04, 1.15, 0.04, 0.39, -0.64);
+        Engines result{
+            {"analytic Black-Scholes", ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianEngine>(bs)},
+            {"Monte Carlo Black-Scholes",
+             MakeMCDiscreteGeometricAPEngine<LowDiscrepancy>(bs).withSamples(1023).withSeed(42)},
+            {"Monte Carlo Heston",
+             MakeMCDiscreteGeometricAPHestonEngine<LowDiscrepancy>(heston).withSamples(1023).withSeed(42)}};
+        if (analyticHeston)
+            result.emplace_back("analytic Heston",
+                                ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianHestonEngine>(heston));
+        return result;
+    };
+    // n past fixings at the level, daily up to yesterday, and one to come on the expiry; a call struck at the level
+    auto seasoned = [&](Real level, Size n)
+    {
+        std::vector<Date> dates;
+        for (Size i = n; i >= 1; --i)
+            dates.push_back(today - Integer(i));
+        dates.push_back(expiry);
+        return ext::make_shared<DiscreteAveragingAsianOption>(
+            Average::Geometric, dates, ext::make_shared<PlainVanillaPayoff>(Option::Call, level),
+            ext::make_shared<EuropeanExercise>(expiry), std::vector<Real>(n, level));
+    };
+    // the running product of n past fixings given, and one fixing to come on the expiry; a call struck at the strike
+    auto given = [&](Real product, Size n, Real strike)
+    {
+        return ext::make_shared<DiscreteAveragingAsianOption>(
+            Average::Geometric, product, n, std::vector<Date>{expiry},
+            ext::make_shared<PlainVanillaPayoff>(Option::Call, strike), ext::make_shared<EuropeanExercise>(expiry));
+    };
+
+    // Refused before any engine prices them: a product past the largest double, which is inf, and one below the
+    // smallest normal double, which keeps fewer digits than the fixings have. 0 and NaN keep their message.
+    struct Refused
+    {
+        std::string what;
+        ext::shared_ptr<DiscreteAveragingAsianOption> option;
+        Real spot;
+        std::string message;
+    };
+    const std::string finite = "finite running product required: inf not allowed";
+    const std::string normal = "running product of at least";
+    const std::string positive = "positive running product required";
+    const Refused refused[] = {
+        {"155 past fixings at 100", seasoned(100.0, 155), 100.0, finite},
+        {"86 past fixings at 4,000", seasoned(4000.0, 86), 4000.0, finite},
+        {"a given product of inf", given(std::numeric_limits<Real>::infinity(), 155, 100.0), 100.0, finite},
+        {"250 past fixings at 0.052", seasoned(0.052, 250), 0.052, normal},
+        {"a given product just below the smallest normal double",
+         given(std::nextafter(QL_MIN_POSITIVE_REAL, 0.0), 1022, 0.5), 0.5, normal},
+        {"a given product of 0", given(0.0, 10, 100.0), 100.0, positive},
+        {"a given product of NaN", given(std::numeric_limits<Real>::quiet_NaN(), 10, 100.0), 100.0, positive}};
+    for (const auto& row : refused)
+        for (const auto& engine : engines(row.spot, true))
+        {
+            row.option->setPricingEngine(engine.second);
+            try
+            {
+                Real npv = row.option->NPV();
+                BOOST_ERROR(row.what << ", " << engine.first << ": priced at " << npv << " instead of refused with \""
+                                     << row.message << "\"");
+            }
+            catch (std::exception& e)
+            {
+                if (std::string(e.what()).find(row.message) == std::string::npos)
+                    BOOST_ERROR(row.what << ", " << engine.first << ": refused with \"" << e.what()
+                                         << "\" instead of \"" << row.message << "\"");
+            }
+        }
+
+    // Within the range, up to both ends, each engine prices the option at its level as the level times the option at
+    // 1, as it should: a call at the level L on n fixings at L is worth L times the same call at 1, so the two prices
+    // differ only by rounding. Where a row gives the product, it is the unit option's times L^n, a power of two,
+    // exactly. The analytic Heston engine is left out, as #392's fix will move its prices.
+    struct Priced
+    {
+        std::string what;
+        ext::shared_ptr<DiscreteAveragingAsianOption> option, unit;
+        Real level;
+    };
+    const Priced priced[] = {{"154 past fixings at 100", seasoned(100.0, 154), seasoned(1.0, 154), 100.0},
+                             {"250 past fixings at 0.06", seasoned(0.06, 250), seasoned(1.0, 250), 0.06},
+                             {"a given product of the smallest normal double", given(QL_MIN_POSITIVE_REAL, 1022, 0.5),
+                              given(1.0, 1022, 1.0), 0.5},
+                             {"a given product of the largest double", given(QL_MAX_REAL, 1023, 2.0),
+                              given(QL_MAX_REAL / std::ldexp(1.0, 1023), 1023, 1.0), 2.0}};
+    const Real tolerance = 1.0e-10;
+    for (const auto& row : priced)
+    {
+        const Engines atLevel = engines(row.level, false), atUnit = engines(1.0, false);
+        for (Size j = 0; j < atLevel.size(); ++j)
+        {
+            try
+            {
+                row.option->setPricingEngine(atLevel[j].second);
+                row.unit->setPricingEngine(atUnit[j].second);
+                const Real npv = row.option->NPV(), expected = row.level * row.unit->NPV();
+                BOOST_TEST_MESSAGE("    " << row.what << ", " << atLevel[j].first << ": " << npv << " against "
+                                          << expected << ", relative " << (npv - expected) / expected);
+                if (!(std::fabs(npv - expected) <= tolerance * std::fabs(expected)))
+                    BOOST_ERROR(row.what << ", " << atLevel[j].first << ": " << npv << " against " << expected
+                                         << ", relative error " << (npv - expected) / expected << ", tolerance "
+                                         << tolerance);
+            }
+            catch (std::exception& e)
+            {
+                BOOST_ERROR(row.what << ", " << atLevel[j].first << ": refused with \"" << e.what() << "\"");
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()
