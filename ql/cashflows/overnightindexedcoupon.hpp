@@ -61,11 +61,12 @@ namespace QuantLib
         inspectors give the coupon's own dates. The pricers take its dense dates
         (denseDates()), built on first use, once that period's fixing date is on
         or before the evaluation date (pricingDates()), so an aged coupon takes
-        each fixing stored for the period; and an averaged coupon priced without
-        the approximation, as BlackAveragingOvernightIndexedCouponPricer prices
-        it, is priced on them always. A compounded coupon with a nonzero spread
-        compounded daily is priced day by day, so it builds all its value dates
-        whatever telescopicValueDates says.
+        each fixing stored for the period; an averaged coupon priced without the
+        approximation, as BlackAveragingOvernightIndexedCouponPricer prices it,
+        and caps and floors on each day's rate on the Black pricers are priced
+        on them always. A compounded coupon with a nonzero spread compounded
+        daily is priced day by day, so it builds all its value dates whatever
+        telescopicValueDates says.
     */
     class OvernightIndexedCoupon : public FloatingRateCoupon
     {

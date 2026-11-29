@@ -1056,7 +1056,8 @@ BOOST_AUTO_TEST_CASE(testLockoutFixedTodayDailyCapsAndFloors)
     }
 
     // today's fixing missing, on an index with a forwarding curve: a daily cap that binds on no day gives the
-    // coupon's rate
+    // coupon's rate, and a daily cap at 1 % or floor at 8 % binds on every day, those to come taking today's
+    // forecast, so it gives the strike compounded over the four days
     const auto unfixed = ext::make_shared<OvernightIndex>("T430U", 0, USDCurrency(), calendar, dayCounter, curve);
     unfixed->addFixing(Date(9, November, 2026), 0.02);
     for (bool telescopicValueDates : {false, true})
@@ -1071,6 +1072,22 @@ BOOST_AUTO_TEST_CASE(testLockoutFixedTodayDailyCapsAndFloors)
             if (calculated != Null<Rate>())
             {
                 CHECK_OIS_COUPON_RESULT("rate", calculated, underlying->rate(), tolerance);
+            }
+        }
+        for (auto [isCap, strike] : {std::pair<bool, Rate>{true, 0.01}, {false, 0.08}})
+        {
+            BOOST_TEST_CONTEXT((isCap ? "daily cap at 1 %" : "daily floor at 8 %")
+                               << ", today's fixing missing"
+                               << (telescopicValueDates ? ", telescopic value dates" : ""))
+            {
+                const auto c = daily(coupon(unfixed, telescopicValueDates), isCap ? strike : Null<Rate>(),
+                                     isCap ? Null<Rate>() : strike, false);
+                Rate calculated = Null<Rate>();
+                BOOST_CHECK_NO_THROW(calculated = c->rate());
+                if (calculated != Null<Rate>())
+                {
+                    CHECK_OIS_COUPON_RESULT("rate", calculated, compounded(strike, strike), tolerance);
+                }
             }
         }
     }
@@ -2159,14 +2176,16 @@ BOOST_AUTO_TEST_CASE(testDailyCapsAndFloorsOnForecastsAtZeroVolatility)
 
     BlackONPricerVars vars;
     vars.vol.linkTo(ext::make_shared<ConstantOptionletVolatility>(vars.today, TARGET(), Following, 0.0, vars.dc));
-    // the curve is flat at 4 % continuously compounded; at zero volatility the pricers cap or floor that rate over the
-    // coupon's future days, and compound it daily or add it up
-    const Rate forward = 0.04;
+    // At zero volatility a cap or floor on each day's rate pays, each day, the lower or the higher of the strike and
+    // that day's forecast. The curve is flat at 4 % continuously compounded, so every forecast is a little above 4 %,
+    // more over a weekend or a holiday than over one day: each strike is above or below all of them, so the cap or
+    // floor binds on every day or on none, where the pricers' one rate for the days to fix gives it exactly.
 
     for (auto averaging : {RateAveraging::Compound, RateAveraging::Simple})
     {
+        const bool compound = averaging == RateAveraging::Compound;
         ext::shared_ptr<OvernightIndexedCouponPricer> pricer;
-        if (averaging == RateAveraging::Compound)
+        if (compound)
             pricer = ext::make_shared<BlackCompoundingOvernightIndexedCouponPricer>(vars.vol);
         else
             pricer = ext::make_shared<BlackAveragingOvernightIndexedCouponPricer>(vars.vol);
@@ -2178,17 +2197,31 @@ BOOST_AUTO_TEST_CASE(testDailyCapsAndFloorsOnForecastsAtZeroVolatility)
                 underlying, isCap ? strike : Null<Rate>(), isCap ? Null<Rate>() : strike, false, true);
             coupon->setPricer(pricer);
 
-            const std::vector<Date>& dates = underlying->valueDates();
-            const Real days = dates.back() - dates.front();
-            const Time span = vars.dc.yearFraction(dates.front(), dates.back());
-            const Real dailyTau = span / days;
-            const Rate bounded = isCap ? std::min(forward, strike) : std::max(forward, strike);
-            Rate expected;
-            if (averaging == RateAveraging::Compound)
-                expected = (std::pow(1.0 + dailyTau * bounded, days) - std::pow(1.0 + dailyTau * forward, days)) /
-                           underlying->accrualPeriod();
-            else
-                expected = (bounded - forward) * span / underlying->accrualPeriod();
+            // each day's forecast, and the lower or higher of it and the strike, compounded or added up over its
+            // period
+            const std::vector<Date>& fixingDates = underlying->fixingDates();
+            const std::vector<Time>& dt = underlying->dt();
+            Real bounded = compound ? 1.0 : 0.0, unbounded = bounded;
+            Size binding = 0;
+            for (Size k = 0; k < dt.size(); ++k)
+            {
+                const Rate forecast = vars.sofr->fixing(fixingDates[k]);
+                const Rate b = isCap ? std::min(forecast, strike) : std::max(forecast, strike);
+                if (b != forecast)
+                    ++binding;
+                if (compound)
+                {
+                    bounded *= 1.0 + b * dt[k];
+                    unbounded *= 1.0 + forecast * dt[k];
+                }
+                else
+                {
+                    bounded += b * dt[k];
+                    unbounded += forecast * dt[k];
+                }
+            }
+            BOOST_REQUIRE(binding == 0 || binding == dt.size());
+            const Rate expected = (bounded - unbounded) / underlying->accrualPeriod();
 
             const Rate difference = coupon->rate() - underlying->rate();
             const std::string what = std::string(averaging == RateAveraging::Compound ? "compounded" : "averaged") +
@@ -2226,8 +2259,6 @@ BOOST_AUTO_TEST_CASE(testDailyCapsAndFloorsOnFixingsUpToToday)
 
     BlackONPricerVars vars;
     vars.vol.linkTo(ext::make_shared<ConstantOptionletVolatility>(vars.today, TARGET(), Following, 0.0, vars.dc));
-    // at zero volatility the pricers cap or floor the curve's flat 4 % over the days still to fix
-    const Rate forward = 0.04;
 
     // June's fixings run from 3.40 % to 3.60 %, and today's would be 3.52 %
     std::map<Date, Rate> fixings;
@@ -2273,7 +2304,6 @@ BOOST_AUTO_TEST_CASE(testDailyCapsAndFloorsOnFixingsUpToToday)
 
                         auto bounded = [&](Rate r) { return capped ? std::min(r, cap) : std::max(r, floor); };
                         const std::vector<Date>& fixingDates = underlying->fixingDates();
-                        const std::vector<Date>& dates = underlying->valueDates();
                         const std::vector<Time>& dt = underlying->dt();
                         // the fixed days, each capped or floored
                         Real sum = compound ? 1.0 : 0.0, rawSum = sum;
@@ -2301,18 +2331,24 @@ BOOST_AUTO_TEST_CASE(testDailyCapsAndFloorsOnFixingsUpToToday)
                                 rawSum += f * dt[i];
                             }
                         }
-                        // the days still to fix, at the forward rate
-                        const Real days = dates.back() - dates[i];
-                        const Time span = vars.dc.yearFraction(dates[i], dates.back());
-                        if (compound)
+                        // the days still to fix, each at its forecast: at zero volatility, each capped or floored. The
+                        // curve is flat at 4 % continuously compounded, so every forecast is a little above 4 %, and
+                        // above the cap and the floor: the cap binds on all of them and the floor on none, where the
+                        // pricers' one rate for the days to fix gives it exactly
+                        for (; i < dt.size(); ++i)
                         {
-                            sum *= std::pow(1.0 + span / days * bounded(forward), days);
-                            rawSum *= std::pow(1.0 + span / days * forward, days);
-                        }
-                        else
-                        {
-                            sum += bounded(forward) * span;
-                            rawSum += forward * span;
+                            const Rate f = vars.sofr->fixing(fixingDates[i]);
+                            BOOST_REQUIRE(f > std::max(cap, floor));
+                            if (compound)
+                            {
+                                sum *= 1.0 + bounded(f) * dt[i];
+                                rawSum *= 1.0 + f * dt[i];
+                            }
+                            else
+                            {
+                                sum += bounded(f) * dt[i];
+                                rawSum += f * dt[i];
+                            }
                         }
                         const Rate expected = (sum - rawSum) / underlying->accrualPeriod();
 
@@ -3419,18 +3455,19 @@ BOOST_AUTO_TEST_CASE(testDailyCapsAndFloorsOverTheCouponsDays)
         store(twin, r.end, floor);
         const Rate floored = coupon(r, twin)->rate();
 
-        // today 1 September, no fixing stored: the pricers take the fixings to come as one average rate, compounded or
-        // added up daily; the day of the last fixing, with it to come and stored; and after the end
+        // today 1 September, no fixing stored; the day of the last fixing, with it to come and stored; and after the
+        // end. The pricers take the fixings to come as one rate, the one the coupon's forecasts of them compound or add
+        // up to, and compound or add up the rate capped or floored over their periods, so a cap or floor that binds on
+        // every fixing gives the same rate however many are to come
         struct Pricing
         {
             Date today, storedUntil;
-            Real tolerance;
         };
         const Date last = coupon(r, r.index)->fixingDates().back();
         const Date after = r.index->fixingCalendar().advance(r.end, 2, Days);
-        for (const auto& [today, storedUntil, tolerance] :
-             {Pricing{Date(1, September, 2026), Date(31, August, 2026), 1.0e-5}, Pricing{last, last - 1, 1.0e-6},
-              Pricing{last, last, 1.0e-12}, Pricing{after, after, 1.0e-12}})
+        const Real tolerance = 1.0e-12;
+        for (const auto& [today, storedUntil] : {Pricing{Date(1, September, 2026), Date(31, August, 2026)},
+                                                 Pricing{last, last - 1}, Pricing{last, last}, Pricing{after, after}})
         {
             Settings::instance().evaluationDate() = today;
             curve.linkTo(ext::make_shared<FlatForward>(today, fixing, dayCounter, Continuous));
@@ -3830,8 +3867,8 @@ BOOST_AUTO_TEST_CASE(testDailyCapsAndFloorsOverTheRateComputationPeriod)
                     label << "the coupon " << r.name
                           << (averaging == RateAveraging::Compound ? ", compounded" : ", averaged")
                           << (isCap ? ", capped" : ", floored") << " each day, on " << today << ", its rate";
-                    // forecast, it differs by the Black pricer's approximation
-                    const Real tolerance = coupon->rateComputationEndDate() <= today ? 1e-12 : 1e-5;
+                    // forecast or known, the cap or floor binds on no day, so the coupon's rate is left to rounding
+                    const Real tolerance = 1e-15;
                     check(label.str(), capped->rate(), coupon->rate(), tolerance);
                 }
     }
@@ -3889,11 +3926,149 @@ BOOST_AUTO_TEST_CASE(testDailyCapsAndFloorsOverTheRateComputationPeriod)
                           << (averaging == RateAveraging::Compound ? ", compounded" : ", averaged")
                           << (isCap ? ", capped" : ", floored") << " each day at " << strike << ", on " << today
                           << ", its rate";
-                    // forecast, it differs by the Black pricer's approximation
-                    const Real tolerance = r.end <= today ? 1e-12 : 1e-5;
+                    // forecast or known, the cap or floor binds on every day, so the rate is the strike's to rounding
+                    const Real tolerance = 1e-12;
                     check(label.str(), capped->rate(),
                           held(strike, r.start, r.end, averaging == RateAveraging::Compound), tolerance);
                 }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testDailyCapsAndFloorsCertainToBindPayTheirStrike)
+{
+    BOOST_TEST_MESSAGE("Testing daily caps and floors certain to bind on overnight coupons on the Black pricers...");
+
+    const Date today(12, November, 2026);
+    Settings::instance().evaluationDate() = today;
+
+    const WeekendsOnly calendar;
+    const Actual360 dayCounter;
+    RelinkableHandle<YieldTermStructure> curve;
+    const auto index = ext::make_shared<OvernightIndex>("T452", 0, USDCurrency(), calendar, dayCounter, curve);
+    // fixings of 3 % up to Friday 6 November, then of 2 %, 3 % and 3 % for 9, 10 and 11 November; today's is to come
+    for (Date d(2, November, 2026); d < Date(9, November, 2026); ++d)
+        if (calendar.isBusinessDay(d))
+            index->addFixing(d, 0.03);
+    index->addFixing(Date(9, November, 2026), 0.02);
+    index->addFixing(Date(10, November, 2026), 0.03);
+    index->addFixing(Date(11, November, 2026), 0.03);
+    const Handle<OptionletVolatilityStructure> lognormal(
+        ext::make_shared<ConstantOptionletVolatility>(today, calendar, Following, 0.05, dayCounter));
+    const Handle<OptionletVolatilityStructure> normal(
+        ext::make_shared<ConstantOptionletVolatility>(today, calendar, Following, 0.005, dayCounter, Normal));
+    const auto check = [](const std::string& what, Real calculated, Real expected, Real tolerance)
+    {
+        if (!(std::fabs(calculated - expected) <= tolerance))
+            BOOST_ERROR("Failed to reproduce " << what << ":\n    expected:   " << std::setprecision(15) << expected
+                                               << "\n    calculated: " << calculated
+                                               << "\n    error:      " << std::fabs(calculated - expected));
+    };
+
+    struct Setup
+    {
+        std::string name;
+        Real gearing;
+        Spread spread;
+        bool compoundSpreadDaily, telescopicValueDates;
+        Natural lookbackDays, lockoutDays;
+        bool applyObservationShift, normalVolatility;
+    };
+    const Natural none = Null<Natural>();
+    const std::vector<Setup> setups = {
+        {"", 1.0, 0.0, false, false, none, 0, false, false},
+        {", gearing 2 and a spread of 0.1 %", 2.0, 0.001, false, false, none, 0, false, false},
+        {", a spread of 0.1 % compounded daily", 1.0, 0.001, true, false, none, 0, false, false},
+        {", telescopic value dates", 1.0, 0.0, false, true, none, 0, false, false},
+        {", a lockout of 2 days", 1.0, 0.0, false, false, none, 2, false, false},
+        {", telescopic value dates and a lockout of 2 days", 1.0, 0.0, false, true, none, 2, false, false},
+        {", a lookback of 2 days", 1.0, 0.0, false, false, 2, 0, false, false},
+        {", a lookback of 2 days and observation shift", 1.0, 0.0, false, false, 2, 0, true, false},
+        {", a normal volatility", 1.0, 0.0, false, false, none, 0, false, true}};
+    struct Period
+    {
+        std::string name;
+        Date start, end;
+        Rate curveRate, below, above;
+    };
+    // A coupon of four days whose last fixing, today's, is to come unless a lookback or a lockout takes an earlier one,
+    // on a curve flat at 2.5 %; a quarter and a year from tomorrow to a Saturday, on one flat at 5 %, whose telescopic
+    // value dates leave out the fixing days between their stubs; and the quarter on a curve flat at 20 %, where the
+    // rate the forecasts compound to is further from their continuously compounded average. Each with a strike below
+    // and one above every fixing, stored or forecast, with any spread compounded daily.
+    const Date quarterStart(13, November, 2026), quarterEnd(13, February, 2027);
+    const std::vector<Period> periods = {
+        {"from 9 to 13 November 2026", Date(9, November, 2026), Date(13, November, 2026), 0.025, 0.01, 0.08},
+        {"from 13 November 2026 to 13 February 2027", quarterStart, quarterEnd, 0.05, 0.01, 0.08},
+        {"from 13 November 2026 to 13 November 2027", quarterStart, Date(13, November, 2027), 0.05, 0.01, 0.08},
+        {"from 13 November 2026 to 13 February 2027 at 20 %", quarterStart, quarterEnd, 0.2, 0.01, 0.3}};
+
+    for (const auto& p : periods)
+    {
+        curve.linkTo(ext::make_shared<FlatForward>(today, p.curveRate, dayCounter, Continuous));
+        for (const auto& s : setups)
+            for (auto averaging : {RateAveraging::Compound, RateAveraging::Simple})
+            {
+                const bool compound = averaging == RateAveraging::Compound;
+                // an averaged coupon takes no lookback other than its index's fixing days, and no lockout
+                if (!compound && (s.lookbackDays != none || s.lockoutDays != 0))
+                    continue;
+                const auto makeUnderlying = [&](bool telescopicValueDates)
+                {
+                    return ext::make_shared<OvernightIndexedCoupon>(
+                        p.end, 1.0, p.start, p.end, index, s.gearing, s.spread, Date(), Date(), dayCounter,
+                        telescopicValueDates, averaging, s.lookbackDays, s.lockoutDays, s.applyObservationShift,
+                        s.compoundSpreadDaily);
+                };
+                const Handle<OptionletVolatilityStructure>& volatility = s.normalVolatility ? normal : lognormal;
+                const auto underlying = makeUnderlying(s.telescopicValueDates);
+                underlying->setPricer(makeBlackOvernightPricer(averaging, volatility));
+                const auto daily = [&](Rate cap, Rate floor)
+                {
+                    const auto c =
+                        ext::make_shared<CappedFlooredOvernightIndexedCoupon>(underlying, cap, floor, false, true);
+                    c->setPricer(makeBlackOvernightPricer(averaging, volatility));
+                    return c->rate();
+                };
+                // the strike compounded or added up over the periods of the same coupon without telescopic value
+                // dates, each one fixing day's. A spread compounded daily is within it, as the cap or floor is then on
+                // each day's fixing and spread; a gearing and a spread added after compounding apply to it.
+                const auto dense = makeUnderlying(false);
+                const auto strikeRate = [&](Rate strike)
+                {
+                    Real factor = 1.0;
+                    Time span = 0.0;
+                    for (Time t : dense->dt())
+                    {
+                        factor *= 1.0 + strike * t;
+                        span += t;
+                    }
+                    const Rate rate = compound ? (factor - 1.0) / span : strike;
+                    return s.compoundSpreadDaily ? rate : s.gearing * rate + s.spread;
+                };
+
+                BOOST_TEST_CONTEXT("the coupon " << p.name << s.name << (compound ? ", compounded" : ", averaged"))
+                {
+                    // certain to bind, a cap below every fixing or a floor above every fixing pays its strike over the
+                    // coupon's periods, to the rounding of their compound factors
+                    check("its rate capped daily below every fixing", daily(p.below, Null<Rate>()), strikeRate(p.below),
+                          1e-12);
+                    check("its rate floored daily above every fixing", daily(Null<Rate>(), p.above),
+                          strikeRate(p.above), 1e-12);
+                    // unable to bind, a cap above every fixing or a floor below every fixing leaves the coupon's rate
+                    const Rate rate = underlying->rate();
+                    check("its rate capped daily above every fixing", daily(p.above, Null<Rate>()), rate, 1e-15);
+                    check("its rate floored daily below every fixing", daily(Null<Rate>(), p.below), rate, 1e-15);
+                    // averaged, the rates capped and floored daily at one strike add up to the coupon's rate and the
+                    // strike's, at any strike, where the options' forward is the average of the coupon's forecasts
+                    if (!compound)
+                    {
+                        const Rate strike = p.curveRate;
+                        check("its rates capped and floored daily at the curve's rate, less its rate",
+                              daily(strike, Null<Rate>()) + daily(Null<Rate>(), strike) - rate,
+                              s.compoundSpreadDaily ? strike : s.gearing * strike + s.spread, 1e-15);
+                    }
+                }
+            }
     }
 }
 
