@@ -23,6 +23,7 @@
 #include <ql/settings.hpp>
 #include <ql/time/date.hpp>
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace QuantLib
@@ -145,6 +146,14 @@ namespace QuantLib
             case Average::Geometric:
                 QL_REQUIRE(runningAccumulator > 0.0,
                            "positive running product required: " << runningAccumulator << " not allowed");
+                // The product of the past fixings has to be a normal double: past the largest double it is inf, and
+                // below the smallest normal one it keeps fewer digits than the fixings have, so the engines' prices
+                // from it can be far off.
+                QL_REQUIRE(std::isfinite(runningAccumulator),
+                           "finite running product required: " << runningAccumulator << " not allowed");
+                QL_REQUIRE(runningAccumulator >= QL_MIN_POSITIVE_REAL,
+                           "running product of at least " << QL_MIN_POSITIVE_REAL << " required: " << runningAccumulator
+                                                          << " not allowed");
                 break;
             default:
                 QL_FAIL("invalid average type");
