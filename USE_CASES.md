@@ -363,6 +363,17 @@ Black averaging pricer (it gives itself the approximation), a quarter
 wholly to come takes 122,900 instructions a reprice where it took
 18,540 (#416); a compounded coupon built at its start and priced two
 months later takes 6,490 where it took 3,560.
+#452 prices caps and floors on each day's rate on the Black pricers on
+the dense dates always, taking the days still to fix at the one rate
+that compounds, or adds up, over their periods to what the swaplet's
+forecasts of them do, so a cap or floor certain to bind now pays its
+strike. A compounded quarter so capped, with telescopic value dates
+and built a month before its start, takes 330,840 instructions for its
+first price, which builds its dense dates, where it took 4,450, and
+6,530 a reprice where it took 5,400; a compounded year so capped,
+wholly to come, takes 12,150 a price where it took 5,440, 5,670 of
+them to solve for that rate (#454). With fixings stored, or averaged,
+a price costs about what it did.
 
 **What works today:**
 - End-of-day batch pricing of book-sized portfolios is fine on modern
