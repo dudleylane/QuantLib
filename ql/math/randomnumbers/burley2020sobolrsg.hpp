@@ -37,6 +37,13 @@ namespace QuantLib
     {
       public:
         typedef Sample<std::vector<Real>> sample_type;
+        /*! The seed and the direction integers are those of the SobolRsg that is scrambled, whose documentation says
+            what the seed does. The scrambleSeed seeds the MersenneTwisterUniformRng that draws the seeds of the
+            scrambling, one for each group of four dimensions, the first of which also shuffles the order of the
+            points. A scrambleSeed of 0 means a seed from the clock, as it does for MersenneTwisterUniformRng itself,
+            so the sequence is scrambled differently each time the generator is built; any other scrambleSeed gives
+            the same sequence every time.
+         */
         explicit Burley2020SobolRsg(Size dimensionality,
                                     unsigned long seed = 42,
                                     SobolRsg::DirectionIntegers directionIntegers = SobolRsg::Jaeckel,
