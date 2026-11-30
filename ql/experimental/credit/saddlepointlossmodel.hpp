@@ -109,14 +109,21 @@ namespace QuantLib
     <b>Higher-order saddlepoint approximations in the Vasicek portfolio credit
         loss model</b> X.Huang, C.W.Oosterlee, M.Mesters  Journal of
         Computational Finance (93-113) Volume 11/Number 1, Fall 2007 \par
-    The tail probability and the expected excess of the loss over a level
-    take the first-order forms, both from one tilted normal approximation,
-    and the percentile and the expected shortfall come from them (#204). The
-    density keeps the second-order expansion, see the paper by Antonov et al
-    for the terms retained, where its correction is no larger than its
-    leading term, and is that term alone elsewhere (#308); so given the
-    factor it steps where the correction reaches the leading term, to that
-    term from 0 or from twice it.\par
+    The tail probability and the expected excess of the loss over a level take
+    the first-order forms, both from one tilted normal approximation, and the
+    percentile and the expected shortfall come from them (#204). Where the names
+    that might default given the factor lose alike, each loss within 16
+    QL_EPSILON of the smallest, the loss is that loss times the number of them
+    that default, a lattice, and both come from that number's distribution
+    instead (#309). It is built once a node of the factor, in time quadratic in
+    the number of names: at a node not seen before, a tail on 500 names alike
+    costs 0.70 of the approximation's instructions, on 1,000 names 0.96, and on
+    2,000 names 1.5 times them. The density keeps the second-order expansion,
+    see the paper by Antonov et al for the terms retained, where its correction
+    is no larger than its leading term, and is that term alone elsewhere (#308);
+    so given the factor it steps where the correction reaches the leading term,
+    to that term from 0 or from twice it. On a lattice the density is 0 between
+    the exact regions, as it is in them.\par
     For a discussion of an alternative to fix the error at low loss levels
     (more relevant to pricing than risk metrics) see: \par
     <b>The hybrid saddlepoint method for credit portfolios</b> by A.Owen,
@@ -125,14 +132,15 @@ namespace QuantLib
     For the more general context mathematical theory see: <b>Saddlepoint
     approximations with applications</b> by R.W. Butler, Cambridge series in
     statistical and probabilistic mathematics. 2007 \par
-    \warning Next to an atom of the distribution given the factor that,
-        under the saddle point's tilt, names all but certain to default or
-        to survive make, the density rises like the inverse square root of
-        the distance to it, and is large at the atom itself (#324): on five
-        names that each lose 60, two of them on a loading of sqrt(0.999), it
-        is 747 one double below three defaults a year out, and 2.1e7 at
-        them, but within 0.1 below them it holds 6.5e-6 of probability,
-        against the atom's 0.0126.
+    \warning Next to an atom of the distribution given the factor that, under
+        the saddle point's tilt, names all but certain to default or to survive
+        make, the density rises like the inverse square root of the distance to
+        it, and is large at the atom itself (#324): on five names, two of them
+        on a loading of sqrt(0.999), four that lose 60 and one that loses
+        60.00006, it is 646 one double below three defaults among the four a
+        year out, and 8.1e4 at them, but within 0.1 below them it holds 6.5e-6
+        of probability, against the atom's 2.1e-4. Where all five lose 60 the
+        loss is a lattice, with no density there.
     \todo Methods here are calling and integrating using the unconditional
         probabilities without inverting them first; quite a lot of calls to
         the copula inversion can be avoided; this should improve performance.
@@ -140,57 +148,69 @@ namespace QuantLib
         excess of the tranche's loss over it, and the expected tranche loss
         is the shortfall at 0: given the factor, the expected excess of the
         loss over the attachment less that over the detachment (#262).
-        Given the factor, these come from a smooth approximation, and where
-        names lose alike the distribution is a lattice: far in its tail, and
-        just above its atoms, the approximation is off (#309), as it is
-        beside more than four names that might default and lose more than
-        the two smallest together, whose atoms it smears (#325). On 20 names
-        that each lose 60 of 100, with a correlation of 0.3, the shortfall
-        on 50% to 100% of the basket is 9% below the exact value at five
-        years and 12% at one; until #204 it was 42% and 63% below. On the
-        same names the expected losses of the tranches from 6% to 9%, 9% to
-        12% and 12% to 22% are each off by up to 10% at one year and 5.9% at
-        five, under a Gaussian copula or a T copula of order 3; until #262
-        they were the expected loss given the factor, tranched, and were off
-        by up to 61% and 40%.
+        Given the factor, these come from a smooth approximation, except on a
+        lattice (#309). The approximation is off far in its tail, and beside
+        more than four names that might default and lose more than the two
+        smallest together, whose atoms it smears (#325), and it still takes
+        lattices of names that don't all lose alike (#463). On 20 names that
+        each lose 60 of 100, with a correlation of 0.3, under a Gaussian copula,
+        the shortfall on 50% to 100% of the basket was 9% below the exact value
+        at five years and 12% at one until #309, and 42% and 63% below until
+        #204. On the same names the expected losses of the tranches from 6% to
+        9%, 9% to 12% and 12% to 22% were off by up to 10% at one year and 5.9%
+        at five, under a Gaussian copula or a T copula of order 3, until #309,
+        and by up to 61% and 40% until #262, when they were the expected loss
+        given the factor, tranched. All of these are now the exact values but
+        for rounding. On 20 names that lose 80 to 99 each, the shortfall on
+        tranches from 0-3% to 50-100% of the basket, at levels from 0.5 to
+        0.9999, is off by up to 9.5% a year out and 4.3% at five years under a
+        Gaussian copula, and 1.4% at five under a T copula of order 3 (#462).
     \warning Given the factor, the loss distribution is exact up to the two
-        smallest losses one default causes, taken together, where a loss
-        short of the level has at most one default, and above the total loss
-        less those two, where a loss needs every name but one to default,
-        both on top of the loss of the names the factor makes certain to
-        default; it comes from the approximation in between. A name that
-        might default and loses more than those two together has its own
-        loss and the total less it in between, so where at most four do,
-        the model takes the others' distribution given each outcome of those
-        names, all defaulting or not, each with its own exact parts (#308);
-        where more do, the approximation, which smears their atoms (#325).
-        In between, the expected excess over a level is held between bounds
-        that the exact parts give, so that it meets them; the probability
-        isn't, and steps where the parts meet (#309). On 19 names that lose 80
-        to 99 each, under a Gaussian copula and a T copula of order 3, the
-        error in the expected shortfall at levels up to 0.99 is at most
-        0.0002% of a tranche of 3% of the basket, and 0.6% and 0.9% of a
+        smallest losses one default causes, taken together, where a loss short
+        of the level has at most one default, and above the total loss less
+        those two, where a loss needs every name but one to default, both on top
+        of the loss of the names the factor makes certain to default; in between
+        it comes from the approximation, or, where the names that might default
+        lose alike, from the number of them that default (#309). A name that
+        might default and loses more than those two together has its own loss
+        and the total less it in between, so where at most four do, the model
+        takes the others' distribution given each outcome of those names, all
+        defaulting or not, each with its own exact parts (#308); where more do,
+        the approximation, which smears their atoms (#325). In between, the
+        expected excess over a level is held between bounds that the exact parts
+        give, so that it meets them; the probability isn't, and where the
+        approximation gives it, it steps where the parts meet (#462). On 19
+        names that lose 80 to 99 each, under a Gaussian copula and a T copula of
+        order 3, the error in the expected shortfall at levels up to 0.99 is at
+        most 0.0002% of a tranche of 3% of the basket, and 0.6% and 0.9% of a
         tranche of 10%; until #205 the exact part below ended at the smallest
         loss, the parts didn't meet, and those errors were 1.4% and 2.1%, and
-        0.8% and 1.2%. On 20 names that each lose 60, the shortfall on a
-        tranche of 10% is within 0.03% of the exact value from the 55th
-        percentile to the 81st, and from there between 0.2% below it and 2.0%
-        above, where the percentile comes from the approximation, which has no
-        atoms (#309); until #205 it was up to 2.9% above.
-    \warning The percentile is the level at which the tail probability
-        crosses 1 less the probability asked for, solved to 1e-4 of the
-        tranche. Where the tail jumps across it at a loss of the exact
-        parts, it is that loss: at a node of the factor, what the names
-        certain to default there lose, alone and plus each loss of the
-        names that might default there up to their two smallest together,
-        plus those two together, plus their total less each of these, and
-        plus their total (#307, #317), and the same for the others given
-        each outcome of the names that lose more than the two smallest
-        together, where the model takes them so (#308). On the Trapezoid
-        integration type, whose nodes depend on what it integrates, it can
-        still be solved to 1e-4 of the tranche at such a loss (#320). Neither
-        it nor the shortfall is above the most the tranche can lose, what the
-        names that can default by the date lose less its attachment.
+        0.8% and 1.2%. On 20 names that each lose 60, the shortfall on a tranche
+        of 10% was within 0.03% of the exact value from the 55th percentile to
+        the 81st, and from there between 0.2% below it and 2.0% above, where the
+        percentile came from the approximation, which has no atoms, until #309,
+        and up to 2.9% above until #205; it is now the exact value but for
+        rounding.
+    \warning The percentile is the level at which the tail probability crosses 1
+        less the probability asked for, solved to 1e-4 of the tranche. Where the
+        tail jumps across it at a loss of the exact parts, it is that loss: at a
+        node of the factor, what the names certain to default there lose, alone
+        and plus each loss of the names that might default there up to their two
+        smallest together, plus those two together, plus their total less each
+        of these, and plus their total (#307, #317), and, where those names lose
+        alike, plus each multiple of that loss in between (#309), and the same
+        for the others given each outcome of the names that lose more than the
+        two smallest together, where the model takes them so (#308). On the
+        Trapezoid integration type, whose nodes depend on what it integrates, it
+        can still be solved to 1e-4 of the tranche at such a loss (#320).
+        Neither it nor the shortfall is above the most the tranche can lose,
+        what the names that can default by the date lose less its attachment. A
+        tranche's amounts, which the basket sums name by name from their ratios
+        to the notional, can come out a double either side of a loss the tail
+        jumps at, as 540 of 1,900 comes out at 540.00000000000011; where the
+        detachment is a double above a jump, the percentile at a probability
+        inside the jump is the tranche, a double above the loss the jump is at,
+        where it threw (#464).
     */
 
     /* The treatment of recovery wont work with random recoveries, they should
@@ -350,14 +370,16 @@ namespace QuantLib
             Real mean;        //!< what the uncertain names lose on average, E[U], an amount
             Real beyond;      //!< what they lose beyond the smallest loss of one on average, E[(U - smallest)^+]
             Real largest;     //!< the greatest loss one default of an uncertain name causes, an amount
+            Size count;       //!< the number of uncertain names
         };
         //! Whether a name is an uncertain one, given its default probability given the factor and its loss
         static bool uncertainName(Probability p, Real loss) { return p != 1. && p != 0. && loss > 0.; }
         /*! The tail of the loss at a level, given the market factor: the probability that the loss reaches it, and
             the expected excess of the loss over it, E[(L - y)^+], an amount. Exact in the regions the loss limits
-            give, and from the first-order saddle-point forms elsewhere, which take both from the same tilted
-            normal approximation; there the excess is held between bounds that the exact regions on either side
-            give.
+            give, and between them where the uncertain names lose alike, from the number of them that default
+            (#309); elsewhere from the first-order saddle-point forms, which take both from the same tilted normal
+            approximation. Between the regions the excess is held between bounds that the exact regions on either
+            side give.
         */
         struct Tail
         {
@@ -365,17 +387,19 @@ namespace QuantLib
             Real excess;      //!< E[(L - y)^+], an amount
         };
         /*! Each name's default probability given the market factor, and its loss given default as a fraction of its
-            notional, 1 less its recovery; the limits on the loss they make; and the exact tails where the exact
-            regions end. None of them depends on the loss level, so the statistics at a node take them once and share
-            them (#267): the names through the copula, the rest the first time a level needs them.
+            notional, 1 less its recovery; the limits on the loss they make; the exact tails where the exact regions
+            end; and, where the uncertain names lose alike, the distribution of their number of defaults (#309). None
+            of them depends on the loss level, so the statistics at a node take them once and share them (#267): the
+            names through the copula, the rest the first time a level needs them.
         */
         struct NamesCond
         {
             std::vector<Probability> pDef; //!< the default probabilities given the factor
             std::vector<Real> lgd;         //!< 1 less the recoveries given the factor
-            mutable bool limited = false, joined = false;
+            mutable bool limited = false, joined = false, counted = false;
             mutable LossLimits limits;
             mutable Tail low, high;
+            mutable std::vector<Probability> defaults; //!< the probabilities of 0, 1, 2... uncertain defaults
         };
         NamesCond namesCond(const std::vector<Real>& invUncondProbs, const std::vector<Real>& mktFactor) const
         {
@@ -400,6 +424,36 @@ namespace QuantLib
                 names.limited = true;
             }
             return names.limits;
+        }
+        /*! Whether the uncertain names lose alike: two or more, each loss within 16 QL_EPSILON of the smallest. The
+            loss given the factor is then the certain loss plus a number of defaults times the smallest loss, off it
+            by at most k times their spread at the k-th default, a lattice (#309).
+        */
+        static bool lattice(const LossLimits& limits)
+        {
+            return limits.count >= 2 && limits.largest - limits.smallest <= 16 * QL_EPSILON * limits.smallest;
+        }
+        //! the probabilities of 0, 1, 2... defaults of the uncertain names, taken the first time a level needs them
+        const std::vector<Probability>& defaultsOf(const NamesCond& names) const
+        {
+            if (!names.counted)
+            {
+                std::vector<Probability> f(1, 1.);
+                f.reserve(limitsOf(names).count + 1);
+                for (Size i = 0; i < names.pDef.size(); i++)
+                {
+                    const Probability p = names.pDef[i];
+                    if (!uncertainName(p, remainingNotionals_[i] * names.lgd[i]))
+                        continue;
+                    f.push_back(0.);
+                    for (Size k = f.size() - 1; k > 0; k--)
+                        f[k] = f[k] * (1. - p) + f[k - 1] * p;
+                    f[0] *= 1. - p;
+                }
+                names.defaults.swap(f);
+                names.counted = true;
+            }
+            return names.defaults;
         }
         //! the most big names a node is conditioned on, 2^maxBig tails a level
         static constexpr Size maxBig = 4;
@@ -433,7 +487,7 @@ namespace QuantLib
             for (Size mask = 0; mask < (Size(1) << nBig); mask++)
             {
                 rest.pDef = names.pDef;
-                rest.limited = rest.joined = false;
+                rest.limited = rest.joined = rest.counted = false;
                 Real w = 1.;
                 for (Size j = 0; j < nBig; j++)
                 {
@@ -475,6 +529,10 @@ namespace QuantLib
             lost, and every term of the distribution is known.
         */
         Tail oneSurvivorTailCond(const NamesCond& names, Real loss, const LossLimits& limits) const;
+        /*! The tail where the uncertain names lose alike, between the exact regions: from the number of defaults
+            that reaches the level, each counted as the smallest loss of one (#309).
+        */
+        Tail latticeTailCond(const NamesCond& names, Real loss, const LossLimits& limits) const;
 
         //! Conditional on the market factor
         LossLimits lossLimitsCond(const std::vector<Real>& invUncondProbs, const std::vector<Real>& mktFactor) const
@@ -483,7 +541,7 @@ namespace QuantLib
         }
         LossLimits lossLimitsCond(const NamesCond& names) const
         {
-            LossLimits limits = {0., QL_MAX_REAL, QL_MAX_REAL, 0., 1., 0., 1., 0., 0., 0.};
+            LossLimits limits = {0., QL_MAX_REAL, QL_MAX_REAL, 0., 1., 0., 1., 0., 0., 0., 0};
             // The sums are compensated (Neumaier's): a plain sum of losses that aren't exact in double can come out
             //   doubles away from the real one, and move the limits by as much.
             Real certainCompensation = 0., totalCompensation = 0.;
@@ -528,6 +586,7 @@ namespace QuantLib
                     limits.none *= 1. - p;
                     logNone += std::log1p(-p);
                     limits.all *= p;
+                    limits.count++;
                 }
             }
             limits.certain += certainCompensation;
@@ -1181,7 +1240,11 @@ namespace QuantLib
                     return most;
             }
         }
-        else if (percentile >= 1. || percentile >= 1. - probOverLoss(d, 1.))
+        // The upper one is taken at the most the solver below takes too: an
+        //   atom between that and the detachment, which rounding of the
+        //   tranche's amounts can put there, would leave its bracket without
+        //   a root (#464).
+        else if (percentile >= 1. || percentile >= 1. - probOverLoss(d, 1. - QL_EPSILON))
             return trancheAmount;
 
         SaddlePercObjFunction f(*this, percentile, d);
@@ -1306,6 +1369,10 @@ namespace QuantLib
                         }
                         take(limits.certain + e2, [&]() { return logWeight; });
                         take(limits.certain + limits.total - e2, [&]() { return logWeight; });
+                        // where they lose alike, each number of defaults in between (#309)
+                        if (lattice(limits))
+                            for (Size k = 3; k + 2 <= limits.count; k++)
+                                take(limits.certain + k * limits.smallest, [&]() { return logWeight; });
                     }
                 };
                 if (!forBigOutcomes(node, [&](const NamesCond& rest, Real w) { collect(rest, std::log(w)); }))
@@ -1470,6 +1537,13 @@ namespace QuantLib
             t.excess = std::min(std::max(t.excess, lowest), highest);
             return t;
         };
+        // Where the uncertain names lose alike the loss is a lattice's, whose
+        //   tail steps at each multiple of the smallest loss: the tail comes
+        //   from the number of defaults (#309), not from an approximation
+        //   that has no steps. Its excess is held too, where the losses'
+        //   spread puts an atom of the exact region a little off the lattice.
+        if (lattice(limits))
+            return held(latticeTailCond(names, loss, limits));
 
         Real saddlePt = findSaddle(names, loss / remainingNotional_);
         if (saddlePt == QL_MAX_REAL)
@@ -1486,7 +1560,8 @@ namespace QuantLib
            second-order terms, a series in the saddle point that grows
            without bound with it: on 20 names that each lose 60, at a loss of
            1,000 and a factor of 0, by about 1,140, where the first-order form
-           is within 10% of the exact value. The excess, from Martin's formula
+           is within 10% of the exact value; since #309 such names take the
+           number of defaults instead. The excess, from Martin's formula
            on that and on the density, came out negative there. Here the
            probability stays in [0, 1], the excess at least
            (expected - level)^+, both are continuous through the expected
@@ -1501,6 +1576,40 @@ namespace QuantLib
         if (saddlePt >= 0.)
             return held({scale * tail, beyond});
         return held({1. - scale * tail, conditionalExpectedLoss(names) - loss + beyond});
+    }
+
+    template <class CP>
+    typename SaddlePointLossModel<CP>::Tail
+    SaddlePointLossModel<CP>::latticeTailCond(const NamesCond& names, Real loss, const LossLimits& limits) const
+    {
+        // the least number of defaults whose loss reaches the level
+        const Real h = limits.smallest, rest = loss - limits.certain;
+        long kUp = static_cast<long>(std::ceil(rest / h));
+        while (kUp > 0 && (kUp - 1) * h >= rest)
+            kUp--;
+        while (kUp * h < rest)
+            kUp++;
+        // P(K >= kUp) and E[(K - kUp)^+], and P(K < kUp) and the expected
+        //   shortfall of the loss under the level, E[(rest - K h)^+]
+        const std::vector<Probability>& f = defaultsOf(names);
+        Real over = 0., beyond = 0.;
+        for (long k = static_cast<long>(f.size()) - 1; k >= kUp; k--)
+        {
+            over += f[k];
+            beyond += static_cast<Real>(k - kUp) * f[k];
+        }
+        Real below = 0., shortfall = 0.;
+        for (long k = 0; k < kUp; k++)
+        {
+            below += f[k];
+            shortfall += (rest - k * h) * f[k];
+        }
+        // From the smaller side, so that the probability can't pass 1 by the
+        //   rounding of the terms: 1 less the tail below, and the expected
+        //   loss less the level plus the shortfall under it.
+        if (below < over)
+            return {1. - below, limits.mean - rest + shortfall};
+        return {over, beyond * h + (kUp * h - rest) * over};
     }
 
     template <class CP>
@@ -1700,6 +1809,9 @@ namespace QuantLib
         //   the smallest loss itself among them.
         if (rest <= limits.smallest + limits.second)
             return 0.;
+        // Where they lose alike, so it is in between (#309).
+        if (lattice(limits))
+            return 0.;
         Real saddlePt = findSaddle(names, relativeLoss);
         if (std::abs(saddlePt) == QL_MAX_REAL)
             return 0.;
@@ -1854,7 +1966,8 @@ namespace QuantLib
                                                                       const std::vector<Real>& mktFactor) const
     {
         /* E[L 1{L >= y}] = E[(L - y)^+] + y P(L >= y), both from the same
-           approximation. Until #204 this was Martin's (2006)
+           tail: the approximation, or the number of defaults where the names
+           lose alike (#309). Until #204 this was Martin's (2006)
            mu P + (y - mu) f / s on the tail probability and the density,
            each from its own expansion: where the level was far above the
            losses the factor made likely they disagreed, and the excess it

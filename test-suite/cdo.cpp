@@ -1395,13 +1395,38 @@ std::vector<TrancheAfterADefault> tranchesAfterADefault(bool sameLossOnDefault)
             {0.1, 0.3, 262.1, 966.1, 0.0}};
 }
 
-// The tranche as it stands on the names left, with no default among them. Null if it's wiped out.
+// The tranche as it stands on the names left, with no default among them. Null if it's wiped out. The basket sums its
+// amounts name by name, so limits given as their ratios to the notional can come out a double or two off: 140 and 540
+// of 1,900 come out as 139.99999999999997 and 540.00000000000011. Where names lose alike, P(L >= y) steps at each
+// multiple of their loss, 540 among them, so the probability of losing a whole tranche that detaches a double above
+// one leaves out its step; the saddle point's does since #309, and the recursive model's distribution does too. So
+// the ratio within two doubles of its own that gives the amount the default leaves is taken, and on names that lose
+// alike one must.
 ext::shared_ptr<Basket> whatIsLeftOf(const TrancheAfterADefault& tranche, const NamesAroundADefault& left)
 {
     if (tranche.remainingDetachment == 0.0)
         return nullptr;
     const Real notional = std::accumulate(left.notionals.begin(), left.notionals.end(), Real(0.0));
-    return left.basket(tranche.remainingAttachment / notional, tranche.remainingDetachment / notional);
+    bool alike = true;
+    for (Size i = 1; i < left.notionals.size(); ++i)
+        alike =
+            alike && left.notionals[i] * (1.0 - left.recoveries[i]) == left.notionals[0] * (1.0 - left.recoveries[0]);
+    const auto ratioFor = [&](Real amount, bool attachment)
+    {
+        const Real ratio = amount / notional;
+        for (int k : {0, 1, -1, 2, -2})
+        {
+            Real moved = ratio;
+            for (int j = 0; j < std::abs(k); ++j)
+                moved = std::nextafter(moved, k > 0 ? 1.0 : 0.0);
+            const auto basket = attachment ? left.basket(moved, 1.0) : left.basket(0.0, moved);
+            if ((attachment ? basket->attachmentAmount() : basket->detachmentAmount()) == amount)
+                return moved;
+        }
+        QL_REQUIRE(!alike, "no ratio within two doubles of " << ratio << " gives the amount " << amount);
+        return ratio;
+    };
+    return left.basket(ratioFor(tranche.remainingAttachment, true), ratioFor(tranche.remainingDetachment, false));
 }
 
 BOOST_AUTO_TEST_CASE(testBasketAmountsAfterADefault)
@@ -1864,7 +1889,8 @@ BOOST_AUTO_TEST_CASE(testSaddlePointWhereNoNameIsLikelyToDefault)
 }
 
 // The saddle point's tail given the market factor, which the model keeps to itself: P(L >= y | M) and
-// E[L 1{L >= y} | M] on the whole pool, the tail itself, P(L >= y | M) and E[(L - y)^+ | M], and the density.
+// E[L 1{L >= y} | M] on the whole pool, the tail itself, P(L >= y | M) and E[(L - y)^+ | M], the density, and the
+// limits of the loss that bound its exact regions.
 template <class CP>
 class SaddlePointTailGivenTheFactor : public SaddlePointLossModel<CP>
 {
@@ -1874,6 +1900,7 @@ class SaddlePointTailGivenTheFactor : public SaddlePointLossModel<CP>
     using SaddlePointLossModel<CP>::expectedShortfallFullPortfolioCond;
     using SaddlePointLossModel<CP>::tailCond;
     using SaddlePointLossModel<CP>::probDensityCond;
+    using SaddlePointLossModel<CP>::lossLimitsCond;
 };
 
 BOOST_AUTO_TEST_CASE(testSaddlePointTailFarAboveTheLikelyLosses)
@@ -1886,15 +1913,23 @@ BOOST_AUTO_TEST_CASE(testSaddlePointTailFarAboveTheLikelyLosses)
        factor of 0 it multiplied the probability by about 1,140, and E[L 1{L >= y}] came out at 0.03 of y P(L >= y),
        which no distribution allows. A tranche's expected loss beyond a level came out negative there, and was floored
        at 0, so the shortfall on 50 to 100 % was 42 % low at five years and 63 % at one (#204). Both now come from one
-       tilted normal approximation, which keeps E[L 1{L >= y}] at least y P(L >= y). */
+       tilted normal approximation, which keeps E[L 1{L >= y}] at least y P(L >= y). Where the names that might
+       default lose alike, as on #159's pool, both come from the number of defaults since #309, so the approximation
+       is checked on the notionals of testEveryLossModelOnTwoSetsOfNotionals too, where the names lose 30 to 201. */
     SharedModelVars vars(0.3);
     Settings::instance().evaluationDate() = vars.today;
     const auto latent = vars.latentModel();
-    const auto model = ext::make_shared<SaddlePointTailGivenTheFactor<GaussianCopulaPolicy>>(latent);
-    const auto basket = vars.basket(0.0, 1.0);
+    std::vector<Real> notionals;
+    for (Size i = 0; i < SharedModelVars::poolSize; ++i)
+        notionals.push_back(50.0 + 15.0 * i);
+    const auto model = ext::make_shared<SaddlePointTailGivenTheFactor<GaussianCopulaPolicy>>(latent),
+               differ = ext::make_shared<SaddlePointTailGivenTheFactor<GaussianCopulaPolicy>>(latent);
+    const auto basket = vars.basket(0.0, 1.0), differing = vars.basket(0.0, 1.0, notionals);
     basket->setLossModel(model);
+    differing->setLossModel(differ);
     // the basket hands itself to the model as it first calculates, which the model's tail given the factor needs
     BOOST_REQUIRE_EQUAL(basket->remainingTrancheNotional(), 2000.0);
+    BOOST_REQUIRE_EQUAL(differing->remainingTrancheNotional(), 3850.0);
     const Date fiveYears = vars.schedule.endDate();
     const auto inverted = [&](const Date& d)
     {
@@ -1904,30 +1939,34 @@ BOOST_AUTO_TEST_CASE(testSaddlePointTailFarAboveTheLikelyLosses)
         return inverse;
     };
 
-    // 960 is 16 defaults, and 1,000 lies between 16 and 17
+    // 960 is 16 defaults on #159's pool, and 1,000 lies between 16 and 17
     const std::vector<Real> inverse = inverted(fiveYears);
-    for (Real factor : {-4.0, -3.0, -2.0, -1.0, 0.0})
+    for (const auto& [pool, tail] :
+         {std::make_pair(std::string("#159's pool"), model), std::make_pair(std::string("names that differ"), differ)})
     {
-        for (Real y : {960.0, 1000.0})
+        for (Real factor : {-4.0, -3.0, -2.0, -1.0, 0.0})
         {
-            BOOST_TEST_CONTEXT("a factor of " << factor << ", a loss of " << y)
+            for (Real y : {960.0, 1000.0})
             {
-                const std::vector<Real> m(1, factor);
-                const Probability over = model->probOverLossPortfCond(inverse, y, m);
-                BOOST_CHECK_GT(over, 0.0);
-                BOOST_CHECK_GE(model->expectedShortfallFullPortfolioCond(inverse, y, m), y * over);
+                BOOST_TEST_CONTEXT(pool << ", a factor of " << factor << ", a loss of " << y)
+                {
+                    const std::vector<Real> m(1, factor);
+                    const Probability over = tail->probOverLossPortfCond(inverse, y, m);
+                    BOOST_CHECK_GT(over, 0.0);
+                    BOOST_CHECK_GE(tail->expectedShortfallFullPortfolioCond(inverse, y, m), y * over);
+                }
             }
         }
     }
 
     /* The 50 to 100 % tranche's shortfall against the exact one, from the number of defaults given the factor. A loss
        reaches the tranche with a probability of 3.2e-5 at five years, so its percentile at 0.99 is 0, and the
-       shortfall is its expected loss over 0.01. The model's is still 9.4 % low at five years and 12.1 % at one, the
-       error of a smooth approximation far in the tail of a lattice of 20 losses (#309). */
+       shortfall is its expected loss over 0.01. The model's was 9.4 % low at five years and 12.1 % at one, the error
+       of a smooth approximation far in the tail of a lattice of 20 losses; it now takes the tail from the number of
+       defaults, and is exact but for rounding (#309). */
     const auto tranche = vars.basket(0.5, 1.0);
     tranche->setLossModel(vars.saddlePointModel());
-    for (const auto& [d, tolerance] :
-         {std::pair<Date, Real>(Date(31, August, 2007), 0.15), std::pair<Date, Real>(fiveYears, 0.1)})
+    for (const Date& d : {Date(31, August, 2007), fiveYears})
     {
         const std::vector<Real> inverseAtD = inverted(d);
         const Real expectedLoss = latent->integratedExpectedValue(
@@ -1950,7 +1989,7 @@ BOOST_AUTO_TEST_CASE(testSaddlePointTailFarAboveTheLikelyLosses)
         BOOST_TEST_CONTEXT("50 to 100 %, " << d)
         {
             BOOST_REQUIRE_EQUAL(tranche->percentile(d, 0.99), 0.0);
-            BOOST_CHECK_SMALL(tranche->expectedShortfall(d, 0.99) / (expectedLoss / 0.01) - 1.0, tolerance);
+            BOOST_CHECK_SMALL(tranche->expectedShortfall(d, 0.99) / (expectedLoss / 0.01) - 1.0, 1.0e-12);
         }
     }
 }
@@ -2522,10 +2561,12 @@ BOOST_AUTO_TEST_CASE(testSaddlePointExcessWhereItsRegionsMeet)
 
     /* Through the public statistics: the expected shortfall on 0 to 10 % of #159's pool, 20 names that each lose 60,
        at five years, against the exact one from the number of defaults. From 0.80 to 0.815 the exact percentile is
-       two defaults' loss, 120, where the regions meet, and the model's is within 0.01 of it. The shortfall was 1.2 to
-       1.8 % above the exact one, and without the lines it would be 1.8 to 1.9 % above; it's now within 0.03 %. From
-       0.82 the model's percentile leaves 120 before the exact one does, since its probability above 120 comes from
-       the approximation, and the shortfall is up to 2 % above the exact one (#309). */
+       two defaults' loss, 120, where the regions meet. The model's was within 0.01 of it, and its shortfall 1.2 to
+       1.8 % above the exact one; without the lines it would have been 1.8 to 1.9 % above, and with them it came within
+       0.03 %. From 0.82 the model's percentile left 120 before the exact one did, since its probability above 120
+       came from the approximation, and the shortfall was up to 2 % above the exact one. Where the names that might
+       default lose alike the model takes the tail from the number of defaults since #309, and both are the exact ones
+       but for rounding. */
     SharedModelVars vars(0.3);
     Settings::instance().evaluationDate() = vars.today;
     const auto latent = vars.latentModel();
@@ -2546,7 +2587,7 @@ BOOST_AUTO_TEST_CASE(testSaddlePointExcessWhereItsRegionsMeet)
         });
     const Real mass = std::accumulate(count.begin(), count.end(), Real(0.0));
     const auto trancheLoss = [](Size k) { return std::min(60.0 * k, 200.0); };
-    for (Real p : {0.8, 0.805, 0.81, 0.815})
+    for (Real p : {0.8, 0.805, 0.81, 0.815, 0.82, 0.85, 0.9, 0.95, 0.99})
     {
         // the exact percentile: the least tranche loss whose distribution reaches p
         Real cumulative = 0.0, percentile = 200.0;
@@ -2564,9 +2605,9 @@ BOOST_AUTO_TEST_CASE(testSaddlePointExcessWhereItsRegionsMeet)
             excess += count[k] * std::max(trancheLoss(k) - percentile, 0.0);
         BOOST_TEST_CONTEXT("0 to 10 %, " << fiveYears << ", at " << p)
         {
-            BOOST_REQUIRE_EQUAL(percentile, 120.0);
+            BOOST_CHECK_SMALL(tranche->percentile(fiveYears, p) - percentile, 1.0e-9);
             BOOST_CHECK_CLOSE_FRACTION(tranche->expectedShortfall(fiveYears, p), percentile + excess / mass / (1.0 - p),
-                                       1.0e-3);
+                                       1.0e-12);
         }
     }
 }
@@ -2608,12 +2649,12 @@ BOOST_AUTO_TEST_CASE(testSaddlePointPercentileAtAJumpOfItsDistribution)
 
     /* NamesAroundADefault's 19 names left after its default, alike, under T of order 3: each loses 60, so the pool
        loses 1,140 at most. Given the factor the model takes its distribution exactly up to the two smallest losses
-       together, 120, and from the total less those two, 1,020, so P(L >= y) jumps at the atoms 60, 120, 1,020, 1,080
-       and 1,140. Where 1 - p lies inside a jump, the percentile is the atom, and the shortfall the atom plus the
-       tranche's expected loss beyond it over 1 - p, which the recursive model gives exactly given the factor. The
-       percentile was solved across the jump to 1e-4 of the tranche, and came out on either side of the atom, by up to
-       0.09 here; at the top it was above the most the tranche can lose, and at a probability of 1 it was the whole
-       tranche, 1,900 on 0 to 100 % (#307). */
+       together, 120, and from the total less those two, 1,020, and since #309 from the number of defaults in between,
+       so P(L >= y) jumps at every multiple of 60. Where 1 - p lies inside a jump, the percentile is the atom, and the
+       shortfall the atom plus the tranche's expected loss beyond it over 1 - p, which the recursive model gives exactly
+       given the factor. The percentile was solved across the jump to 1e-4 of the tranche, and came out on either side
+       of the atom, by up to 0.09 here; at the top it was above the most the tranche can lose, and at a probability of 1
+       it was the whole tranche, 1,900 on 0 to 100 % (#307). */
     const NamesAroundADefault left(true, true);
     Settings::instance().evaluationDate() = left.afterTheDefault;
     const Date& d = left.horizon;
@@ -2628,8 +2669,9 @@ BOOST_AUTO_TEST_CASE(testSaddlePointPercentileAtAJumpOfItsDistribution)
         const auto tranche = left.basket(a, 1.0);
         tranche->setLossModel(left.tSaddlePointModel());
         const Real attachment = 1900.0 * a;
-        for (Real z : {60.0, 120.0, 1020.0, 1080.0, total})
+        for (int k = 1; k <= 19; ++k)
         {
+            const Real z = 60.0 * k;
             if (z <= attachment)
                 continue;
             // the model sums the losses its own way, so its jump is read a little either side of the atom
@@ -2716,6 +2758,46 @@ BOOST_AUTO_TEST_CASE(testSaddlePointPercentileAtAJumpOfItsDistribution)
     {
         BOOST_CHECK_SMALL(rare.basket->percentile(rare.horizon, 0.99) - 150.0, 1.0e-9);
         BOOST_CHECK_SMALL(rare.basket->expectedShortfall(rare.horizon, 0.99) - shortfall, 1.0e-9);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testSaddlePointPercentileWithTheDetachmentJustAboveAJump)
+{
+    BOOST_TEST_MESSAGE("Testing the saddle point's percentile where the tranche detaches just above a jump...");
+
+    /* NamesAroundADefault's 19 names left after its default, alike, under T of order 3: each loses 60. A basket sums
+       its tranche's amounts name by name, so 0 to 1,080/1,900 detaches at 1,080.0000000000002, a double above the
+       jump at 18 defaults, and 0 to 540/1,900 at 540.0000000000001, a double above the jump at 9 (#309). The
+       percentile returned the whole tranche where 1 - p was at most the probability of losing all of it, and
+       otherwise solved for it up to 1 - QL_EPSILON of it, whose level is at or below the jump. With 1 - p inside
+       the jump the solve then had no root, and threw (#464). */
+    const NamesAroundADefault left(true, true);
+    Settings::instance().evaluationDate() = left.afterTheDefault;
+    const Date& d = left.horizon;
+    const auto model = ext::make_shared<SaddlePointLossModel<TCopulaPolicy>>(left.tLatentModel());
+    const auto whole = left.basket(0.0, 1.0);
+    whole->setLossModel(model);
+    BOOST_REQUIRE_EQUAL(whole->remainingNotional(), 1900.0);
+    whole->expectedTrancheLoss(d); // the basket links its model when it calculates
+    for (Real z : {1080.0, 540.0})
+    {
+        const auto tranche = left.basket(0.0, z / 1900.0);
+        tranche->setLossModel(left.tSaddlePointModel());
+        BOOST_TEST_CONTEXT("0 to " << z << "/1,900")
+        {
+            BOOST_REQUIRE_GT(tranche->detachmentAmount(), z);
+            BOOST_REQUIRE_LT(tranche->detachmentAmount(), z + 1.0e-12);
+            // the model sums the losses its own way, so its jump is read a little either side of the loss
+            const Probability over = model->probOverPortfLoss(d, z + 1.0e-6),
+                              atOrOver = model->probOverPortfLoss(d, z - 1.0e-6);
+            BOOST_REQUIRE_GT(atOrOver - over, 1.0e-6);
+            const Probability p = 1.0 - (over + atOrOver) / 2.0;
+            BOOST_TEST_CONTEXT("at " << std::setprecision(12) << p)
+            {
+                BOOST_CHECK_SMALL(tranche->percentile(d, p) - z, 1.0e-9);
+                BOOST_CHECK_SMALL(tranche->expectedShortfall(d, p) - z, 1.0e-9);
+            }
+        }
     }
 }
 
@@ -3211,15 +3293,19 @@ BOOST_AUTO_TEST_CASE(testSaddlePointDensityNextToAnAtom)
 {
     BOOST_TEST_MESSAGE("Testing the saddle point's density next to an atom of the loss...");
 
-    /* Five names that each lose 60, the last two on a loading of sqrt(0.999), make an atom at 180, three defaults, of
+    /* Five names that each lose 60, the last two on a loading of sqrt(0.999), made an atom at 180, three defaults, of
        0.0126 a year out and 0.0771 by the horizon. At nodes of the factor where, under the saddle point's tilt, three
-       names are all but certain to default and two to survive, the tilted distribution closes on the atom as the
-       level nears it, and its variance K2 falls with the distance. The density there was negative from 0.1 below the
-       atom, and not a number at it a year out (#308). With its terms taken name by name, the expansion's second-order
-       factor, 1 + K4/(8 K2^2) - 5 K3^2/(24 K2^3), grows like 1/K2 there, to 3e12, and kept wherever it isn't negative
-       it put 21 times the atom's mass a year out, and 54 times by the horizon, between 1e-13 and 0.1 below it. It is
-       kept only where its correction is no larger than the leading term, and within 0.1 below the atom the density
-       now holds 6.5e-6 and 2.85e-5 of probability, though it still rises toward the atom (#324). */
+       names are all but certain to default and two to survive, the tilted distribution closes on the atom as the level
+       nears it, and its variance K2 falls with the distance. The density there was negative from 0.1 below the atom,
+       and not a number at it a year out (#308). With its terms taken name by name, the expansion's second-order factor,
+       1 + K4/(8 K2^2) - 5 K3^2/(24 K2^3), grows like 1/K2 there, to 3e12, and kept wherever it isn't negative it put 21
+       times the atom's mass a year out, and 54 times by the horizon, between 1e-13 and 0.1 below it. It is kept only
+       where its correction is no larger than the leading term (#324). Where names lose alike the model takes the loss
+       from the number of defaults between the exact regions since #309, and has no density there, so here the last name
+       loses 60.00006: three defaults among the first four make an atom at 180 of 2.1e-4 and 2.58e-3. Taken everywhere,
+       the factor makes the density negative at every level below it measured here; kept wherever it isn't negative, it
+       puts 0.26 and 3.5 of probability within 0.1 below it. The density now holds 6.5e-6 and 2.85e-5 there, though it
+       still rises toward the atom (#324). */
     const Date today(31, August, 2006);
     Settings::instance().evaluationDate() = today;
     const NorthAmericaCorpDefaultKey key(EURCurrency(), SeniorSec, Period(), 1.);
@@ -3239,13 +3325,17 @@ BOOST_AUTO_TEST_CASE(testSaddlePointDensityNextToAnAtom)
                                                                  LatentModelIntegrationType::GaussianQuadrature,
                                                                  GaussianCopulaPolicy::initTraits());
     const auto model = ext::make_shared<SaddlePointLossModel<GaussianCopulaPolicy>>(latent);
-    const auto basket = ext::make_shared<Basket>(today, names, std::vector<Real>(5, 100.0), pool, 0.0, 1.0);
+    std::vector<Real> notionals(5, 100.0);
+    notionals[4] = 100.0001;
+    const auto basket = ext::make_shared<Basket>(today, names, notionals, pool, 0.0, 1.0);
     basket->setLossModel(model);
     // the basket hands itself to the model as it first calculates, which the model's own statistics need
-    BOOST_REQUIRE_EQUAL(basket->remainingTrancheNotional(), 500.0);
+    const Real notional = basket->remainingTrancheNotional();
+    BOOST_REQUIRE_SMALL(notional - 500.0001, 1.0e-9);
     for (const Date& d : {Date(31, August, 2007), Date(1, September, 2011)})
     {
-        // P(L = 180), exact: three defaults given the factor, integrated on the latent model's own rule
+        // P(L = 180), exact: three of the first four names default and the last survives given the factor, integrated
+        // on the latent model's own rule
         std::vector<Real> inverse = basket->remainingProbabilities(d);
         for (Size i = 0; i < inverse.size(); ++i)
             inverse[i] = latent->inverseCumulativeY(inverse[i], i);
@@ -3253,9 +3343,10 @@ BOOST_AUTO_TEST_CASE(testSaddlePointDensityNextToAnAtom)
             [&](const std::vector<Real>& factor)
             {
                 std::vector<Probability> p;
-                for (Size i = 0; i < inverse.size(); ++i)
+                for (Size i = 0; i < 4; ++i)
                     p.push_back(latent->conditionalDefaultProbabilityInvP(inverse[i], i, factor));
-                return DefaultsGivenTheFactor(p).count[3];
+                return DefaultsGivenTheFactor(p).count[3] *
+                       (1.0 - latent->conditionalDefaultProbabilityInvP(inverse[4], 4, factor));
             });
         // the density is of the loss as a fraction of the notional: over the loss, within 0.1 below the atom and from
         // 1e-13 below it, by the trapezoid rule on 40 points a decade, its integral over the notional is a probability
@@ -3268,7 +3359,7 @@ BOOST_AUTO_TEST_CASE(testSaddlePointDensityNextToAnAtom)
             if (!std::isfinite(density) || density < 0.0)
                 ++failing;
             if (k < 480)
-                mass += 0.5 * (density + previousDensity) * (distance - previousDistance) / 500.0;
+                mass += 0.5 * (density + previousDensity) * (distance - previousDistance) / notional;
             previousDistance = distance;
             previousDensity = density;
         }
@@ -4814,7 +4905,10 @@ BOOST_AUTO_TEST_CASE(testExpectedShortfallBetweenPercentileAndTranche)
     // default, by 0.20 between 0.6 and 0.605 on 0 to 10 %, and until #205, where the two parts of
     // its distribution didn't meet there, it rose by 3.58 between 0.605 and 0.61, where the exact
     // one rises by 0.74; it now rises by 0.74 too. Before #203 the pool models' shortfall was a
-    // bucket below the percentile at the top, 396 on a tranche of 400.
+    // bucket below the percentile at the top, 396 on a tranche of 400. Where the names that might
+    // default lose alike, as here, the saddle point's tail comes from the number of defaults since
+    // #309, so its approximation is checked on the notionals of
+    // testEveryLossModelOnTwoSetsOfNotionals too.
     SharedModelVars vars(0.3);
     Settings::instance().evaluationDate() = vars.today;
     const Date horizon = vars.schedule.endDate();
@@ -4859,6 +4953,29 @@ BOOST_AUTO_TEST_CASE(testExpectedShortfallBetweenPercentileAndTranche)
                 {
                     BOOST_CHECK_EQUAL(basket->expectedShortfall(vars.today, 0.95), 0.0);
                 }
+            }
+        }
+    }
+    std::vector<Real> notionals;
+    for (Size i = 0; i < SharedModelVars::poolSize; ++i)
+        notionals.push_back(50.0 + 15.0 * i);
+    for (const auto& tranche : tranches)
+    {
+        const auto basket = vars.basket(tranche.first, tranche.second, notionals);
+        basket->setLossModel(vars.saddlePointModel());
+        const Real trancheAmount = basket->remainingTrancheNotional();
+        Real previous = 0.0;
+        for (Real level : levels)
+        {
+            BOOST_TEST_CONTEXT("saddle point on names that differ, tranche " << tranche.first << " to "
+                                                                             << tranche.second << ", level " << level)
+            {
+                const Real percentile = basket->percentile(horizon, level);
+                const Real shortfall = basket->expectedShortfall(horizon, level);
+                BOOST_CHECK_GE(shortfall, percentile - tolerance);
+                BOOST_CHECK_LE(shortfall, trancheAmount + tolerance);
+                BOOST_CHECK_GE(shortfall, previous - tolerance);
+                previous = shortfall;
             }
         }
     }
@@ -6666,6 +6783,187 @@ BOOST_AUTO_TEST_CASE(testPoolModelsOnTheirDefaultRule)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testSaddlePointTailOnNamesThatLoseAlike)
+{
+    BOOST_TEST_MESSAGE("Testing the saddle point's tail given the factor on names that lose alike...");
+
+    /* Where names each lose h, the loss given the factor is h times the number of defaults, so P(L >= y) steps at
+       every multiple of h, and E[(L - y)^+] bends there. Between the exact regions, above two defaults' loss and up to
+       all but two, the tail came from the approximation, which does neither: on #159's pool, 20 names that each lose
+       60, at a factor of 0 a year out, it put P(L >= 180) at 0.24 of the count's and P(L > 180) at 21 times it, and
+       E[(L - 180)^+] at 4.7 times. It now comes from the number of defaults (#309). Here against the count of defaults
+       at a year and at five, at every multiple of h, a double either side of it and halfway to the next, at factors
+       across the latent model's range, on #159's pool and on 100 names at 1 % that each lose 6. Where most of the names
+       default, the count's probability is 1 less that of the defaults short of the level, which can't pass 1: summed
+       from the level up, a double above two defaults' loss, it passed 1 by up to 6e-15 at 2 % to 11 % of the factors
+       every 0.01 from -8 to 8, which are checked there too. Up to two defaults' loss the exact region's probability
+       can pass 1, by a double (#465). */
+    const auto check = [](const std::string& pool, const ext::shared_ptr<GaussianConstantLossLM>& latent,
+                          const ext::shared_ptr<SaddlePointTailGivenTheFactor<GaussianCopulaPolicy>>& model,
+                          const ext::shared_ptr<Basket>& basket, Real h)
+    {
+        for (const Date& d : {Date(31, August, 2007), Date(1, September, 2011)})
+        {
+            std::vector<Real> inverse = basket->remainingProbabilities(d);
+            for (Size i = 0; i < inverse.size(); ++i)
+                inverse[i] = latent->inverseCumulativeY(inverse[i], i);
+            for (Real factor : {-6.0, -4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 4.0, 6.0})
+            {
+                const std::vector<Real> m(1, factor);
+                std::vector<Probability> p;
+                for (Size i = 0; i < inverse.size(); ++i)
+                    p.push_back(latent->conditionalDefaultProbabilityInvP(inverse[i], i, m));
+                const std::vector<Probability> count = DefaultsGivenTheFactor(p).count;
+                for (Size k = 1; k + 1 < count.size(); ++k)
+                {
+                    const Real atom = h * k;
+                    for (Real y : {std::nextafter(atom, 0.0), atom, std::nextafter(atom, QL_MAX_REAL), atom + h / 2.0})
+                    {
+                        Probability over = 0.0;
+                        Real excess = 0.0;
+                        for (Size j = 0; j < count.size(); ++j)
+                        {
+                            if (h * j >= y)
+                            {
+                                over += count[j];
+                                excess += count[j] * (h * j - y);
+                            }
+                        }
+                        BOOST_TEST_CONTEXT(pool << ", " << d << ", a factor of " << factor << ", a loss of "
+                                                << std::setprecision(17) << y)
+                        {
+                            const auto tail = model->tailCond(inverse, y, m);
+                            if (y > 2.0 * h)
+                                BOOST_CHECK_LE(tail.over, 1.0);
+                            BOOST_CHECK_SMALL(tail.over - over, 1.0e-12 * over + 1.0e-300);
+                            BOOST_CHECK_SMALL(tail.excess - excess, 1.0e-12 * excess + 1.0e-300);
+                        }
+                    }
+                }
+            }
+            // a double above two defaults' loss, where the defaults short of the level are least likely, at factors
+            // every 0.01 across the latent model's range
+            const Real y = std::nextafter(2.0 * h, QL_MAX_REAL);
+            for (int j = -800; j <= 800; ++j)
+            {
+                const std::vector<Real> m(1, j / 100.0);
+                BOOST_TEST_CONTEXT(pool << ", " << d << ", a factor of " << m[0] << ", a loss of "
+                                        << std::setprecision(17) << y)
+                {
+                    BOOST_CHECK_LE(model->tailCond(inverse, y, m).over, 1.0);
+                }
+            }
+        }
+    };
+
+    SharedModelVars vars(0.3);
+    Settings::instance().evaluationDate() = vars.today;
+    const auto latent = vars.latentModel();
+    const auto model = ext::make_shared<SaddlePointTailGivenTheFactor<GaussianCopulaPolicy>>(latent);
+    const auto basket = vars.basket(0.0, 1.0);
+    basket->setLossModel(model);
+    // the basket hands itself to the model as it first calculates, which the model's tail given the factor needs
+    BOOST_REQUIRE_EQUAL(basket->remainingTrancheNotional(), 2000.0);
+    check("#159's pool", latent, model, basket, 60.0);
+
+    const NamesAtOnePercent hundred(vars.today, std::vector<Real>(100, 10.0), 0.01);
+    const auto latent100 = ext::make_shared<GaussianConstantLossLM>(
+        std::vector<std::vector<Real>>(100, std::vector<Real>(1, std::sqrt(0.3))), std::vector<Real>(100, 0.4),
+        LatentModelIntegrationType::GaussianQuadrature, GaussianCopulaPolicy::initTraits());
+    const auto model100 = ext::make_shared<SaddlePointTailGivenTheFactor<GaussianCopulaPolicy>>(latent100);
+    const auto basket100 = hundred.basket(vars.today, model100);
+    BOOST_REQUIRE_EQUAL(basket100->remainingTrancheNotional(), 1000.0);
+    check("100 names", latent100, model100, basket100, 6.0);
+}
+
+BOOST_AUTO_TEST_CASE(testSaddlePointTailOnNamesThatLoseAlmostAlike)
+{
+    BOOST_TEST_MESSAGE("Testing the saddle point's tail given the factor on names whose losses lie doubles apart...");
+
+    /* Losses meant to be equal can come out doubles apart, as N (1 - R) does from rounded N and R. The model takes
+       the tail from the number of defaults where the losses of the names that might default lie within 16 QL_EPSILON
+       of the smallest (#309): 30 doubles of 60, and not 31. Here 20 names lose 60 to 30 doubles more, or to 31, with
+       no recovery, at #159's hazard and loading. On the first, between the exact regions the density is 0 and,
+       halfway between multiples of 60, the tail is the count's. Just above the two smallest losses together the
+       count lumps the sums of two losses, which lie a few doubles apart there, at twice the smallest: its excess
+       falls from the exact one at the join by twice the probability over a double, faster than any distribution's
+       can, and is held to the lines through the exact excesses at the joins, as the approximation's is. On the
+       second the approximation runs, and its density is positive. */
+    SharedModelVars vars(0.3);
+    Settings::instance().evaluationDate() = vars.today;
+    const auto latent = ext::make_shared<GaussianConstantLossLM>(
+        vars.hCorrelation, std::vector<Real>(SharedModelVars::poolSize, 0.0),
+        LatentModelIntegrationType::GaussianQuadrature, SharedModelVars::poolSize, GaussianCopulaPolicy::initTraits());
+    for (int spread : {30, 31})
+    {
+        std::vector<Real> notionals;
+        for (Size i = 0; i < SharedModelVars::poolSize; ++i)
+            notionals.push_back(60.0 + std::ldexp(static_cast<Real>(std::lround(i * spread / 19.0)), -47));
+        const auto model = ext::make_shared<SaddlePointTailGivenTheFactor<GaussianCopulaPolicy>>(latent);
+        const auto basket = vars.basket(0.0, 1.0, notionals);
+        basket->setLossModel(model);
+        // the basket hands itself to the model as it first calculates, which the model's tail given the factor needs
+        BOOST_REQUIRE_GT(basket->remainingTrancheNotional(), 1200.0);
+        BOOST_REQUIRE_EQUAL(notionals.back() - notionals.front(), std::ldexp(static_cast<Real>(spread), -47));
+        for (const Date& d : {Date(31, August, 2007), vars.schedule.endDate()})
+        {
+            std::vector<Real> inverse = basket->remainingProbabilities(d);
+            for (Size i = 0; i < inverse.size(); ++i)
+                inverse[i] = latent->inverseCumulativeY(inverse[i], i);
+            for (Real factor : {-6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0})
+            {
+                const std::vector<Real> m(1, factor);
+                BOOST_TEST_CONTEXT(spread << " doubles apart, " << d << ", a factor of " << factor)
+                {
+                    const Real density = model->probDensityCond(inverse, 150.0, m);
+                    if (spread == 31)
+                    {
+                        BOOST_CHECK_GT(density, 0.0);
+                        continue;
+                    }
+                    BOOST_CHECK_EQUAL(density, 0.0);
+                    std::vector<Probability> p;
+                    for (Size i = 0; i < inverse.size(); ++i)
+                        p.push_back(latent->conditionalDefaultProbabilityInvP(inverse[i], i, m));
+                    const std::vector<Probability> count = DefaultsGivenTheFactor(p).count;
+                    for (Size k = 1; k < 19; ++k)
+                    {
+                        const Real y = 60.0 * k + 30.0;
+                        Probability over = 0.0;
+                        Real excess = 0.0;
+                        for (Size j = k + 1; j < count.size(); ++j)
+                        {
+                            over += count[j];
+                            excess += count[j] * (60.0 * j - y);
+                        }
+                        BOOST_TEST_CONTEXT("a loss of " << y)
+                        {
+                            const auto tail = model->tailCond(inverse, y, m);
+                            BOOST_CHECK_SMALL(tail.over - over, 1.0e-12 * over + 1.0e-300);
+                            BOOST_CHECK_SMALL(tail.excess - excess, 1.0e-12 * excess + 1.0e-300);
+                        }
+                    }
+                    // From a level a to the next double, the excess falls by the integral of P(L > y) over them: by
+                    // at least P(L >= a + D) D and at most P(L >= a) D. At the joins of the exact regions.
+                    const auto limits = model->lossLimitsCond(inverse, m);
+                    for (Real a : {limits.certain + limits.smallest + limits.second,
+                                   limits.certain + limits.total - limits.smallest - limits.second})
+                    {
+                        const Real b = std::nextafter(a, QL_MAX_REAL), D = b - a;
+                        const auto at = model->tailCond(inverse, a, m), next = model->tailCond(inverse, b, m);
+                        const Real fall = at.excess - next.excess, t = 1.0e-12 * std::abs(at.excess) + 1.0e-300;
+                        BOOST_TEST_CONTEXT("from " << std::setprecision(17) << a << " to the next double")
+                        {
+                            BOOST_CHECK_GE(fall, next.over * D - t);
+                            BOOST_CHECK_LE(fall, at.over * D + t);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testSaddlePointExpectedTrancheLossFromItsTail)
 {
     BOOST_TEST_MESSAGE("Testing the saddle point's expected tranche loss from its tail...");
@@ -6675,8 +6973,12 @@ BOOST_AUTO_TEST_CASE(testSaddlePointExpectedTrancheLossFromItsTail)
        it as E[(L - a)^+] - E[(L - d)^+], from its tail. On ten names alike that each lose 6 % of the pool, the tail is
        exact up to two defaults' loss (#205), so on tranches below 12 % the model's expected loss is the recursive
        model's, which is exact given the factor on names alike, but for rounding. Tranched, the expected loss was off
-       by 6.3 % to 105 % there. On 100 names alike that each lose 0.6 %, a tranche from 3 % to 6 % lies where the tail
-       comes from the approximation: the model is 1.1 % above the recursive model there, where it was 15 % below. */
+       by 6.3 % to 105 % there. On 100 names alike that each lose 0.6 %, a tranche from 3 % to 6 % lay where the tail
+       came from the approximation: the model was 1.1 % above the recursive model there, where it was 15 % below. Where
+       the names that might default lose alike the tail comes from the number of defaults since #309, and the model is
+       the recursive model's there too, but for rounding. The approximation is checked on 100 names of which half lose
+       6 and half 6.6, on which the recursive model is exact with its loss unit a tenth of the smaller loss: the model
+       is 0.75 % above it there. */
     const Date today(31, August, 2006);
     Settings::instance().evaluationDate() = today;
     const auto latentModels = [](Size n)
@@ -6725,6 +7027,13 @@ BOOST_AUTO_TEST_CASE(testSaddlePointExpectedTrancheLossFromItsTail)
     const auto gaussian100 = latentModels(100).first;
     check(hundred, "Gaussian", ext::make_shared<SaddlePointLossModel<GaussianCopulaPolicy>>(gaussian100),
           ext::make_shared<RecursiveLossModel<GaussianCopulaPolicy>>(gaussian100, 1), today + 1 * Years, 0.03, 0.06,
+          1.0e-12);
+    std::vector<Real> tenAndEleven;
+    for (Size i = 0; i < 100; ++i)
+        tenAndEleven.push_back(i % 2 == 0 ? 10.0 : 11.0);
+    const NamesAtOnePercent mixed(today, tenAndEleven, 0.01);
+    check(mixed, "Gaussian", ext::make_shared<SaddlePointLossModel<GaussianCopulaPolicy>>(gaussian100),
+          ext::make_shared<RecursiveLossModel<GaussianCopulaPolicy>>(gaussian100, 10), today + 1 * Years, 0.03, 0.06,
           0.02);
 }
 
