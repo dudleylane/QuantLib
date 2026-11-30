@@ -259,6 +259,7 @@ no longer checks them, and no CI job builds any of them.
 | #396 | `ql/instruments/asianoption.cpp` | A geometric `DiscreteAveragingAsianOption` refuses a running product of past fixings that isn't a normal double, where the engines priced it at inf, NaN or a wrong number |
 | #309 | `ql/experimental/credit/saddlepointlossmodel.hpp` | Given the factor, where the names that might default lose alike, the saddle-point model takes its tail from the number of defaults, so its shortfall and expected tranche losses on such pools are exact but for rounding, where they were off by up to 12 % (#462, #463 and #465 stay open) |
 | #464 | `ql/experimental/credit/saddlepointlossmodel.hpp` | The saddle-point model's percentile is the tranche where 1 - p lies inside a jump of the tail a double below the detachment, where it threw "root not bracketed" |
+| #211 | `ql/experimental/barrieroption/vannavolgabarrierengine.{hpp,cpp}`, `ql/experimental/barrieroption/vannavolgadoublebarrierengine.hpp` | The Vanna/Volga barrier engines time their smile adjustment to the exercise date, as the barrier option is, where they took it to the quotes' maturity, read on each curve's day counter, and their prices moved with the quotes' maturity by up to 3.5e-2; an option on its exercise date is refused (#471), and #468 and #469 stay open for the inner engines' clocks |
 
 ### New in this fork
 
