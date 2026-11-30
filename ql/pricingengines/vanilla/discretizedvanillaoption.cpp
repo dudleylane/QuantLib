@@ -19,11 +19,89 @@
 */
 
 #include <ql/exercise.hpp>
+#include <ql/experimental/lattices/extendedbinomialtree.hpp>
+#include <ql/instruments/payoffs.hpp>
+#include <ql/methods/lattices/binomialtree.hpp>
 #include <ql/pricingengines/vanilla/discretizedvanillaoption.hpp>
+#include <cmath>
 #include <vector>
 
 namespace QuantLib
 {
+
+    namespace detail
+    {
+        namespace
+        {
+            // Where the payoff jumps, in increasing order, at underlyings above 0: a cash-or-nothing payoff struck at
+            // 0 pays the same at every node.
+            std::vector<Real> payoffJumps(const Payoff& payoff)
+            {
+                std::vector<Real> jumps;
+                if (const auto* cash = dynamic_cast<const CashOrNothingPayoff*>(&payoff))
+                    jumps = {cash->strike()};
+                else if (const auto* asset = dynamic_cast<const AssetOrNothingPayoff*>(&payoff))
+                    jumps = {asset->strike()};
+                else if (const auto* gap = dynamic_cast<const GapPayoff*>(&payoff))
+                    jumps = {gap->strike()};
+                else if (const auto* fund = dynamic_cast<const SuperFundPayoff*>(&payoff))
+                    jumps = {fund->strike(), fund->secondStrike()};
+                else if (const auto* share = dynamic_cast<const SuperSharePayoff*>(&payoff))
+                    jumps = {share->strike(), share->secondStrike()};
+                std::erase_if(jumps, [](Real k) { return !(k > 0.0); });
+                return jumps;
+            }
+
+            // Whether the lattice's tree is built around the strike it's given.
+            bool builtAroundStrike(const Lattice& lattice)
+            {
+                return dynamic_cast<const BlackScholesLattice<LeisenReimer>*>(&lattice) != nullptr ||
+                       dynamic_cast<const BlackScholesLattice<Joshi4>*>(&lattice) != nullptr ||
+                       dynamic_cast<const BlackScholesLattice<ExtendedLeisenReimer>*>(&lattice) != nullptr ||
+                       dynamic_cast<const BlackScholesLattice<ExtendedJoshi4>*>(&lattice) != nullptr;
+            }
+        }
+
+        Array europeanPayoffAtNodes(const Payoff& payoff, const Lattice& lattice, const Array& grid)
+        {
+            const Size n = grid.size();
+            Array values(n);
+            for (Size j = 0; j < n; ++j)
+                values[j] = payoff(grid[j]);
+            std::vector<Real> jumps = payoffJumps(payoff);
+            // n nodes after n - 1 steps: at an odd number, a tree built around the strike prices its jump there.
+            if (!jumps.empty() && n % 2 == 0 && builtAroundStrike(lattice))
+                std::erase(jumps, dynamic_cast<const StrikedTypePayoff&>(payoff).strike());
+            if (jumps.empty() || n < 2)
+                return values;
+
+            std::vector<Real> x(n);
+            for (Size j = 0; j < n; ++j)
+                x[j] = std::log(grid[j]);
+            for (Size j = 0; j < n; ++j)
+            {
+                // The node's cell runs from the midpoint to the node below to the midpoint to the node above, and an
+                // end node's is as wide on its open side as on the other.  Neighbouring cells share their boundary to
+                // the bit, so a jump lies inside one cell at most, and a jump on a boundary inside none.
+                const Real below = j > 0 ? x[j - 1] : 2.0 * x[j] - x[j + 1];
+                const Real above = j + 1 < n ? x[j + 1] : 2.0 * x[j] - x[j - 1];
+                const Real from = 0.5 * (below + x[j]), to = 0.5 * (x[j] + above);
+                Real sum = 0.0, start = from;
+                for (Real jump : jumps)
+                {
+                    const Real at = std::log(jump);
+                    if (at > start && at < to)
+                    {
+                        sum += (at - start) * payoff(std::exp(0.5 * (start + at)));
+                        start = at;
+                    }
+                }
+                if (start != from)
+                    values[j] = (sum + (to - start) * payoff(std::exp(0.5 * (start + to)))) / (to - from);
+            }
+            return values;
+        }
+    }
 
     DiscretizedVanillaOption::DiscretizedVanillaOption(const VanillaOption::arguments& args,
                                                        const StochasticProcess& process,
@@ -51,12 +129,13 @@ namespace QuantLib
         values_ = Array(size, 0.0);
         // A European option pays its payoff at expiry whatever its sign, as the holder can't decline it, so the
         // lattice starts from the payoff there, and the exercise condition, the larger of the two, leaves it as it is.
-        // Early exercise is the holder's choice: there the lattice starts at 0 (#243).
+        // Early exercise is the holder's choice: there the lattice starts at 0 (#243).  A jump in the payoff counts in
+        // proportion to where it falls among the nodes (#292).
         if (arguments_.exercise->type() == Exercise::European && isOnTime(stoppingTimes_[0]))
         {
-            const Array grid = method()->grid(time());
-            for (Size j = 0; j < size; ++j)
-                values_[j] = (*arguments_.payoff)(grid[j]);
+            values_ = detail::europeanPayoffAtNodes(*arguments_.payoff, *method(), method()->grid(time()));
+            QL_ENSURE(values_.size() == size,
+                      "the lattice has " << size << " nodes at the exercise time, and its grid " << values_.size());
         }
         adjustValues();
     }
@@ -74,7 +153,13 @@ namespace QuantLib
                 break;
             case Exercise::European:
                 if (isOnTime(stoppingTimes_[0]))
-                    applySpecificCondition();
+                {
+                    // against the payoff the lattice starts from, so that the condition leaves it as it is (#292)
+                    const Array payoff =
+                        detail::europeanPayoffAtNodes(*arguments_.payoff, *method(), method()->grid(time()));
+                    for (Size j = 0; j < values_.size(); j++)
+                        values_[j] = std::max(values_[j], payoff[j]);
+                }
                 break;
             case Exercise::Bermudan:
                 for (Real stoppingTime : stoppingTimes_)

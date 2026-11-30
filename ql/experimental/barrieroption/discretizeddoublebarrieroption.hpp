@@ -39,7 +39,8 @@ namespace QuantLib
 
         As DiscretizedVanillaOption does, and so its knock-in leg, it starts a European option from the payoff at the
         exercise time, whatever its sign, and has to be initialized at that time, as BinomialDoubleBarrierEngine does
-        (#243).
+        (#243).  That payoff is detail::europeanPayoffAtNodes(), in which a jump counts in proportion to where it falls
+        among the nodes, and the exercise condition there compares against it (#292).
     */
     class DiscretizedDoubleBarrierOption : public DiscretizedAsset
     {

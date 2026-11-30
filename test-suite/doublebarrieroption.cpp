@@ -49,6 +49,7 @@
 #include <ql/time/daycounters/actual365fixed.hpp>
 #include <ql/timegrid.hpp>
 #include <ql/utilities/dataformatters.hpp>
+#include <type_traits>
 
 using namespace QuantLib;
 using namespace boost::unit_test_framework;
@@ -1665,6 +1666,114 @@ BOOST_AUTO_TEST_CASE(testBinomialEuropeanKeepsANegativePayoff)
     BOOST_CHECK_EQUAL(option.NPV(), 0.0);
     option.setPricingEngine(dermanKani);
     BOOST_CHECK_EQUAL(option.NPV(), 0.0);
+}
+
+BOOST_AUTO_TEST_CASE(testBinomialDigitalWhereverItsTriggerFalls)
+{
+    BOOST_TEST_MESSAGE("Testing that the binomial double barrier engine counts a payoff's jump wherever it falls "
+                       "among the nodes...");
+
+    // As in BarrierOptionTests' case of the same name, payoffs that jump at their strike, the spot, here knocked out
+    // at 80 or 120.  At 1,000 steps a node lies on the trigger, and the parent's Derman-Kani lattice was 0.087 off a
+    // cash-or-nothing call paying 10 and 0.085 off a gap call paying S - 90; at 1,001 steps the trigger lies midway
+    // between two nodes, and it's 0.0033 and 0.0058 off.  The node whose cell holds a jump now takes the payoff's
+    // average over its cell, 0.0007 and 0.0019 off at 1,000 steps (#292).  The expected values come from
+    // AnalyticDoubleBarrierEngine's calls by central differences at 0.02 and 0.01, extrapolated.  The plain lattice's
+    // barriers fall between its nodes, which leaves it far off these values, so its knock-in-knock-out and
+    // knock-out-knock-in options are checked by how much they move from 1,000 to 1,001 steps: 0.0089 and 0.027 in
+    // the parent, 0.00004 and 0.0049 now.  On Leisen-Reimer and Joshi trees, at 1,001 steps, the jump at the strike
+    // stays at the nodes, and a knock-out and a knock-in add up to the European option within 3e-8; at 1,000 they
+    // were 0.118 off, and are 9.4e-5 off.
+    const Date today(12, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.0, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+    const auto european = ext::make_shared<EuropeanExercise>(today + 365);
+    const auto cash = ext::make_shared<CashOrNothingPayoff>(Option::Call, 100.0, 10.0);
+
+    const auto call = [&](Real strike)
+    {
+        DoubleBarrierOption option(DoubleBarrier::KnockOut, 80.0, 120.0, 0.0,
+                                   ext::make_shared<PlainVanillaPayoff>(Option::Call, strike), european);
+        option.setPricingEngine(ext::make_shared<AnalyticDoubleBarrierEngine>(process));
+        return option.NPV();
+    };
+    const auto digital = [&](Real h) { return (call(100.0 - h) - call(100.0 + h)) / (2.0 * h); };
+    const Real knockedOutDigital = (4.0 * digital(0.01) - digital(0.02)) / 3.0;
+    const struct
+    {
+        std::string name;
+        ext::shared_ptr<StrikedTypePayoff> payoff;
+        Real expected, tolerance;
+    } cases[] = {
+        {"cash-or-nothing call paying 10", cash, 10.0 * knockedOutDigital, 0.008},
+        {"gap call paying S - 90", ext::make_shared<GapPayoff>(Option::Call, 100.0, 90.0),
+         call(100.0) + 10.0 * knockedOutDigital, 0.02},
+    };
+    for (Size steps : {1000, 1001})
+    {
+        const auto engine =
+            ext::make_shared<BinomialDoubleBarrierEngine<CoxRossRubinstein, DiscretizedDermanKaniDoubleBarrierOption>>(
+                process, steps);
+        for (const auto& c : cases)
+        {
+            BOOST_TEST_CONTEXT("Derman-Kani lattice, " << steps << " steps, " << c.name)
+            {
+                DoubleBarrierOption option(DoubleBarrier::KnockOut, 80.0, 120.0, 0.0, c.payoff, european);
+                option.setPricingEngine(engine);
+                BOOST_CHECK_SMALL(option.NPV() - c.expected, c.tolerance);
+            }
+        }
+    }
+
+    for (const auto& [type, tolerance] :
+         {std::make_pair(DoubleBarrier::KIKO, 0.001), std::make_pair(DoubleBarrier::KOKI, 0.01)})
+    {
+        BOOST_TEST_CONTEXT("plain lattice, " << type)
+        {
+            DoubleBarrierOption option(type, 80.0, 120.0, 0.0, cash, european);
+            option.setPricingEngine(
+                ext::make_shared<BinomialDoubleBarrierEngine<CoxRossRubinstein, DiscretizedDoubleBarrierOption>>(
+                    process, 1000));
+            const Real even = option.NPV();
+            option.setPricingEngine(
+                ext::make_shared<BinomialDoubleBarrierEngine<CoxRossRubinstein, DiscretizedDoubleBarrierOption>>(
+                    process, 1001));
+            BOOST_CHECK_SMALL(option.NPV() - even, tolerance);
+        }
+    }
+
+    VanillaOption vanilla(cash, european);
+    vanilla.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+    const Real expected = vanilla.NPV();
+    const auto aroundTheStrike = [&](auto tree, const std::string& name)
+    {
+        using T = typename decltype(tree)::type;
+        for (Size steps : {1001, 1000})
+        {
+            const std::vector<std::pair<std::string, ext::shared_ptr<PricingEngine>>> engines = {
+                {"plain",
+                 ext::make_shared<BinomialDoubleBarrierEngine<T, DiscretizedDoubleBarrierOption>>(process, steps)},
+                {"Derman-Kani",
+                 ext::make_shared<BinomialDoubleBarrierEngine<T, DiscretizedDermanKaniDoubleBarrierOption>>(process,
+                                                                                                            steps)}};
+            for (const auto& [lattice, engine] : engines)
+            {
+                BOOST_TEST_CONTEXT(name << " tree, " << lattice << " lattice, " << steps << " steps")
+                {
+                    DoubleBarrierOption knockOut(DoubleBarrier::KnockOut, 80.0, 120.0, 0.0, cash, european);
+                    DoubleBarrierOption knockIn(DoubleBarrier::KnockIn, 80.0, 120.0, 0.0, cash, european);
+                    knockOut.setPricingEngine(engine);
+                    knockIn.setPricingEngine(engine);
+                    BOOST_CHECK_SMALL(knockOut.NPV() + knockIn.NPV() - expected, steps % 2 == 1 ? 1.0e-6 : 1.0e-3);
+                }
+            }
+        }
+    };
+    aroundTheStrike(std::type_identity<LeisenReimer>(), "Leisen-Reimer");
+    aroundTheStrike(std::type_identity<Joshi4>(), "Joshi");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -47,12 +47,13 @@ namespace QuantLib
         vanilla_.initialize(method(), time());
         values_ = Array(size, 0.0);
         // As DiscretizedVanillaOption does, and so its knock-in leg: a European option starts from its payoff at
-        // expiry, which checkBarrier() then keeps whatever its sign (#243).
+        // expiry, which checkBarrier() then keeps whatever its sign (#243), and in which a jump counts in proportion
+        // to where it falls among the nodes (#292).
         if (arguments_.exercise->type() == Exercise::European && isOnTime(stoppingTimes_[0]))
         {
-            const Array grid = method()->grid(time());
-            for (Size j = 0; j < size; ++j)
-                values_[j] = (*arguments_.payoff)(grid[j]);
+            values_ = detail::europeanPayoffAtNodes(*arguments_.payoff, *method(), method()->grid(time()));
+            QL_ENSURE(values_.size() == size,
+                      "the lattice has " << size << " nodes at the exercise time, and its grid " << values_.size());
         }
         adjustValues();
     }
@@ -97,6 +98,11 @@ namespace QuantLib
             default:
                 QL_FAIL("invalid option type");
         }
+        // At a European option's exercise time, the payoff it starts from (#292).
+        const bool european = arguments_.exercise->type() == Exercise::European;
+        const Array europeanPayoff =
+            european && stoppingTime ? detail::europeanPayoffAtNodes(*arguments_.payoff, *method(), grid) : Array();
+        const auto exerciseValue = [&](Size j) { return european ? europeanPayoff[j] : (*arguments_.payoff)(grid[j]); };
         for (Size j = 0; j < optvalues.size(); j++)
         {
             switch (arguments_.barrierType)
@@ -107,7 +113,7 @@ namespace QuantLib
                         // knocked in dn
                         if (stoppingTime)
                         {
-                            optvalues[j] = std::max(vanilla()[j], (*arguments_.payoff)(grid[j]));
+                            optvalues[j] = std::max(vanilla()[j], exerciseValue(j));
                         }
                         else
                             optvalues[j] = vanilla()[j];
@@ -117,7 +123,7 @@ namespace QuantLib
                         // knocked in up
                         if (stoppingTime)
                         {
-                            optvalues[j] = std::max(vanilla()[j], (*arguments_.payoff)(grid[j]));
+                            optvalues[j] = std::max(vanilla()[j], exerciseValue(j));
                         }
                         else
                             optvalues[j] = vanilla()[j];
@@ -131,7 +137,7 @@ namespace QuantLib
                     else if (grid[j] >= arguments_.barrier_hi)
                         optvalues[j] = arguments_.rebate; // knocked out hi
                     else if (stoppingTime)
-                        optvalues[j] = std::max(optvalues[j], (*arguments_.payoff)(grid[j]));
+                        optvalues[j] = std::max(optvalues[j], exerciseValue(j));
                     break;
                 case DoubleBarrier::KIKO:
                     // low barrier is KI, high is KO
@@ -140,7 +146,7 @@ namespace QuantLib
                         // knocked in dn
                         if (stoppingTime)
                         {
-                            optvalues[j] = std::max(vanilla()[j], (*arguments_.payoff)(grid[j]));
+                            optvalues[j] = std::max(vanilla()[j], exerciseValue(j));
                         }
                         else
                             optvalues[j] = vanilla()[j];
@@ -159,7 +165,7 @@ namespace QuantLib
                         // knocked in up
                         if (stoppingTime)
                         {
-                            optvalues[j] = std::max(vanilla()[j], (*arguments_.payoff)(grid[j]));
+                            optvalues[j] = std::max(vanilla()[j], exerciseValue(j));
                         }
                         else
                             optvalues[j] = vanilla()[j];
