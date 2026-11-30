@@ -32,11 +32,21 @@ namespace QuantLib
 {
 
     //! Vanna/Volga barrier option engine
-    /*! The smile adjustment is weighted by the probability of no touch at the ATM volatility, to the
-        quotes' maturity, and covers the option only.  A rebate, of either sign, is valued at the ATM
-        volatility, to the exercise date, and paid at the touch for a knock-out and at expiry if the
-        barrier isn't touched for a knock-in, as AnalyticBarrierEngine values it.  The additional
-        result "RebatePrice" is its part of the value.  Where the spot is already at or beyond the
+    /*! The smile adjustment is timed to the exercise date, as the barrier option is: each curve
+        discounts to that date, and the variance runs to it on Actual365Fixed, the day counter of
+        the ATM volatility AnalyticBarrierEngine prices the barrier option at.  The quotes are taken
+        as the smile to that date, and their maturity isn't read, though the three must carry the
+        same one.  \p bsPriceWithSmile, taken where \p adaptVanDelta is true, is the vanilla on that
+        smile to the exercise date.  An option on its exercise date, priced only where the
+        reference date's events are included, is refused.  Where the curves don't count on
+        Actual365Fixed, AnalyticBarrierEngine's price of the barrier option still depends on their
+        day counters beyond their discount factors (#469).
+
+        The smile adjustment is weighted by the probability of no touch at the ATM volatility, and
+        covers the option only.  A rebate, of either sign, is valued at the ATM volatility, to the
+        exercise date, and paid at the touch for a knock-out and at expiry if the barrier isn't
+        touched for a knock-in, as AnalyticBarrierEngine values it.  The additional result
+        "RebatePrice" is its part of the value.  Where the spot is already at or beyond the
         barrier, a knock-out is worth 0 and a knock-in the vanilla, with no rebate.
 
         The volatility at the strike comes from VannaVolgaInterpolation, whose documentation says
@@ -63,7 +73,6 @@ namespace QuantLib
         const Handle<DeltaVolQuote> atmVol_;
         const Handle<DeltaVolQuote> vol25Put_;
         const Handle<DeltaVolQuote> vol25Call_;
-        const Time T_;
         const Handle<Quote> spotFX_;
         const Handle<YieldTermStructure> domesticTS_;
         const Handle<YieldTermStructure> foreignTS_;
