@@ -17,6 +17,7 @@
  FOR A PARTICULAR PURPOSE.  See the license for more details.
 */
 
+#include <ql/exercise.hpp>
 #include <ql/experimental/barrieroption/vannavolgabarrierengine.hpp>
 #include <ql/experimental/barrieroption/vannavolgainterpolation.hpp>
 #include <ql/math/matrix.hpp>
@@ -45,8 +46,8 @@ namespace QuantLib
                                                      const bool adaptVanDelta,
                                                      const Real bsPriceWithSmile)
     : atmVol_(std::move(atmVol)), vol25Put_(std::move(vol25Put)), vol25Call_(std::move(vol25Call)),
-      T_(atmVol_->maturity()), spotFX_(std::move(spotFX)), domesticTS_(std::move(domesticTS)),
-      foreignTS_(std::move(foreignTS)), adaptVanDelta_(adaptVanDelta), bsPriceWithSmile_(bsPriceWithSmile)
+      spotFX_(std::move(spotFX)), domesticTS_(std::move(domesticTS)), foreignTS_(std::move(foreignTS)),
+      adaptVanDelta_(adaptVanDelta), bsPriceWithSmile_(bsPriceWithSmile)
     {
         QL_REQUIRE(vol25Put_->delta() == -0.25, "25 delta put is required by vanna volga method");
         QL_REQUIRE(vol25Call_->delta() == 0.25, "25 delta call is required by vanna volga method");
@@ -87,21 +88,28 @@ namespace QuantLib
 
         ext::shared_ptr<PricingEngine> engineBS = ext::make_shared<AnalyticBarrierEngine>(stochProcess);
 
+        // The smile adjustment is timed to the exercise date, as the barrier option is: each curve discounts to it, and
+        // the variance runs to it on the clock of the volatility the barrier option is priced at.  Each curve's rate is
+        // its discount factor's, per year of that clock.  The quotes' own maturity isn't read.
+        const Date exerciseDate = arguments_.exercise->lastDate();
+        const Time T = blackVolTS->timeFromReference(exerciseDate);
+        QL_REQUIRE(T > 0.0, "the Vanna/Volga adjustment needs time to the exercise date (" << exerciseDate << ")");
+        const DiscountFactor domesticDiscount = domesticTS_->discount(exerciseDate),
+                             foreignDiscount = foreignTS_->discount(exerciseDate);
+        const Rate domesticRate = log(1.0 / domesticDiscount) / T, foreignRate = log(1.0 / foreignDiscount) / T;
+
         BlackDeltaCalculator blackDeltaCalculatorAtm(Option::Call, atmVol_->deltaType(), x0Quote->value(),
-                                                     domesticTS_->discount(T_), foreignTS_->discount(T_),
-                                                     atmVol_->value() * sqrt(T_));
+                                                     domesticDiscount, foreignDiscount, atmVol_->value() * sqrt(T));
         Real atmStrike = blackDeltaCalculatorAtm.atmStrike(atmVol_->atmType());
 
         Real call25Vol = vol25Call_->value();
         Real put25Vol = vol25Put_->value();
 
         BlackDeltaCalculator blackDeltaCalculatorPut25(Option::Put, vol25Put_->deltaType(), x0Quote->value(),
-                                                       domesticTS_->discount(T_), foreignTS_->discount(T_),
-                                                       put25Vol * sqrt(T_));
+                                                       domesticDiscount, foreignDiscount, put25Vol * sqrt(T));
         Real put25Strike = blackDeltaCalculatorPut25.strikeFromDelta(-0.25);
         BlackDeltaCalculator blackDeltaCalculatorCall25(Option::Call, vol25Call_->deltaType(), x0Quote->value(),
-                                                        domesticTS_->discount(T_), foreignTS_->discount(T_),
-                                                        call25Vol * sqrt(T_));
+                                                        domesticDiscount, foreignDiscount, call25Vol * sqrt(T));
         Real call25Strike = blackDeltaCalculatorCall25.strikeFromDelta(0.25);
 
 
@@ -114,7 +122,7 @@ namespace QuantLib
         vols.push_back(atmVol_->value());
         strikes.push_back(call25Strike);
         vols.push_back(call25Vol);
-        VannaVolga vannaVolga(x0Quote->value(), domesticTS_->discount(T_), foreignTS_->discount(T_), T_);
+        VannaVolga vannaVolga(x0Quote->value(), domesticDiscount, foreignDiscount, T);
         Interpolation interpolation = vannaVolga.interpolate(strikes.begin(), strikes.end(), vols.begin());
         interpolation.enableExtrapolation();
         const ext::shared_ptr<StrikedTypePayoff> payoff =
@@ -122,9 +130,9 @@ namespace QuantLib
         Real strikeVol = interpolation(payoff->strike());
 
         // vanilla option price
-        Real forward = x0Quote->value() * foreignTS_->discount(T_) / domesticTS_->discount(T_);
-        Real vanillaOption = blackFormula(payoff->optionType(), payoff->strike(), forward, strikeVol * sqrt(T_),
-                                          domesticTS_->discount(T_));
+        Real forward = x0Quote->value() * foreignDiscount / domesticDiscount;
+        Real vanillaOption =
+            blackFormula(payoff->optionType(), payoff->strike(), forward, strikeVol * sqrt(T), domesticDiscount);
         results_.additionalResults["Forward"] = forward;
         results_.additionalResults["StrikeVol"] = strikeVol;
 
@@ -199,43 +207,42 @@ namespace QuantLib
                 without.setPricingEngine(engineBS);
                 rebate = with.NPV() - without.NPV();
             }
-            Real price25CallBS = blackFormula(Option::Call, call25Strike, forward, atmVol_->value() * sqrt(T_),
-                                              domesticTS_->discount(T_));
+            Real price25CallBS =
+                blackFormula(Option::Call, call25Strike, forward, atmVol_->value() * sqrt(T), domesticDiscount);
             Real price25PutBS =
-                blackFormula(Option::Put, put25Strike, forward, atmVol_->value() * sqrt(T_), domesticTS_->discount(T_));
+                blackFormula(Option::Put, put25Strike, forward, atmVol_->value() * sqrt(T), domesticDiscount);
 
             // market price
             Real price25CallMkt =
-                blackFormula(Option::Call, call25Strike, forward, call25Vol * sqrt(T_), domesticTS_->discount(T_));
-            Real price25PutMkt =
-                blackFormula(Option::Put, put25Strike, forward, put25Vol * sqrt(T_), domesticTS_->discount(T_));
+                blackFormula(Option::Call, call25Strike, forward, call25Vol * sqrt(T), domesticDiscount);
+            Real price25PutMkt = blackFormula(Option::Put, put25Strike, forward, put25Vol * sqrt(T), domesticDiscount);
 
 
             // Analytical Black Scholes formula for vanilla option
             NormalDistribution norm;
-            Real d1atm = (std::log(forward / atmStrike) + 0.5 * std::pow(atmVolQuote->value(), 2.0) * T_) /
-                         (atmVolQuote->value() * sqrt(T_));
-            Real vegaAtm_Analytical = x0Quote->value() * norm(d1atm) * sqrt(T_) * foreignTS_->discount(T_);
+            Real d1atm = (std::log(forward / atmStrike) + 0.5 * std::pow(atmVolQuote->value(), 2.0) * T) /
+                         (atmVolQuote->value() * sqrt(T));
+            Real vegaAtm_Analytical = x0Quote->value() * norm(d1atm) * sqrt(T) * foreignDiscount;
             Real vannaAtm_Analytical =
-                vegaAtm_Analytical / x0Quote->value() * (1.0 - d1atm / (atmVolQuote->value() * sqrt(T_)));
+                vegaAtm_Analytical / x0Quote->value() * (1.0 - d1atm / (atmVolQuote->value() * sqrt(T)));
             Real volgaAtm_Analytical =
-                vegaAtm_Analytical * d1atm * (d1atm - atmVolQuote->value() * sqrt(T_)) / atmVolQuote->value();
+                vegaAtm_Analytical * d1atm * (d1atm - atmVolQuote->value() * sqrt(T)) / atmVolQuote->value();
 
-            Real d125call = (std::log(forward / call25Strike) + 0.5 * std::pow(atmVolQuote->value(), 2.0) * T_) /
-                            (atmVolQuote->value() * sqrt(T_));
-            Real vega25Call_Analytical = x0Quote->value() * norm(d125call) * sqrt(T_) * foreignTS_->discount(T_);
+            Real d125call = (std::log(forward / call25Strike) + 0.5 * std::pow(atmVolQuote->value(), 2.0) * T) /
+                            (atmVolQuote->value() * sqrt(T));
+            Real vega25Call_Analytical = x0Quote->value() * norm(d125call) * sqrt(T) * foreignDiscount;
             Real vanna25Call_Analytical =
-                vega25Call_Analytical / x0Quote->value() * (1.0 - d125call / (atmVolQuote->value() * sqrt(T_)));
+                vega25Call_Analytical / x0Quote->value() * (1.0 - d125call / (atmVolQuote->value() * sqrt(T)));
             Real volga25Call_Analytical =
-                vega25Call_Analytical * d125call * (d125call - atmVolQuote->value() * sqrt(T_)) / atmVolQuote->value();
+                vega25Call_Analytical * d125call * (d125call - atmVolQuote->value() * sqrt(T)) / atmVolQuote->value();
 
-            Real d125Put = (std::log(forward / put25Strike) + 0.5 * std::pow(atmVolQuote->value(), 2.0) * T_) /
-                           (atmVolQuote->value() * sqrt(T_));
-            Real vega25Put_Analytical = x0Quote->value() * norm(d125Put) * sqrt(T_) * foreignTS_->discount(T_);
+            Real d125Put = (std::log(forward / put25Strike) + 0.5 * std::pow(atmVolQuote->value(), 2.0) * T) /
+                           (atmVolQuote->value() * sqrt(T));
+            Real vega25Put_Analytical = x0Quote->value() * norm(d125Put) * sqrt(T) * foreignDiscount;
             Real vanna25Put_Analytical =
-                vega25Put_Analytical / x0Quote->value() * (1.0 - d125Put / (atmVolQuote->value() * sqrt(T_)));
+                vega25Put_Analytical / x0Quote->value() * (1.0 - d125Put / (atmVolQuote->value() * sqrt(T)));
             Real volga25Put_Analytical =
-                vega25Put_Analytical * d125Put * (d125Put - atmVolQuote->value() * sqrt(T_)) / atmVolQuote->value();
+                vega25Put_Analytical * d125Put * (d125Put - atmVolQuote->value() * sqrt(T)) / atmVolQuote->value();
 
 
             // BS vega
@@ -327,10 +334,9 @@ namespace QuantLib
 
             // touch probability
             CumulativeNormalDistribution cnd;
-            Real mu = domesticTS_->zeroRate(T_, Continuous).rate() - foreignTS_->zeroRate(T_, Continuous).rate() -
-                      pow(atmVol_->value(), 2.0) / 2.0;
-            Real h2 = (log(arguments_.barrier / x0Quote->value()) + mu * T_) / (atmVol_->value() * sqrt(T_));
-            Real h2Prime = (log(x0Quote->value() / arguments_.barrier) + mu * T_) / (atmVol_->value() * sqrt(T_));
+            Real mu = domesticRate - foreignRate - pow(atmVol_->value(), 2.0) / 2.0;
+            Real h2 = (log(arguments_.barrier / x0Quote->value()) + mu * T) / (atmVol_->value() * sqrt(T));
+            Real h2Prime = (log(x0Quote->value() / arguments_.barrier) + mu * T) / (atmVol_->value() * sqrt(T));
             // N(x) + (B/S)^(2 mu / vol^2) N(y).  At low volatility, with the drift toward the barrier, the power
             // overflows while N(y) underflows, though their product is finite.  There, and wherever N(y) is 0, the
             // product is taken as a log, as AnalyticBarrierEngine takes it.

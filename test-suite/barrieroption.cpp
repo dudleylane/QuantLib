@@ -2274,10 +2274,10 @@ BOOST_AUTO_TEST_CASE(testVannaVolgaRebate)
     // gives it.
 
     // On a flat smile the adjustment is 0, so the engine gives AnalyticBarrierEngine's values, rebate
-    // included.  The curves are on Actual365Fixed, so that the exercise date, 365 days on, is the
-    // quotes' maturity: the engine prices the vanilla at the one and the barrier option at the other
-    // (#211).  The parent gave 8.0665, 2.3841, 0 and 10.4506 here, against 10.9505, 2.3841, 2.3084
-    // and 11.0247.
+    // included.  The curves are on Actual365Fixed, the volatility's day counter: on others
+    // AnalyticBarrierEngine's drift depends on their day counters (#469), and until #211 the engine
+    // took the vanilla to the quotes' maturity read on them.  The parent gave 8.0665, 2.3841, 0 and
+    // 10.4506 here, against 10.9505, 2.3841, 2.3084 and 11.0247.
     {
         const DayCounter dc = Actual365Fixed();
         const Date today(10, November, 2026);
@@ -2327,8 +2327,9 @@ BOOST_AUTO_TEST_CASE(testVannaVolgaRebate)
     }
 
     // On testVannaVolgaSimpleBarrierValues' market, but with the curves on Actual360: the exercise
-    // date is then at 365/360 on them, where the quotes' maturity is 1, and the rebate is timed to
-    // the exercise date, as the barrier option at the ATM volatility is.
+    // date is then at 365/360 on them, and at 1, the quotes' maturity, on the volatility's
+    // Actual365Fixed.  The rebate is AnalyticBarrierEngine's at the ATM volatility, to the exercise
+    // date.
     {
         const DayCounter dc = Actual365Fixed();
         const Date today(10, November, 2026);
@@ -2374,6 +2375,98 @@ BOOST_AUTO_TEST_CASE(testVannaVolgaRebate)
     }
 }
 
+
+BOOST_AUTO_TEST_CASE(testVannaVolgaTimedToTheExerciseDate)
+{
+    BOOST_TEST_MESSAGE("Testing that the Vanna/Volga barrier engine times its smile adjustment to the exercise "
+                       "date...");
+
+    // The engine took its smile adjustment, the vanilla and the probability of no touch to the quotes' maturity, read
+    // on each curve's day counter, and the barrier option to the exercise date (#211).  It now takes all of it to the
+    // exercise date: each curve's discount factor to it, and the variance to it on the volatility's Actual365Fixed.  So
+    // the vanilla is AnalyticEuropeanEngine's at the smile's volatility at the strike, markets whose curves count days
+    // differently but discount alike give the same "VanillaPrice" and "lambda", and the price doesn't depend on the
+    // quotes' maturity.  The parent's vanilla was up to 9.7e-4 off across the markets and 8.7e-4 off
+    // AnalyticEuropeanEngine, relatively, and its price up to 3.5e-2 off across the quotes' maturities.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const Handle<Quote> spot(ext::make_shared<SimpleQuote>(1.30265));
+    const Rate r = 0.0033871, q = 0.0003541;
+    // Each curve at the rate that discounts on its day counter as the given one does on Actual365Fixed.
+    const auto curve = [&](Rate rate, const DayCounter& dc)
+    { return Handle<YieldTermStructure>(flatRate(today, rate / dc.yearFraction(today, today + 365), dc)); };
+    const std::pair<DayCounter, DayCounter> markets[] = {{Actual365Fixed(), Actual365Fixed()},
+                                                         {Actual360(), Actual365Fixed()},
+                                                         {Actual365Fixed(), Actual360()},
+                                                         {Actual360(), Actual360()}};
+    // The smile, with the given maturity on its three quotes.
+    const auto engine = [&](Time maturity, const Handle<YieldTermStructure>& rTS, const Handle<YieldTermStructure>& qTS)
+    {
+        const auto quote = [maturity](Real delta, Volatility vol)
+        {
+            const Handle<Quote> v(ext::make_shared<SimpleQuote>(vol));
+            return Handle<DeltaVolQuote>(
+                delta == 0.0 ?
+                    ext::make_shared<DeltaVolQuote>(v, DeltaVolQuote::Fwd, maturity, DeltaVolQuote::AtmDeltaNeutral) :
+                    ext::make_shared<DeltaVolQuote>(delta, v, maturity, DeltaVolQuote::Fwd));
+        };
+        return ext::make_shared<VannaVolgaBarrierEngine>(quote(0.0, 0.08925), quote(-0.25, 0.10087),
+                                                         quote(0.25, 0.08463), spot, rTS, qTS);
+    };
+    const auto payoff = ext::make_shared<PlainVanillaPayoff>(Option::Call, 1.31179);
+
+    for (Integer days : {365, 730})
+    {
+        const auto exercise = ext::make_shared<EuropeanExercise>(today + days);
+        const Time t = days / 365.0; // the exercise date on the volatility's Actual365Fixed
+        for (const auto& [type, barrier] : {std::pair{Barrier::UpOut, 1.5}, std::pair{Barrier::DownOut, 1.1}})
+        {
+            BarrierOption option(type, barrier, 0.0, payoff, exercise);
+            option.setPricingEngine(engine(t, curve(r, Actual365Fixed()), curve(q, Actual365Fixed())));
+            const Real vanilla = option.result<Real>("VanillaPrice"), lambda = option.result<Real>("lambda");
+            for (const auto& [domestic, foreign] : markets)
+            {
+                BOOST_TEST_CONTEXT(type << " call, " << days << " days, the domestic curve on " << domestic.name()
+                                        << " and the foreign on " << foreign.name())
+                {
+                    const Handle<YieldTermStructure> rTS = curve(r, domestic), qTS = curve(q, foreign);
+                    option.setPricingEngine(engine(t, rTS, qTS));
+                    const Real npv = option.NPV();
+                    BOOST_CHECK_CLOSE_FRACTION(option.result<Real>("VanillaPrice"), vanilla, 1.0e-12);
+                    BOOST_CHECK_CLOSE_FRACTION(option.result<Real>("lambda"), lambda, 1.0e-12);
+
+                    EuropeanOption european(payoff, exercise);
+                    european.setPricingEngine(
+                        ext::make_shared<AnalyticEuropeanEngine>(ext::make_shared<BlackScholesMertonProcess>(
+                            spot, qTS, rTS,
+                            Handle<BlackVolTermStructure>(
+                                flatVol(today, option.result<Real>("StrikeVol"), Actual365Fixed())))));
+                    BOOST_CHECK_CLOSE_FRACTION(option.result<Real>("VanillaPrice"), european.NPV(), 1.0e-12);
+
+                    // The quotes' maturity isn't read: the price is the same at an Actual360 curve's time to the
+                    // exercise date, or at another expiry's.
+                    for (Time maturity : {days / 360.0, 0.5})
+                    {
+                        option.setPricingEngine(engine(maturity, rTS, qTS));
+                        BOOST_CHECK_EQUAL(option.NPV(), npv);
+                    }
+                }
+            }
+        }
+    }
+
+    // An option on its exercise date is priced only where the reference date's events are included.  The engine took
+    // its smile over the quotes' maturity there, and priced an up-and-in call struck at 1.2, which can no longer knock
+    // in, at 0.0192; it now refuses, as there's no time left for a smile to act over.
+    Settings::instance().includeReferenceDateEvents() = true;
+    for (Barrier::Type type : {Barrier::UpIn, Barrier::UpOut})
+    {
+        BarrierOption expiring(type, 1.5, 0.0, ext::make_shared<PlainVanillaPayoff>(Option::Call, 1.2),
+                               ext::make_shared<EuropeanExercise>(today));
+        expiring.setPricingEngine(engine(1.0, curve(r, Actual365Fixed()), curve(q, Actual365Fixed())));
+        BOOST_CHECK_EXCEPTION(expiring.NPV(), Error, ExpectedErrorMessage("needs time to the exercise date"));
+    }
+}
 
 BOOST_AUTO_TEST_CASE(testVannaVolgaInterpolation)
 {
