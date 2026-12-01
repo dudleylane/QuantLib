@@ -39,25 +39,21 @@ namespace QuantLib
         Date d0;
         const ext::shared_ptr<Basket>& basket = arguments_.basket;
         const Size n = arguments_.ntdOrder;
-        // The default curves of the names left don't reach back before their
-        //   reference dates, so each probability is taken on the later of its
-        //   date and the latest of those (#275): defaults before it, of names
-        //   whose curves start earlier, count as before the protection starts
-        //   (#331). The integration steps stay where they were.
-        const Date curvesDate = detail::latestDefaultCurveDate(*basket);
-
         for (auto& i : arguments_.premiumLeg)
         {
             ext::shared_ptr<FixedRateCoupon> coupon = ext::dynamic_pointer_cast<FixedRateCoupon>(i);
             Date d = i->date();
             /* Both legs run from today (#228): each coupon not paid by today
                counts less the premium accrued before today, and so does the
-               premium accrued on a default, with protection from the latest
-               of the coupon's accrual start, today and the curves' date
-               (#275). Nothing is discounted from before the discount curve's
-               reference date: a premium paid after today and by then, and the
-               claims and the premium accrued on a default in a step that ends
-               by then, count as paid on it (#336). */
+               premium accrued on a default, with protection from the later
+               of the coupon's accrual start and today. Each probability is
+               taken on its own date: the loss models count each name from its
+               own default curve's date, where the engine took them no earlier
+               than the latest of those (#275, #331). Nothing is discounted
+               from before the discount curve's reference date: a premium paid
+               after today and by then, and the claims and the premium accrued
+               on a default in a step that ends by then, count as paid on it
+               (#336). */
             if (!i->hasOccurred(today))
             {
                 const Real accruedBeforeToday = coupon->accruedAmount(today);
@@ -72,7 +68,7 @@ namespace QuantLib
 
 */
                 // prob of contract not having been triggered by date of payment
-                Probability probNonTriggered = 1. - basket->probAtLeastNEvents(n, std::max(d, curvesDate));
+                Probability probNonTriggered = 1. - basket->probAtLeastNEvents(n, d);
 
                 results_.premiumValue += (i->amount() - accruedBeforeToday) *
                                          discountCurve_->discount(std::max(d, discountCurve_->referenceDate())) *
@@ -92,14 +88,14 @@ namespace QuantLib
                                 ///OVERKILL????
                                     probsTriggering.end(), Real(0.));
                 */
-                Probability defProb0 = basket->probAtLeastNEvents(n, std::max(d0, curvesDate));
+                Probability defProb0 = basket->probAtLeastNEvents(n, d0);
                 // the names left at the evaluation date, by their place in the pool
                 const std::vector<Size> alive = basket->liveList();
                 do
                 {
                     DiscountFactor disc = discountCurve_->discount(std::max(d, discountCurve_->referenceDate()));
 
-                    Probability defProb1 = basket->probAtLeastNEvents(n, std::max(d, curvesDate));
+                    Probability defProb1 = basket->probAtLeastNEvents(n, d);
                     Probability dcfdd = defProb1 - defProb0;
 
                     /* The protection pays the claim on whichever name is the
@@ -113,12 +109,9 @@ namespace QuantLib
                     probability of being the one. For a claim linear in the
                     recovery, as the library's are, that's its mean.
                     */
-                    // A step that ends before the curves' date counts no
-                    //   default, and one across it counts from it.
-                    if (!alive.empty() && d >= curvesDate)
+                    if (!alive.empty())
                     {
-                        const Date from = std::max(d0, curvesDate);
-                        const std::vector<Real> recoveries = basket->recoveriesBeingNthEventBetween(n, from, d);
+                        const std::vector<Real> recoveries = basket->recoveriesBeingNthEventBetween(n, d0, d);
                         const Real recovery = recoveries[alive[0]];
                         if (std::all_of(alive.begin() + 1, alive.end(),
                                         [&](Size iName) { return recoveries[iName] == recovery; }))
@@ -128,7 +121,7 @@ namespace QuantLib
                         else
                         {
                             const std::vector<Probability> probsTriggering =
-                                basket->probsBeingNthEventBetween(n, from, d);
+                                basket->probsBeingNthEventBetween(n, d0, d);
                             for (Size iName : alive)
                                 claimValue -= probsTriggering[iName] *
                                               basket->claim()->amount(d, arguments_.notional, recoveries[iName]) * disc;

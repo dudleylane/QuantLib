@@ -4016,7 +4016,8 @@ BOOST_AUTO_TEST_CASE(testSameDayTrancheLosses)
 // Names of 100 on flat hazard rates from their own curves' dates, at recoveries of 40 %, for the random models' days
 // and records (#232, #244-#247). Each name's default, and its recovery under RandomLossLM, takes one factor of
 // sqrt(0.05 + 0.04 (i % 8)), as NamesAroundADefault's do, and ConstantLossModel on the same factors gives the
-// probabilities the random models' paths should show.
+// probabilities the random models' paths should show. Given noHazardFrom, each name whose curve's date is later is on
+// a curve from that date instead, with no hazard up to its own date and the same hazard after it (#331).
 struct NamesOnCurves
 {
     ext::shared_ptr<Pool> pool = ext::make_shared<Pool>();
@@ -4024,7 +4025,7 @@ struct NamesOnCurves
     std::vector<Handle<DefaultProbabilityTermStructure>> curves;
     std::vector<std::vector<Real>> factors;
 
-    NamesOnCurves(const std::vector<Date>& curveDates, Real hazard)
+    NamesOnCurves(const std::vector<Date>& curveDates, Real hazard, const Date& noHazardFrom = Date())
     {
         const NorthAmericaCorpDefaultKey curveKey(EURCurrency(), SeniorSec, Period(0, Weeks), 10.);
         const NorthAmericaCorpDefaultKey poolKey(EURCurrency(), SeniorSec, Period(), 1.);
@@ -4033,8 +4034,13 @@ struct NamesOnCurves
             const Size i = names.size();
             names.push_back("issuer-" + std::to_string(i));
             factors.emplace_back(1, std::sqrt(0.05 + 0.04 * Real(i % 8)));
-            curves.emplace_back(
-                ext::make_shared<FlatHazardRate>(curveDate, makeQuoteHandle(hazard), ActualActual(ActualActual::ISDA)));
+            if (noHazardFrom != Date() && curveDate > noHazardFrom)
+                curves.emplace_back(ext::make_shared<InterpolatedHazardRateCurve<BackwardFlat>>(
+                    std::vector<Date>{noHazardFrom, curveDate, Date(1, September, 2012)},
+                    std::vector<Rate>{0.0, 0.0, hazard}, ActualActual(ActualActual::ISDA)));
+            else
+                curves.emplace_back(ext::make_shared<FlatHazardRate>(curveDate, makeQuoteHandle(hazard),
+                                                                     ActualActual(ActualActual::ISDA)));
             std::vector<std::pair<DefaultProbKey, Handle<DefaultProbabilityTermStructure>>> probabilities;
             probabilities.emplace_back(curveKey, curves.back());
             pool->add(names.back(), Issuer(probabilities, DefaultEventSet()), poolKey);
@@ -4042,10 +4048,12 @@ struct NamesOnCurves
     }
 
     ext::shared_ptr<Basket> basket(const Date& inception,
-                                   const ext::shared_ptr<DefaultLossModel>& model = nullptr) const
+                                   const ext::shared_ptr<DefaultLossModel>& model = nullptr,
+                                   Real attachment = 0.0,
+                                   Real detachment = 1.0) const
     {
-        auto basket =
-            ext::make_shared<Basket>(inception, names, std::vector<Real>(names.size(), 100.0), pool, 0.0, 1.0);
+        auto basket = ext::make_shared<Basket>(inception, names, std::vector<Real>(names.size(), 100.0), pool,
+                                               attachment, detachment);
         if (model)
             basket->setLossModel(model);
         return basket;
@@ -6162,17 +6170,17 @@ BOOST_AUTO_TEST_CASE(testEnginesOnDefaultCurvesDatedAfterToday)
     BOOST_TEST_MESSAGE("Testing the CDO engines on default curves dated after today...");
 
     /* Default curves dated after today, as ones built with settlement days, don't reach back before their reference
-       dates, so no loss model can take an expected loss there. Both engines take every expected tranche loss on the
-       later of its date and the latest of those curves' dates (#275). So a tranche on them is worth what it is on
-       curves from today with no hazard up to that date and the same hazards after it, and reports the same losses.
-       Here the coupon from 2007-06-01 accrues to Saturday 09-01 and is paid on Monday 09-03. On Thursday 08-30 the
-       default curves are dated two business days later, on Monday; on Friday, two days later, on Sunday; and on
-       Saturday, the accrual end itself, two days later, on Monday. Each time the coupon's accrual ends before the
-       curves' date, and the next coupon's first integration step, of three months, a month or a week, runs across
-       it; steps of a day end before it, on it and after it. Until #275's fix MidPointCDOEngine took the coupon's loss
-       at its accrual end and threw, and IntegralCDOEngine took each step's at the step's end. That threw at steps of
-       a day; at longer steps the coupon's last step ended at its payment, until #276's fix ended it at the accrual
-       end. */
+       dates. The loss models take each name to have no hazard before its own curve's date (#331), so a tranche on
+       them is worth what it is on curves from today with no hazard up to that date and the same hazards after it, and
+       reports the same losses. Here the coupon from 2007-06-01 accrues to Saturday 09-01 and is paid on Monday 09-03.
+       On Thursday 08-30 the default curves are dated two business days later, on Monday; on Friday, two days later,
+       on Sunday; and on Saturday, the accrual end itself, two days later, on Monday. Each time the coupon's accrual
+       ends before the curves' date, and the next coupon's first integration step, of three months, a month or a week,
+       runs across it; steps of a day end before it, on it and after it. Until #275's fix MidPointCDOEngine took the
+       coupon's loss at its accrual end and the model threw, and IntegralCDOEngine took each step's at the step's end.
+       That threw at steps of a day; at longer steps the coupon's last step ended at its payment, until #276's fix
+       ended it at the accrual end. From #275's fix until #331's, both engines took every expected tranche loss on the
+       later of its date and the curves' date. */
     const Date inception(31, August, 2006);
     std::vector<std::string> names;
     for (Size i = 0; i < 10; ++i)
@@ -6263,6 +6271,185 @@ BOOST_AUTO_TEST_CASE(testEnginesOnDefaultCurvesDatedAfterToday)
                 engine << "integral engine at steps of " << step;
                 check(engine.str(), [&] { return ext::make_shared<IntegralCDOEngine>(discountCurve, step); });
             }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testEnginesOnDefaultCurvesStartingOnDifferentDates)
+{
+    BOOST_TEST_MESSAGE("Testing the CDO engines on default curves that start on different dates...");
+
+    /* The loss models take each name to have no hazard before its own default curve's date (#331), so a tranche on
+       curves that start on different dates is worth what it is on curves from today with no hazard up to each name's
+       date and the same hazard after it, and reports the same expected losses. Here five of ten names are on curves
+       from today and five on curves from two days or 30 days later, valued on Thursday 2006-11-30, the day before a
+       coupon's accrual end, on every loss model that reads the curves. RandomDefaultLM and RandomLossLM counted each
+       name from its own curve's date already (#232, #247), and few of their paths have a default within two days, so
+       on them the curves 30 days later are the test. Until #331's fix both engines took every expected tranche loss
+       on the later of its date and the latest of the curves' dates (#275), so the defaults of the names on today's
+       curves before that date counted as before the protection started. */
+    const Date today(30, November, 2006);
+    Settings::instance().evaluationDate() = today;
+    const Handle<YieldTermStructure> discountCurve(ext::make_shared<FlatForward>(today, 0.05, Actual360()));
+    const std::vector<Real> recoveries(10, 0.4);
+    TCopulaPolicy::initTraits t5;
+    t5.tOrders = std::vector<Integer>(2, 5);
+    const char* const modelNames[] = {
+        "large homogeneous pool", "binomial",           "t binomial",           "recursive",      "saddle point",
+        "homogeneous pool",       "inhomogeneous pool", "t inhomogeneous pool", "random default", "random loss"};
+    // each model on its own latent model, as a latent model takes the basket of the model it's in
+    const auto lossModel = [&](Size which, const NamesOnCurves& names) -> ext::shared_ptr<DefaultLossModel>
+    {
+        const auto latent = names.latentModel();
+        const auto tLatent = ext::make_shared<TConstantLossLM>(names.factors, recoveries,
+                                                               LatentModelIntegrationType::GaussianQuadrature, t5);
+        switch (which)
+        {
+            case 0:
+                return ext::make_shared<GaussianLHPLossModel>(0.3, recoveries);
+            case 1:
+                return ext::make_shared<GaussianBinomialLossModel>(latent);
+            case 2:
+                return ext::make_shared<TBinomialLossModel>(tLatent);
+            case 3:
+                return ext::make_shared<RecursiveLossModel<GaussianCopulaPolicy>>(latent, 1);
+            case 4:
+                return ext::make_shared<SaddlePointLossModel<GaussianCopulaPolicy>>(latent);
+            case 5:
+                return ext::make_shared<HomogGaussPoolLossModel>(latent, 50);
+            case 6:
+                return ext::make_shared<IHGaussPoolLossModel>(latent, 50);
+            case 7:
+                return ext::make_shared<IHStudentPoolLossModel>(tLatent, 50);
+            case 8:
+                return names.randomDefaultModel(2000);
+            default:
+                return names.randomLossModel(2000);
+        }
+    };
+    for (Integer lag : {2, 30})
+    {
+        std::vector<Date> curveDates(10, today);
+        std::fill(curveDates.begin() + 5, curveDates.end(), today + lag);
+        const NamesOnCurves onTheCurves(curveDates, 0.02), fromToday(curveDates, 0.02, today);
+        for (Size which = 0; which < std::size(modelNames); ++which)
+        {
+            const auto onTheCurvesBasket =
+                onTheCurves.basket(Date(31, August, 2006), lossModel(which, onTheCurves), 0.0, 0.1);
+            const auto fromTodayBasket =
+                fromToday.basket(Date(31, August, 2006), lossModel(which, fromToday), 0.0, 0.1);
+            for (bool integral : {false, true})
+            {
+                BOOST_TEST_CONTEXT("half the curves from " << today + lag << ", " << modelNames[which] << " model, "
+                                                           << (integral ? "integral" : "mid-point") << " engine")
+                {
+                    // the premium, protection, NPV and fair premium, then the expected tranche losses reported
+                    const auto figures = [&](const ext::shared_ptr<Basket>& basket)
+                    {
+                        SyntheticCDO cdo(basket, Protection::Seller, weekendAccrualEnds(), 0.0, 0.05, Actual360(),
+                                         Following);
+                        if (integral)
+                            cdo.setPricingEngine(ext::make_shared<IntegralCDOEngine>(discountCurve, 3 * Months));
+                        else
+                            cdo.setPricingEngine(ext::make_shared<MidPointCDOEngine>(discountCurve));
+                        std::vector<Real> values = {cdo.premiumValue(), cdo.protectionValue(), cdo.NPV(),
+                                                    cdo.fairPremium()};
+                        const std::vector<Real>& losses = cdo.expectedTrancheLoss();
+                        values.insert(values.end(), losses.begin(), losses.end());
+                        return values;
+                    };
+                    std::vector<Real> values;
+                    BOOST_CHECK_NO_THROW(values = figures(onTheCurvesBasket));
+                    const std::vector<Real> expected = figures(fromTodayBasket);
+                    BOOST_CHECK_EQUAL(values.size(), expected.size());
+                    for (Size k = 0; k < std::min(values.size(), expected.size()); ++k)
+                        BOOST_CHECK_SMALL(values[k] - expected[k], 1.0e-12 * std::max(std::fabs(expected[k]), 1.0));
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testModelsBeforeADefaultCurvesDate)
+{
+    BOOST_TEST_MESSAGE("Testing the loss models before a name's default curve's date...");
+
+    /* A default curve dated after today doesn't reach back before its reference date, and the basket and the latent
+       models take the name to have no hazard there (#331): what a curve from today with no hazard up to that date
+       gives. Until #331's fix each of these reads threw on the curve itself. Here the sixth of eight names is on a
+       curve from 30 days after today and the others on curves from today, and each statistic is taken ten days after
+       today, or between today and then. The sixth name can't default by then, so it has no default correlation with
+       another (#270), and a default by then has no recovery (#246). */
+    const Date today(31, August, 2006);
+    Settings::instance().evaluationDate() = today;
+    const Date d = today + 10;
+    std::vector<Date> curveDates(8, today);
+    curveDates[5] = today + 30;
+    const NamesOnCurves onTheCurves(curveDates, 0.2), fromToday(curveDates, 0.2, today);
+    const auto reads = [&](const NamesOnCurves& names)
+    {
+        std::vector<std::pair<std::string, Real>> values;
+        const auto latent = names.latentModel();
+        const auto basket = names.basket(today, latent);
+        values.emplace_back("Basket::probabilities", basket->probabilities(d)[5]);
+        values.emplace_back("Basket::remainingProbabilities", basket->remainingProbabilities(d)[5]);
+        // the basket hands itself to its model when it's first calculated, as it is here
+        values.emplace_back("probAtLeastNEvents", basket->probAtLeastNEvents(1, d));
+        values.emplace_back("probOfDefault", latent->probOfDefault(5, d));
+        const std::vector<Probability> first = basket->probsBeingNthEventBetween(1, today, d);
+        for (Size i = 0; i < first.size(); ++i)
+            values.emplace_back("probsBeingNthEventBetween, name " + std::to_string(i), first[i]);
+        const auto spot = names.spotLossModel();
+        spot->resetBasket(names.basket(today));
+        for (Real y : {-1.0, 0.0, 1.0})
+        {
+            const std::vector<Real> factor(1, y);
+            const std::string at = " at " + std::to_string(y);
+            values.emplace_back("conditionalDefaultProbability" + at,
+                                spot->conditionalDefaultProbability(d, 5, factor));
+            values.emplace_back("expCondRecovery" + at, spot->expCondRecovery(d, 5, factor));
+            values.emplace_back("conditionalExpLossRR" + at, spot->conditionalExpLossRR(d, 5, factor));
+        }
+        values.emplace_back("expectedLoss", spot->expectedLoss(d, 5));
+        return values;
+    };
+    std::vector<std::pair<std::string, Real>> values;
+    BOOST_CHECK_NO_THROW(values = reads(onTheCurves));
+    const std::vector<std::pair<std::string, Real>> expected = reads(fromToday);
+    BOOST_CHECK_EQUAL(values.size(), expected.size());
+    for (Size k = 0; k < std::min(values.size(), expected.size()); ++k)
+    {
+        BOOST_TEST_CONTEXT(values[k].first)
+        {
+            BOOST_CHECK_EQUAL(values[k].second, expected[k].second);
+        }
+    }
+    // the sixth name's own probabilities and losses are 0, and its expected recovery given the factor is the
+    // formula's limit at a probability of 0: 1, as its default and recovery variables are positively correlated
+    for (const auto& [read, value] : expected)
+    {
+        BOOST_TEST_CONTEXT(read)
+        {
+            if (read.starts_with("Basket::") || read == "probOfDefault" || read.ends_with("name 5") ||
+                read.starts_with("conditionalDefaultProbability") || read.starts_with("conditionalExpLossRR") ||
+                read == "expectedLoss")
+                BOOST_CHECK_EQUAL(value, 0.0);
+            else if (read.starts_with("expCondRecovery"))
+                BOOST_CHECK_EQUAL(value, 1.0);
+        }
+    }
+    for (const NamesOnCurves* names : {&onTheCurves, &fromToday})
+    {
+        BOOST_TEST_CONTEXT((names == &onTheCurves ? "on the curves" : "from today"))
+        {
+            const auto basket = names->basket(today, names->latentModel());
+            const ExpectedErrorMessage noCorrelation("issuer-5's default probability is 0");
+            BOOST_CHECK_EXCEPTION(basket->defaultCorrelation(d, 0, 5), Error, noCorrelation);
+            BOOST_CHECK_EXCEPTION(basket->defaultCorrelation(d, 5, 0), Error, noCorrelation);
+            const auto spot = names->spotLossModel();
+            spot->resetBasket(names->basket(today));
+            BOOST_CHECK_EXCEPTION(spot->conditionalRecovery(0.0, 5, d), Error,
+                                  ExpectedErrorMessage("so no recovery from one"));
         }
     }
 }

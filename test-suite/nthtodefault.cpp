@@ -399,6 +399,8 @@ struct EightNames
     Date noHazardUntil = Date();
     // if given, the date the curve of that one name starts on, rather than curveDate
     Date whichCurveDate = Date();
+    // if given, the date that one name's curve has no hazard up to, rather than noHazardUntil
+    Date whichNoHazardUntil = Date();
 };
 
 ext::shared_ptr<Basket> eightNames(const EightNames& spec = {})
@@ -415,13 +417,15 @@ ext::shared_ptr<Basket> eightNames(const EightNames& spec = {})
         names.push_back("issuer-" + std::to_string(i));
         recoveries.push_back(spec.recoveries[i]);
         const Date curveDate = i == spec.which && spec.whichCurveDate != Date() ? spec.whichCurveDate : spec.curveDate;
+        const Date noHazardUntil =
+            i == spec.which && spec.whichNoHazardUntil != Date() ? spec.whichNoHazardUntil : spec.noHazardUntil;
         ext::shared_ptr<DefaultProbabilityTermStructure> curve;
-        if (spec.noHazardUntil == Date())
+        if (noHazardUntil == Date())
             curve = ext::make_shared<FlatHazardRate>(curveDate, makeQuoteHandle(spec.hazards[i]),
                                                      ActualActual(ActualActual::ISDA));
         else
             curve = ext::make_shared<InterpolatedHazardRateCurve<BackwardFlat>>(
-                std::vector<Date>{curveDate, spec.noHazardUntil, Date(1, September, 2012)},
+                std::vector<Date>{curveDate, noHazardUntil, Date(1, September, 2012)},
                 std::vector<Rate>{0.0, 0.0, spec.hazards[i]}, ActualActual(ActualActual::ISDA));
         std::vector<std::pair<DefaultProbKey, Handle<DefaultProbabilityTermStructure>>> probabilities;
         probabilities.emplace_back(curveKey, Handle<DefaultProbabilityTermStructure>(curve));
@@ -955,8 +959,9 @@ BOOST_AUTO_TEST_CASE(testRandomModelsNthEventsInAPeriod)
     // the difference of the probability of at least n defaults. They give one per name in the
     // pool, 0 for the defaulted name, as ConstantLossModel does; it gives no probability of being
     // the nth by a date to compare with. A period starting before the default curves' date, the
-    // basket's inception, counts from it on the random models, as their paths do;
-    // ConstantLossModel reads its curves there, and they refuse a date before theirs. As on
+    // basket's inception, counts from it, as no name has hazard before its curve's date: the
+    // random models' paths start there, and ConstantLossModel takes the probability of a
+    // default by an earlier date as 0 (#331), where its curves refused that date. As on
     // ConstantLossModel, a rank above the names gives 0 for each, as does a period of no length,
     // and a period that ends before it starts throws. Before #231 the random models threw on all
     // of it.
@@ -989,8 +994,6 @@ BOOST_AUTO_TEST_CASE(testRandomModelsNthEventsInAPeriod)
             {
                 for (const auto& [d0, d] : periods)
                 {
-                    if (!random && d0 < inception())
-                        continue;
                     BOOST_TEST_CONTEXT(name << ", " << soFar << " defaults so far, n = " << n << ", from " << d0
                                             << " to " << d)
                     {
@@ -1001,6 +1004,13 @@ BOOST_AUTO_TEST_CASE(testRandomModelsNthEventsInAPeriod)
                         if (d0 == d)
                             for (Probability p : between)
                                 BOOST_CHECK_EQUAL(p, 0.0);
+                        if (d0 < inception())
+                        {
+                            const std::vector<Probability> fromInception =
+                                basket->probsBeingNthEventBetween(n, inception(), d);
+                            for (Size i = 0; i < 8; ++i)
+                                BOOST_CHECK_EQUAL(between[i], fromInception[i]);
+                        }
                         if (random)
                         {
                             const std::vector<Probability> byEnd = basket->probsBeingNthEvent(n, d);
@@ -1508,16 +1518,14 @@ BOOST_AUTO_TEST_CASE(testOnDefaultCurvesDatedAfterToday)
     BOOST_TEST_MESSAGE("Testing an nth to default on default curves dated after today...");
 
     /* Default curves dated after today, as ones built with settlement days, don't reach back before their reference
-       dates, so the loss model can't take a probability there. The engine takes every probability on the later of its
-       date and the latest of those curves' dates, and a step's statistics only from that date (#275), on the steps it
-       took before. So an nth to default on them is worth what it is on curves from today with no hazard up to that
-       date and the same hazards after it. The names' recoveries differ here, so the engine takes each name's
-       probability of being the nth default in a step as well as its recovery. On Thursday 2006-11-30, the day before
-       a coupon's end, on curves dated two days later, that coupon is paid before the curves' date, its steps end
-       before it, and the next coupon's first step of three months runs across it. On Friday 12-01, the next coupon's
-       accrual start, on curves dated two days later, its first step runs across it too. Starting the protection on
-       the curves' date instead would move the steps. Until #275's fix the engine took each probability at its own
-       date, and threw. */
+       dates. The loss model takes each name to have no hazard before its own curve's date (#331), so an nth to default
+       on them is worth what it is on curves from today with no hazard up to that date and the same hazards after it.
+       The names' recoveries differ here, so the engine takes each name's probability of being the nth default in a
+       step as well as its recovery. On Thursday 2006-11-30, the day before a coupon's end, on curves dated two days
+       later, that coupon is paid before the curves' date, its steps end before it, and the next coupon's first step of
+       three months runs across it. On Friday 12-01, the next coupon's accrual start, on curves dated two days later,
+       its first step runs across it too. Until #275's fix the engine took each probability at its own date, and the
+       model threw; from it until #331's, it took each on the later of its date and the curves' date. */
     const std::pair<Date, Date> valuations[] = {{Date(30, November, 2006), Date(2, December, 2006)},
                                                 {Date(1, December, 2006), Date(3, December, 2006)}};
     for (const auto& [today, curvesDate] : valuations)
@@ -1547,19 +1555,74 @@ BOOST_AUTO_TEST_CASE(testOnDefaultCurvesDatedAfterToday)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testOnDefaultCurvesStartingOnDifferentDates)
+{
+    BOOST_TEST_MESSAGE("Testing an nth to default on default curves that start on different dates...");
+
+    /* The loss models take each name to have no hazard before its own default curve's date (#331), so an nth to
+       default on curves that start on different dates is worth what it is on curves from today with no hazard up to
+       each name's date and the same hazards after it. Here the fourth name's curve starts after today and the others'
+       on it, and the names' recoveries differ, so the engine takes each name's probability of being the nth default in
+       a step as well as its recovery. On ConstantLossModel the fourth name's curve starts two days later, valued on
+       Thursday 2006-11-30, the day before a coupon's end, whose one step ends before that date, and on Friday 12-01,
+       the next coupon's accrual start. RandomDefaultLM counted each name from its own curve's date already (#232,
+       #247), and few of its paths have a default within two days, so on it the fourth name's curve starts 30 days
+       later. Until #331's fix the engine took every probability on the later of its date and the latest of the
+       curves' dates (#275), so the other names' defaults before the fourth name's date counted as before the
+       protection started. */
+    struct Valuation
+    {
+        Date today;
+        Integer lag;
+        Size paths;
+    };
+    for (const auto& [today, lag, paths] :
+         {Valuation{Date(30, November, 2006), 2, 0}, Valuation{Date(1, December, 2006), 2, 0},
+          Valuation{Date(30, November, 2006), 30, 2000}})
+    {
+        Settings::instance().evaluationDate() = today;
+        const auto discountCurve = flatCurveFrom(today);
+        const Date laterDate = today + lag;
+        const auto onTheCurves = eightNames(
+            {.recoveries = risingRecoveries(), .curveDate = today, .paths = paths, .whichCurveDate = laterDate});
+        const auto fromToday = eightNames(
+            {.recoveries = risingRecoveries(), .curveDate = today, .paths = paths, .whichNoHazardUntil = laterDate});
+        for (Size rank : {1, 2, 3})
+        {
+            BOOST_TEST_CONTEXT("today " << today << ", the fourth name's curve from " << laterDate << ", "
+                                        << (paths == 0 ? "ConstantLossModel" : "RandomDefaultLM") << ", rank " << rank)
+            {
+                const auto figures = [&](const ext::shared_ptr<Basket>& basket)
+                {
+                    const auto contract = nthToDefault(basket, rank, 0.0, 100.0, discountCurve);
+                    return std::vector<Real>{contract->premiumLegNPV(), contract->protectionLegNPV(), contract->NPV(),
+                                             contract->fairPremium()};
+                };
+                std::vector<Real> values;
+                BOOST_CHECK_NO_THROW(values = figures(onTheCurves));
+                const std::vector<Real> expected = figures(fromToday);
+                for (Size k = 0; k < std::min(values.size(), expected.size()); ++k)
+                    BOOST_CHECK_CLOSE_FRACTION(values[k], expected[k], 1.0e-12);
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testOnDefaultCurvesDatedAfterTodayWithNotificationsDeferred)
 {
     BOOST_TEST_MESSAGE("Testing an nth to default on default curves dated after today with notifications deferred...");
 
-    /* The engine takes the curves' date from the names the basket has left once it's brought up to date, as those are
-       the names whose curves its model reads (#275). They can differ from the names left on the evaluation date only
-       while notifications are deferred. Here the fourth name failed to pay on 2006-09-15, its curve starts on Tuesday
-       12-05 and the others' on Saturday 12-02, and the evaluation date moves from 09-08 to Thursday 11-30 with
-       notifications deferred. A basket built on 09-08 and never calculated is brought up to date by the engine, so it's
-       worth what it is on curves from today with no hazard up to 12-02; taking the names it had left as it was built
-       would date the curves 12-05. A basket last calculated on 09-08 still has the fourth name left, and its model
-       reads that name's curve, so the curves are dated 12-05 and the basket is worth what the eight names are without
-       the default; taking the names left on 11-30 would date them 12-02, and the model would throw. */
+    /* A basket's model reads the curves of the names the basket had left when it was last calculated, which can differ
+       from the names left on the evaluation date while notifications are deferred, and takes each name to have no
+       hazard before its own curve's date (#331). Here the fourth name failed to pay on 2006-09-15, its curve starts on
+       Tuesday 12-05 and the others' on Saturday 12-02, and the evaluation date moves from 09-08 to Thursday 11-30 with
+       notifications deferred. A basket built on 09-08 and never calculated is brought up to date when it's first
+       priced, so it's worth what the seven names left are on curves from today with no hazard up to 12-02. A basket
+       last calculated on 09-08 still has the fourth name left, so it's worth what the eight names are without the
+       default on curves from today with no hazard up to 12-02, and up to 12-05 for the fourth name. From #275's fix
+       until #331's the engine took every probability on the later of its date and the latest of the curves' dates of
+       the names the basket had left once brought up to date: 12-05 for the second basket, so the other names'
+       defaults from 12-02 counted as before the protection started. */
     struct NotificationsRestored
     {
         NotificationsRestored() = default;
@@ -1597,13 +1660,12 @@ BOOST_AUTO_TEST_CASE(testOnDefaultCurvesDatedAfterTodayWithNotificationsDeferred
                 Settings::instance().evaluationDate() = today;
                 BOOST_CHECK_NO_THROW(values = figures(basket));
             }
-            std::vector<Real> expected;
-            if (calculated)
-                BOOST_CHECK_NO_THROW(
-                    expected = figures(eightNames({.curveDate = curvesDate, .whichCurveDate = defaultedCurveDate})));
-            else
-                expected = figures(
-                    eightNames({.oneName = OneName::defaulted, .curveDate = today, .noHazardUntil = curvesDate}));
+            const std::vector<Real> expected =
+                calculated ?
+                    figures(eightNames(
+                        {.curveDate = today, .noHazardUntil = curvesDate, .whichNoHazardUntil = defaultedCurveDate})) :
+                    figures(
+                        eightNames({.oneName = OneName::defaulted, .curveDate = today, .noHazardUntil = curvesDate}));
             compare(values, expected);
         }
     }
