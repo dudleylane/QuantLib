@@ -63,7 +63,8 @@ namespace QuantLib
         \warning Each coupon's premium is paid on the notional left at its
             end, so it leaves out what the notional lost in the coupon accrues
             before its default: upstream left that term out until an argument
-            for it is implemented (#335).
+            for it is implemented, which SyntheticCDO doesn't have (#483).
+            IntegralCDOEngine pays the premium the same way (#335).
     */
 
     /* The engine obtains the cdo reference basket from its arguments and it

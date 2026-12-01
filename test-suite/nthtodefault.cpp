@@ -20,6 +20,7 @@
 #include "preconditions.hpp"
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
+#include <ql/cashflows/fixedratecoupon.hpp>
 #include <ql/currencies/europe.hpp>
 #include <ql/experimental/credit/constantlosslatentmodel.hpp>
 #include <ql/experimental/credit/integralntdengine.hpp>
@@ -673,7 +674,8 @@ BOOST_AUTO_TEST_CASE(testTwoNamesWithoutCorrelation)
     const std::vector<Real> recoveries = risingRecoveries();
     const auto basket = eightNames({.hazards = hazards, .recoveries = recoveries, .correlation = 0.0});
 
-    // The engine integrates in steps of a day from 1 September 2006 to 1 September 2011.
+    // The engine integrates in steps of a day from 1 September 2006 to 1 September 2011, and discounts each day's
+    // defaults from the day's middle in time (#335).
     const DayCounter dayCounter = ActualActual(ActualActual::ISDA);
     const Real H = hazards[2] + hazards[6];
     Real first = 0.0, second = 0.0;
@@ -681,9 +683,11 @@ BOOST_AUTO_TEST_CASE(testTwoNamesWithoutCorrelation)
     {
         const Time t0 = dayCounter.yearFraction(inception(), d - 1), t1 = dayCounter.yearFraction(inception(), d);
         const Real eitherFirst = std::exp(-H * t0) - std::exp(-H * t1);
+        const DiscountFactor discount =
+            curve->discount(0.5 * (curve->timeFromReference(d - 1) + curve->timeFromReference(d)));
         for (Size i : {2, 6})
         {
-            const Real discountedLoss = 100.0 * (1.0 - recoveries[i]) * curve->discount(d);
+            const Real discountedLoss = 100.0 * (1.0 - recoveries[i]) * discount;
             first += discountedLoss * hazards[i] / H * eitherFirst;
             second += discountedLoss *
                       (std::exp(-hazards[i] * t0) - std::exp(-hazards[i] * t1) - hazards[i] / H * eitherFirst);
@@ -694,6 +698,45 @@ BOOST_AUTO_TEST_CASE(testTwoNamesWithoutCorrelation)
     BOOST_CHECK_CLOSE_FRACTION(-nthToDefault(basket, 2, 0.0, 100.0, curve, 1 * Days)->protectionLegNPV(), second,
                                1.0e-8);
     BOOST_CHECK_EQUAL(nthToDefault(basket, 3, 0.0, 100.0, curve)->protectionLegNPV(), 0.0);
+
+    // The premium accrued on a default is what the coupon has accrued at the middle in time of the step the default
+    // falls in, discounted from there as the claim is (#335): the engine takes the mean of what it has accrued at the
+    // step's two ends, which on steps of a day is exact, as a coupon accrues linearly over each day. It's what the
+    // contract's value holds beyond its two legs. Until #335 the engine took what the coupon had accrued at the
+    // step's end.
+    const Leg coupons = FixedRateLeg(MakeSchedule()
+                                         .from(Date(1, September, 2006))
+                                         .to(Date(1, September, 2011))
+                                         .withFrequency(Quarterly)
+                                         .withCalendar(TARGET())
+                                         .withConvention(Following)
+                                         .withRule(DateGeneration::Backward))
+                            .withNotionals(100.0)
+                            .withCouponRates(0.02, Actual360())
+                            .withPaymentAdjustment(Unadjusted);
+    const auto bothBy = [&](Time t) { return (1.0 - std::exp(-hazards[2] * t)) * (1.0 - std::exp(-hazards[6] * t)); };
+    Real accruedOnTheFirst = 0.0, accruedOnTheSecond = 0.0;
+    for (const auto& cashFlow : coupons)
+    {
+        const auto coupon = ext::dynamic_pointer_cast<Coupon>(cashFlow);
+        for (Date d = coupon->accrualStartDate() + 1; d <= coupon->accrualEndDate(); ++d)
+        {
+            const Time t0 = dayCounter.yearFraction(inception(), d - 1), t1 = dayCounter.yearFraction(inception(), d);
+            const Real accrued = 0.5 * (coupon->accruedAmount(d - 1) + coupon->accruedAmount(d)) *
+                                 curve->discount(0.5 * (curve->timeFromReference(d - 1) + curve->timeFromReference(d)));
+            accruedOnTheFirst += accrued * (std::exp(-H * t0) - std::exp(-H * t1));
+            accruedOnTheSecond += accrued * (bothBy(t1) - bothBy(t0));
+        }
+    }
+    for (const auto& [rank, accrued] : {std::pair<Size, Real>{1, accruedOnTheFirst}, {2, accruedOnTheSecond}})
+    {
+        BOOST_TEST_CONTEXT("rank " << rank)
+        {
+            const auto contract = nthToDefault(basket, rank, 0.0, 100.0, curve, 1 * Days);
+            BOOST_CHECK_CLOSE_FRACTION(contract->NPV() - contract->premiumLegNPV() - contract->protectionLegNPV(),
+                                       accrued, 1.0e-8);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(testEachNameOverAllRanks)
@@ -1202,8 +1245,9 @@ BOOST_AUTO_TEST_CASE(testNthToDefaultOnTheRandomLossModel)
     // The engine pays each trigger at the model's mean recovery for its name given that it's
     // the nth default in the step, and on the random loss model that's the mean of the
     // recoveries the triggers drew. So on daily steps its protection is that of the paths, each
-    // trigger paying at the recovery it drew, discounted on the day after it, as the engine
-    // discounts a step on its end. That holds from the first coupon's accrual start and from
+    // trigger paying at the recovery it drew, discounted from the middle in time of the step
+    // from its day to the next, as the engine discounts a step's defaults (#335; until then
+    // from the step's end). That holds from the first coupon's accrual start and from
     // inside it, and after a default, where a first to default has nothing left to pay. The model
     // still gives no expected recovery, as since #234: it isn't the one a trigger pays at. Before
     // #250 the engine threw on it, with the message that says so.
@@ -1233,8 +1277,10 @@ BOOST_AUTO_TEST_CASE(testNthToDefaultOnTheRandomLossModel)
                     for (Size iPath = 0; iPath < model->paths(); ++iPath)
                         for (const NthDefault& one : nthDefaults(*model, iPath, rank - soFar, start - model->origin(),
                                                                  maturity - model->origin()))
-                            protection -= one.share * 100.0 * (1.0 - one.recovery) *
-                                          curve->discount(model->origin() + one.day + 1);
+                            protection -=
+                                one.share * 100.0 * (1.0 - one.recovery) *
+                                curve->discount(0.5 * (curve->timeFromReference(model->origin() + one.day) +
+                                                       curve->timeFromReference(model->origin() + one.day + 1)));
                     protection /= model->paths();
                     BOOST_CHECK_LT(protection, 0.0);
                 }
@@ -1463,12 +1509,12 @@ BOOST_AUTO_TEST_CASE(testOnADiscountCurveDatedAfterToday)
     /* A discount curve dated after today, as one built with settlement days, doesn't discount before its reference
        date. The engine runs both legs from today and discounts nothing from before that date (#336): a premium paid
        after today and by then counts as paid on it, and so do the claims and the premium accrued on a default in the
-       steps that end by then. So an nth to default is worth on such a curve what it's worth on one from today that
-       doesn't discount up to that date and discounts as it does after. Here the curve is dated two TARGET business
-       days after today. The coupon from 2007-06-01 accrues to Saturday 09-01 and is paid then on the Unadjusted
-       schedule; on the Following one it accrues to Monday 09-03 and is paid then. So on Thursday 08-30 and Friday
-       08-31 it's paid after today and by the curve's date on both schedules, on Saturday 09-01 on the Following one,
-       and on 10-15 no coupon is. Steps of a day take the days before the curve's date one at a time; they cost far
+       steps whose middle in time is by then (#335). So an nth to default is worth on such a curve what it's worth on
+       one from today that doesn't discount up to that date and discounts as it does after. Here the curve is dated two
+       TARGET business days after today. The coupon from 2007-06-01 accrues to Saturday 09-01 and is paid then on the
+       Unadjusted schedule; on the Following one it accrues to Monday 09-03 and is paid then. So on Thursday 08-30 and
+       Friday 08-31 it's paid after today and by the curve's date on both schedules, on Saturday 09-01 on the Following
+       one, and on 10-15 no coupon is. Steps of a day take the days before the curve's date one at a time; they cost far
        more, so they're taken only on 08-30 at rank 1, where a coupon is paid by the curve's date on both schedules.
        Until #336's fix the engine started the protection, and the premium accrued on a default, on the curve's date
        while it counted the premium from today, and it left out a coupon paid after today and by that date, in both
