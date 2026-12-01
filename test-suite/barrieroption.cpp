@@ -26,11 +26,13 @@
 #include <ql/experimental/barrieroption/perturbativebarrieroptionengine.hpp>
 #include <ql/experimental/barrieroption/vannavolgabarrierengine.hpp>
 #include <ql/experimental/barrieroption/vannavolgainterpolation.hpp>
+#include <ql/experimental/lattices/extendedbinomialtree.hpp>
 #include <ql/instruments/barrieroption.hpp>
 #include <ql/instruments/europeanoption.hpp>
 #include <ql/math/interpolations/bicubicsplineinterpolation.hpp>
 #include <ql/models/equity/hestonmodel.hpp>
 #include <ql/pricingengines/barrier/analyticbarrierengine.hpp>
+#include <ql/pricingengines/barrier/analyticbinarybarrierengine.hpp>
 #include <ql/pricingengines/barrier/binomialbarrierengine.hpp>
 #include <ql/pricingengines/barrier/fdblackscholesbarrierengine.hpp>
 #include <ql/pricingengines/barrier/fdhestonbarrierengine.hpp>
@@ -53,6 +55,7 @@
 #include <ql/timegrid.hpp>
 #include <ql/utilities/dataformatters.hpp>
 #include <thread>
+#include <type_traits>
 
 using namespace QuantLib;
 using namespace boost::unit_test_framework;
@@ -2586,7 +2589,8 @@ BOOST_AUTO_TEST_CASE(testBinomialEuropeanKeepsANegativePayoff)
     // 1,000 steps, the engine takes 1,011 for the barrier at 120 and 1,023 for the one at 85.  At an odd number of
     // steps the trigger, at the spot, lies midway between two nodes at expiry: at the odd numbers of steps the engine
     // takes between 389 and 2,671, the knock-outs were within 0.013 and the sums within 0.005.  At an even number a
-    // node lies on the trigger, where the payoff jumps, and at 1,082 steps they were 0.46 and 0.57 off (#292).
+    // node lies on the trigger, where the payoff jumps, and at 1,082 steps they were 0.46 and 0.57 off until the
+    // lattices counted the jump in proportion to where it falls among the nodes (#292).
     const Date today(12, November, 2026);
     Settings::instance().evaluationDate() = today;
     const DayCounter dc = Actual365Fixed();
@@ -2657,6 +2661,248 @@ BOOST_AUTO_TEST_CASE(testBinomialEuropeanKeepsANegativePayoff)
             BOOST_CHECK_EQUAL(option.NPV(), 0.0);
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(testBinomialDigitalWhereverItsTriggerFalls)
+{
+    BOOST_TEST_MESSAGE("Testing that the binomial barrier engines count a payoff's jump wherever it falls among the "
+                       "nodes...");
+
+    // A payoff that jumps at its strike was valued at each node at expiry, so its jump counted in full at every node
+    // past the trigger and not at all before it, wherever the trigger fell between two nodes.  Struck at the spot,
+    // the trigger lies midway between two nodes at an odd number of steps and on a node at an even one, and at the
+    // even numbers here the parent's knock-outs were 0.08 to 0.09 off for the cash-or-nothing options paying 10 and
+    // for the gap calls, and 0.83 to 0.95 for the asset-or-nothing calls; knocked in, 0.02 to 0.03 and 0.19 to 0.30.
+    // A supershare's or superfund's second strike, 110, falls anywhere among the nodes, and they were up to 0.075 and
+    // 0.0083 off at either number.  The node whose cell holds a jump now takes the payoff's average over its cell
+    // (#292).  Asked for 1,081 and 1,000 steps, the engine takes 1,082 and 1,011 for the barrier at 120; asked for
+    // 1,103 and 1,000, 1,104 and 1,023 for the one at 85.  The payoffs are made of cash-or-nothing and asset-or-nothing
+    // ones, and the knock-outs' values come from AnalyticBinaryBarrierEngine's paid at expiry; a knock-in and a
+    // knock-out add up to the European option.  Each tolerance is about three times the largest error measured on
+    // these lattices at these numbers of steps.
+    const Date today(12, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.0, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+    const auto european = ext::make_shared<EuropeanExercise>(today + 365);
+    const auto atExpiry = ext::make_shared<AmericanExercise>(today, today + 365, true);
+
+    const auto cash = [](Option::Type type, Real strike)
+    { return ext::make_shared<CashOrNothingPayoff>(type, strike, 1.0); };
+    const auto asset = [](Real strike) { return ext::make_shared<AssetOrNothingPayoff>(Option::Call, strike); };
+    struct Piece
+    {
+        Real weight;
+        ext::shared_ptr<StrikedTypePayoff> payoff;
+    };
+    const struct
+    {
+        std::string name;
+        ext::shared_ptr<StrikedTypePayoff> payoff;
+        std::vector<Piece> pieces;
+        Real tolerance;
+    } cases[] = {
+        {"cash-or-nothing call paying 10",
+         ext::make_shared<CashOrNothingPayoff>(Option::Call, 100.0, 10.0),
+         {{10.0, cash(Option::Call, 100.0)}},
+         0.008},
+        {"cash-or-nothing put paying 10",
+         ext::make_shared<CashOrNothingPayoff>(Option::Put, 100.0, 10.0),
+         {{10.0, cash(Option::Put, 100.0)}},
+         0.0025},
+        {"asset-or-nothing call", asset(100.0), {{1.0, asset(100.0)}}, 0.1},
+        {"gap call paying S - 90",
+         ext::make_shared<GapPayoff>(Option::Call, 100.0, 90.0),
+         {{1.0, asset(100.0)}, {-90.0, cash(Option::Call, 100.0)}},
+         0.02},
+        {"supershare on [100, 110) paying 10",
+         ext::make_shared<SuperSharePayoff>(100.0, 110.0, 10.0),
+         {{10.0, cash(Option::Call, 100.0)}, {-10.0, cash(Option::Call, 110.0)}},
+         0.006},
+        {"superfund on [100, 110)",
+         ext::make_shared<SuperFundPayoff>(100.0, 110.0),
+         {{0.01, asset(100.0)}, {-0.01, asset(110.0)}},
+         0.0006},
+    };
+    const struct
+    {
+        Barrier::Type knockOut, knockIn;
+        Real barrier;
+        Size evenAsked, oddAsked;
+    } barriers[] = {{Barrier::UpOut, Barrier::UpIn, 120.0, 1081, 1000},
+                    {Barrier::DownOut, Barrier::DownIn, 85.0, 1103, 1000}};
+
+    for (const auto& b : barriers)
+    {
+        for (const auto& c : cases)
+        {
+            Real knockedOut = 0.0, europeanValue = 0.0;
+            for (const auto& piece : c.pieces)
+            {
+                BarrierOption out(b.knockOut, b.barrier, 0.0, piece.payoff, atExpiry);
+                out.setPricingEngine(ext::make_shared<AnalyticBinaryBarrierEngine>(process));
+                knockedOut += piece.weight * out.NPV();
+                VanillaOption all(piece.payoff, european);
+                all.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+                europeanValue += piece.weight * all.NPV();
+            }
+            for (Size steps : {b.evenAsked, b.oddAsked})
+            {
+                const std::vector<std::pair<std::string, ext::shared_ptr<PricingEngine>>> engines = {
+                    {"plain", ext::make_shared<BinomialBarrierEngine<CoxRossRubinstein, DiscretizedBarrierOption>>(
+                                  process, steps)},
+                    {"Derman-Kani",
+                     ext::make_shared<BinomialBarrierEngine<CoxRossRubinstein, DiscretizedDermanKaniBarrierOption>>(
+                         process, steps)}};
+                for (const auto& [name, engine] : engines)
+                {
+                    BOOST_TEST_CONTEXT(name << " lattice asked for " << steps << " steps, " << c.name << ", barrier at "
+                                            << b.barrier)
+                    {
+                        BarrierOption knockOut(b.knockOut, b.barrier, 0.0, c.payoff, european);
+                        BarrierOption knockIn(b.knockIn, b.barrier, 0.0, c.payoff, european);
+                        knockOut.setPricingEngine(engine);
+                        knockIn.setPricingEngine(engine);
+                        BOOST_CHECK_SMALL(knockOut.NPV() - knockedOut, c.tolerance);
+                        BOOST_CHECK_SMALL(knockIn.NPV() - (europeanValue - knockedOut), c.tolerance);
+                    }
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testBinomialDigitalOnTreesBuiltAroundTheStrike)
+{
+    BOOST_TEST_MESSAGE("Testing the binomial barrier engines' digitals on trees built around the strike...");
+
+    // Leisen-Reimer and Joshi trees, and their extended versions, are built around the strike.  At an odd number of
+    // steps, the number they're built for, the strike falls between two nodes at expiry and their probabilities price
+    // the jump of a payoff that jumps there, so the lattices leave that jump at the nodes: here, at 101 steps, a
+    // cash-or-nothing call paying 10 is within 2.8e-6 of its European value, where counting its jump in proportion put
+    // it 4.5e-3 off.  At an even number the trees take one step more than the lattice, a node lies next to the strike,
+    // and the lattices count the jump in proportion: at 100 steps 9.6e-4 off, where the parent was 0.37 off (#292).  A
+    // knock-out and a knock-in on one lattice add up to its European option, so their sum checks the knock-in's
+    // European leg too.
+    const Date today(12, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.0, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+    const auto european = ext::make_shared<EuropeanExercise>(today + 365);
+    const auto payoff = ext::make_shared<CashOrNothingPayoff>(Option::Call, 100.0, 10.0);
+    VanillaOption vanilla(payoff, european);
+    vanilla.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+    const Real expected = vanilla.NPV();
+
+    const auto check = [&](auto tree, const std::string& name)
+    {
+        using T = typename decltype(tree)::type;
+        for (Size steps : {101, 100})
+        {
+            const std::vector<std::pair<std::string, ext::shared_ptr<PricingEngine>>> engines = {
+                {"plain", ext::make_shared<BinomialBarrierEngine<T, DiscretizedBarrierOption>>(process, steps)},
+                {"Derman-Kani",
+                 ext::make_shared<BinomialBarrierEngine<T, DiscretizedDermanKaniBarrierOption>>(process, steps)}};
+            for (const auto& [lattice, engine] : engines)
+            {
+                BOOST_TEST_CONTEXT(name << " tree, " << lattice << " lattice, " << steps << " steps")
+                {
+                    BarrierOption knockOut(Barrier::UpOut, 120.0, 0.0, payoff, european);
+                    BarrierOption knockIn(Barrier::UpIn, 120.0, 0.0, payoff, european);
+                    knockOut.setPricingEngine(engine);
+                    knockIn.setPricingEngine(engine);
+                    BOOST_CHECK_SMALL(knockOut.NPV() + knockIn.NPV() - expected, steps % 2 == 1 ? 1.0e-5 : 3.0e-3);
+                }
+            }
+        }
+    };
+    check(std::type_identity<LeisenReimer>(), "Leisen-Reimer");
+    check(std::type_identity<Joshi4>(), "Joshi");
+    check(std::type_identity<ExtendedLeisenReimer>(), "extended Leisen-Reimer");
+    check(std::type_identity<ExtendedJoshi4>(), "extended Joshi");
+}
+
+BOOST_AUTO_TEST_CASE(testBinomialPayoffAtExpiryNodes)
+{
+    BOOST_TEST_MESSAGE("Testing the payoff the binomial lattices start a European option from...");
+
+    // Nodes a tenth apart in the logarithm of the underlying, centred on 100: with five, the middle node's cell runs
+    // from 0.05 below it to 0.05 above, and the end nodes' cells are as wide on their open side.  A payoff that jumps
+    // inside a node's cell gives that node its average over the cell, each side of the jump valued at its midpoint
+    // (#292).  On a tree built around the strike, at an odd number of steps, the jump at the strike stays at the nodes.
+    const Date today(12, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.0, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+    const auto at = [](Real x) { return 100.0 * std::exp(x); };
+    const auto nodes = [&](Size n)
+    {
+        Array grid(n);
+        for (Size j = 0; j < n; ++j)
+            grid[j] = at(0.1 * (Real(j) - 0.5 * (Real(n) - 1.0)));
+        return grid;
+    };
+    const Array five = nodes(5), four = nodes(4);
+    const BlackScholesLattice<CoxRossRubinstein> crr(ext::make_shared<CoxRossRubinstein>(process, 1.0, 4, 100.0), 0.05,
+                                                     1.0, 4);
+    const auto check = [](const std::string& what, const Lattice& lattice, const Payoff& payoff, const Array& grid,
+                          const std::vector<Real>& expected)
+    {
+        BOOST_TEST_CONTEXT(what)
+        {
+            const Array values = detail::europeanPayoffAtNodes(payoff, lattice, grid);
+            BOOST_REQUIRE_EQUAL(values.size(), expected.size());
+            for (Size j = 0; j < values.size(); ++j)
+                BOOST_CHECK_SMALL(values[j] - expected[j], 1.0e-12 * std::max(1.0, std::fabs(expected[j])));
+        }
+    };
+
+    // a payoff that doesn't jump among the nodes takes its value at each node, to the bit
+    for (const auto& payoff :
+         std::vector<ext::shared_ptr<Payoff>>{ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                                              ext::make_shared<CashOrNothingPayoff>(Option::Call, 0.0, 1.0)})
+    {
+        const Array values = detail::europeanPayoffAtNodes(*payoff, crr, five);
+        for (Size j = 0; j < five.size(); ++j)
+            BOOST_CHECK_EQUAL(values[j], (*payoff)(five[j]));
+    }
+
+    check("a jump inside the middle cell", crr, CashOrNothingPayoff(Option::Call, at(0.02), 1.0), five,
+          {0.0, 0.0, 0.3, 1.0, 1.0});
+    check("a jump on the middle node", crr, CashOrNothingPayoff(Option::Call, 100.0, 1.0), five,
+          {0.0, 0.0, 0.5, 1.0, 1.0});
+    check("a call's jump in the top node's cell, past the node", crr, CashOrNothingPayoff(Option::Call, at(0.23), 1.0),
+          five, {0.0, 0.0, 0.0, 0.0, 0.2});
+    check("a put's jump in the bottom node's cell, past the node", crr,
+          CashOrNothingPayoff(Option::Put, at(-0.23), 1.0), five, {0.2, 0.0, 0.0, 0.0, 0.0});
+    check("two jumps in one cell", crr, SuperSharePayoff(at(-0.03), at(0.02), 1.0), five, {0.0, 0.0, 0.5, 0.0, 0.0});
+    check("two jumps in two cells", crr, SuperSharePayoff(at(0.02), at(0.13), 1.0), five, {0.0, 0.0, 0.3, 0.8, 0.0});
+    check("an asset-or-nothing call", crr, AssetOrNothingPayoff(Option::Call, at(0.02)), five,
+          {0.0, 0.0, 0.3 * at(0.035), five[3], five[4]});
+    check("a jump inside a cell, at an odd number of steps", crr, CashOrNothingPayoff(Option::Call, at(0.02), 1.0),
+          four, {0.0, 0.0, 0.8, 1.0});
+
+    const auto aroundTheStrike = [&](auto tree, const std::string& name)
+    {
+        using T = typename decltype(tree)::type;
+        const BlackScholesLattice<T> lattice(ext::make_shared<T>(process, 1.0, 3, 100.0), 0.05, 1.0, 3);
+        check(name + ", odd number of steps", lattice, CashOrNothingPayoff(Option::Call, at(0.02), 1.0), four,
+              {0.0, 0.0, 1.0, 1.0});
+        check(name + ", odd number of steps, second strike", lattice, SuperSharePayoff(at(0.02), at(0.13), 1.0), four,
+              {0.0, 0.0, 1.0, 0.3});
+        check(name + ", even number of steps", lattice, CashOrNothingPayoff(Option::Call, at(0.02), 1.0), five,
+              {0.0, 0.0, 0.3, 1.0, 1.0});
+    };
+    aroundTheStrike(std::type_identity<LeisenReimer>(), "Leisen-Reimer");
+    aroundTheStrike(std::type_identity<Joshi4>(), "Joshi");
+    aroundTheStrike(std::type_identity<ExtendedLeisenReimer>(), "extended Leisen-Reimer");
+    aroundTheStrike(std::type_identity<ExtendedJoshi4>(), "extended Joshi");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

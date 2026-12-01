@@ -48,6 +48,20 @@ namespace QuantLib
               negative part counts; with American or Bermudan exercise the holder exercises only where the payoff
               is worth more than holding on (#243).
 
+        \note At expiry a European payoff that jumps, as a cash-or-nothing, asset-or-nothing or gap payoff does at its
+              strike and a superfund or supershare one at both, counts its jump in proportion to where it falls among
+              the nodes: the node whose cell holds the jump takes the payoff's average over the cell, so that the value
+              doesn't swing with whether the number of steps puts a node on the jump (#292).  On a Leisen-Reimer or
+              Joshi tree, at an odd number of steps, the jump at the strike stays at the nodes, as the tree is built
+              around the strike and prices it there.  Next to a barrier the average takes no account of the barrier
+              (#473), and it can be further off than the payoff at the nodes was: on a Cox-Ross-Rubinstein tree, struck
+              at 80.5 inside barriers at 80 and 120, a cash-or-nothing call paying 10 came out up to 0.0082 off at 950
+              to 1,050 steps on the Derman-Kani lattice, against 0.0068 at the nodes alone; struck at 82, 0.0083 against
+              0.020.  And a live node's cell can reach past a barrier: struck at 120, the same call, worth 0, came out
+              up to 0.0049 at those steps on the plain lattice and 0.0026 on the Derman-Kani one, where at the nodes
+              alone it came out at 0.  With American or Bermudan exercise the exercise condition takes the payoff at the
+              nodes.
+
         \test the correctness of the returned values is tested by
               checking it against analytic results.
     */
