@@ -316,7 +316,10 @@ namespace QuantLib
         //--------------------------------------------------------------------------
         QL_REQUIRE(loss >= 0, "loss " << loss << " must be >= 0");
         Real dx = maximum_ / nBuckets_;
-        for (Size i = i0; i < nBuckets_; i++)
+        /* up to the maximum, the top bucket's upper edge: a loss below it lands in the top bucket, and only a loss at
+           or beyond it leaves the grid. The search stopped at the top bucket's lower edge, so no loss ever landed in
+           the top bucket and every loss in it left the grid, to be counted as one at the maximum (#323). */
+        for (Size i = i0; i <= nBuckets_; i++)
             if (dx * i > loss + epsilon_)
                 return i - 1;
         return nBuckets_;

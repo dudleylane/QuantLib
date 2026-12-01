@@ -61,11 +61,23 @@ namespace QuantLib
     expected loss given the factor (#260), taking each bucket's losses at
     their average. That is exact where each bucket holds losses of one
     value, as on names of equal losses with buckets narrower than one loss.
-    Where a bucket holds several, the bucketing moves them together, so a
-    tranche whose attachment falls inside such a bucket, or where the
-    bucketing carries some of them past the detachment, is off: on 12 names
-    of unequal losses by up to 3.6e-3 at 50 buckets and 2.8e-5 at 200. It
-    came from the integrated distribution's excess probabilities before, a
+    Where a bucket holds several, Hull and White's bucketing moves them as
+    one, to the bucket that holds their average plus the defaulting name's
+    loss, so some can land on the other side of the tranche's attachment or
+    detachment from their own losses; and a bucket whose losses lie on both
+    sides of the attachment is taken at their average. Each bucket keeps
+    the probability and the mean loss of the sets of defaults it holds, so
+    what happens at the detachment can only raise the tranche's expected
+    loss, and what happens at the attachment can only lower it. On 12 names
+    of unequal losses, at recovery rates from 0.38 to 0.42, it is off by up
+    to 6.2e-3 at 50 buckets and 5.3e-4 at 200 (3.6e-3 and 6.6e-7 at 0.4),
+    the most on a 20-50 % tranche, whose expected loss comes out low though
+    its attachment is a bucket edge (#475). Until #323 no loss landed in
+    the top bucket, and every loss there was counted as one at the
+    detachment: at 0.4, a 5-17 % tranche, whose detachment four of the
+    names' losses together fall just below, came out 2.8e-5 high at 200
+    buckets.
+    It came from the integrated distribution's excess probabilities before, a
     sum that counts each loss as reaching the top of its bucket: at 200
     buckets, Hull-White's senior tranche's came out 16 % high by five years,
     and on those 12 names the tranches' up to 10 %.

@@ -6605,15 +6605,44 @@ BOOST_AUTO_TEST_CASE(testPoolModelsTrancheLossOnTheirRule)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testHullWhiteBucketingFillsItsTopBucket)
+{
+    BOOST_TEST_MESSAGE("Testing that Hull-White bucketing puts a loss below its maximum in its top bucket...");
+
+    /* LossDistBucketing looked for a loss's bucket only up to its top bucket's lower edge, so no loss landed in the
+       top bucket, and every loss in it left the grid, to be counted as one at the maximum (#323). One name losing
+       3.25 with probability 0.3, on [0, 4] in four buckets: the top bucket holds 0.3 at 3.25. A loss of 3.5, the top
+       bucket's middle, where trancheExpectedValue, which takes each bucket at its middle, is exact: a 1-4 tranche's
+       expected loss is 0.3 times 2.5, where the loss counted at the maximum gave 0.3 times 3. A loss equal to the
+       maximum still leaves the grid. */
+    const LossDistBucketing bucketing(4, 4.0);
+    const Size bottom = 0, top = 3;
+    Distribution below = bucketing(std::vector<Real>(1, 3.25), std::vector<Real>(1, 0.3));
+    BOOST_CHECK_SMALL(below.density(bottom) * below.dx(bottom) - 0.7, 1.0e-15);
+    BOOST_CHECK_SMALL(below.density(top) * below.dx(top) - 0.3, 1.0e-15);
+    BOOST_CHECK_SMALL(below.average(top) - 3.25, 1.0e-15);
+    BOOST_CHECK_SMALL(below.cumulativeDensity(4.0) - 1.0, 1.0e-15);
+    Distribution middle = bucketing(std::vector<Real>(1, 3.5), std::vector<Real>(1, 0.3));
+    BOOST_CHECK_SMALL(middle.trancheExpectedValue(1.0, 4.0) - 0.75, 1.0e-15);
+    Distribution atTheMaximum = bucketing(std::vector<Real>(1, 4.0), std::vector<Real>(1, 0.3));
+    BOOST_CHECK_SMALL(atTheMaximum.density(top) * atTheMaximum.dx(top), 1.0e-15);
+    BOOST_CHECK_SMALL(atTheMaximum.cumulativeDensity(4.0) - 0.7, 1.0e-15);
+    BOOST_CHECK_SMALL(atTheMaximum.trancheExpectedValue(1.0, 4.0) - 0.9, 1.0e-15);
+}
+
 BOOST_AUTO_TEST_CASE(testInhomogeneousPoolModelOnUnequalLosses)
 {
     BOOST_TEST_MESSAGE("Testing the inhomogeneous pool model's expected tranche losses on names of unequal losses...");
 
     /* Where a bucket holds several losses, the inhomogeneous model takes them at their average, and its bucketing
-       moves them together. So where a tranche's attachment falls inside such a bucket, or the bucketing carries some
-       of them across the detachment, the tranche's expected loss given the rule is off (#260). On twelve names of
-       unequal losses, against the 4,096 sets of defaults counted on the model's rule, it is off by up to 2.8e-5 at 200
-       buckets, where the excess probabilities it used before gave up to 10 %. */
+       moves them as one, so some can land on the other side of the tranche's attachment or detachment from their own
+       losses (#260). On twelve names of unequal losses, against the 4,096 sets of defaults counted on the model's
+       rule, at 200 buckets the 0-12, 5-17 and 11.3-31 % tranches' expected losses are the reference's to rounding,
+       and the 20-50 % tranche's is 6.6e-7 low, from probability carried across its attachment. At other recovery
+       rates it is more: between 0.38 and 0.42, up to 8.5e-8 on the 11.3-31 % tranche and 5.3e-4 on the 20-50 %
+       (#475). Until #323 no loss landed in the top bucket, and every loss there was counted as one at the detachment:
+       four names lose 6.174 together, just below the 5-17 % tranche's detachment of 6.1914, and that tranche came out
+       2.8e-5 high by five years. The excess probabilities used before #260 gave up to 10 %. */
     const Date today(31, August, 2006);
     Settings::instance().evaluationDate() = today;
     const Size n = 12;
@@ -6628,14 +6657,17 @@ BOOST_AUTO_TEST_CASE(testInhomogeneousPoolModelOnUnequalLosses)
         LatentModelIntegrationType::GaussianQuadrature, GaussianCopulaPolicy::initTraits());
     const CumulativeNormalDistribution Phi;
     const NormalDistribution phi;
-    // attachments inside a bucket at 200 buckets over each detachment
-    const std::vector<std::pair<Real, Real>> tranches = {{0.0, 0.12}, {0.05, 0.17}, {0.113, 0.31}, {0.2, 0.5}};
+    /* at 200 buckets over each detachment the 5-17 and 11.3-31 % tranches attach inside a bucket, the 20-50 % one at
+       a bucket's edge; the bounds are over what the model gives, about 1e-14 for the first three and 6.6e-7 for the
+       last, where #323's top bucket gave 2.8e-5 */
+    const std::vector<std::tuple<Real, Real, Real>> tranches = {
+        {0.0, 0.12, 1.0e-12}, {0.05, 0.17, 1.0e-12}, {0.113, 0.31, 1.0e-12}, {0.2, 0.5, 1.0e-6}};
     for (Integer years : {1, 5})
     {
         const Date d = today + years * Years;
         const Probability p = FlatHazardRate(today, makeQuoteHandle(0.01), Actual365Fixed()).defaultProbability(d);
         const Real threshold = InverseCumulativeNormal::standard_value(p);
-        for (const auto& [a, b] : tranches)
+        for (const auto& [a, b, tolerance] : tranches)
         {
             BOOST_TEST_CONTEXT("tranche [" << a << ", " << b << "] by " << years << (years == 1 ? " year" : " years"))
             {
@@ -6666,7 +6698,7 @@ BOOST_AUTO_TEST_CASE(testInhomogeneousPoolModelOnUnequalLosses)
                 }
                 const auto basket =
                     names.basket(today, ext::make_shared<IHGaussPoolLossModel>(latent, 200, 5.0, -5.0, 50), a, b);
-                BOOST_CHECK_SMALL(basket->expectedTrancheLoss(d) / reference - 1.0, 5.0e-5);
+                BOOST_CHECK_SMALL(basket->expectedTrancheLoss(d) / reference - 1.0, tolerance);
             }
         }
     }
