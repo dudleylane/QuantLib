@@ -52,6 +52,7 @@
 #include <ql/time/daycounters/actual360.hpp>
 #include <ql/time/daycounters/actual365fixed.hpp>
 #include <ql/time/daycounters/actualactual.hpp>
+#include <ql/time/daycounters/thirty360.hpp>
 #include <boost/mpl/vector.hpp>
 #include <algorithm>
 #include <cmath>
@@ -6134,10 +6135,11 @@ BOOST_AUTO_TEST_CASE(testIntegralEnginePremiumOnATrancheThatCantLose)
     /* On names alike that recover 40 %, the pool loses at most 60 %, so the tranche above that can't lose, and its
        premium leg is the value of its coupons: each accrues over its accrual period and is paid on its payment date
        (#276). At any integration step, and whatever the payments' convention, the engine's premium leg is then the
-       leg's NPV on the discount curve, as Actual/360 adds up over the steps of a coupon. Until #276's fix the engine
-       ran each coupon to its payment and discounted each step's premium from the step's end. So at steps shorter than
-       a coupon part of its premium was paid early, and an adjusted payment counted the days between it and the
-       accrual end twice, or not at all. */
+       leg's NPV on the discount curve: it takes each coupon's premium once, over the coupon's accrual period (#335),
+       where until then it added up each step's, as Actual/360 allows. Until #276's fix the engine ran each coupon to
+       its payment and discounted each step's premium from the step's end. So at steps shorter than a coupon part of its
+       premium was paid early, and an adjusted payment counted the days between it and the accrual end twice, or not at
+       all. */
     const NamesAroundADefault names(true, false, NamesAroundADefault::noName);
     Settings::instance().evaluationDate() = names.inception;
     const Handle<YieldTermStructure> discountCurve(ext::make_shared<FlatForward>(names.inception, 0.05, Actual360()));
@@ -6161,6 +6163,99 @@ BOOST_AUTO_TEST_CASE(testIntegralEnginePremiumOnATrancheThatCantLose)
                 cdo.setPricingEngine(ext::make_shared<IntegralCDOEngine>(discountCurve, step));
                 BOOST_CHECK_CLOSE_FRACTION(cdo.premiumValue(), value, 1.0e-12);
             }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testIntegralEnginePremiumWhateverTheStep)
+{
+    BOOST_TEST_MESSAGE("Testing that the integral CDO engine's premium doesn't move with its step...");
+
+    /* The integral engine pays each coupon's premium on the notional left at its accrual end, whatever the step, as
+       MidPointCDOEngine does (#335). So at steps of three months, a month, a week and a day the premium is the same, to
+       the bit, and it's the mid-point engine's. That holds where a coupon takes two steps of three months, as the one
+       from 2007-06-01 to Monday 09-03 does on the Following schedule; on 30/360, over which a week's steps ending on a
+       31st don't add up to the coupon: 2007-05-24 to 05-31 counts seven days and 05-31 to 06-01 one, where 05-24 to
+       06-01 counts seven; and from inside a coupon. Until #335's fix each step paid its premium on the notional left at
+       its end, so steps shorter than a coupon paid on more notional: at a day's steps the premium was about 2 % above
+       the one at three months. */
+    const NamesAroundADefault names(true, false, NamesAroundADefault::noName);
+    const Schedule following = MakeSchedule()
+                                   .from(Date(1, September, 2006))
+                                   .to(Date(1, September, 2011))
+                                   .withFrequency(Quarterly)
+                                   .withCalendar(TARGET())
+                                   .withConvention(Following)
+                                   .withTerminationDateConvention(Following)
+                                   .withRule(DateGeneration::Backward);
+    for (const Date& today : {names.inception, Date(15, October, 2007)})
+    {
+        Settings::instance().evaluationDate() = today;
+        const Handle<YieldTermStructure> discountCurve(ext::make_shared<FlatForward>(today, 0.05, Actual360()));
+        for (bool onFollowing : {false, true})
+        {
+            for (const DayCounter& dayCounter : {DayCounter(Actual360()), DayCounter(Thirty360(Thirty360::BondBasis))})
+            {
+                BOOST_TEST_CONTEXT("today " << today << ", " << (onFollowing ? "Following" : "Unadjusted")
+                                            << " schedule, " << dayCounter.name())
+                {
+                    const auto price = [&](const ext::shared_ptr<PricingEngine>& engine)
+                    {
+                        const auto basket = names.basket(0.0, 0.1);
+                        basket->setLossModel(names.lhpModel());
+                        auto cdo = ext::make_shared<SyntheticCDO>(basket, Protection::Seller,
+                                                                  onFollowing ? following : weekendAccrualEnds(), 0.0,
+                                                                  0.05, dayCounter, Following);
+                        cdo->setPricingEngine(engine);
+                        return cdo->premiumValue();
+                    };
+                    const Real midPoint = price(ext::make_shared<MidPointCDOEngine>(discountCurve));
+                    const Real threeMonths = price(ext::make_shared<IntegralCDOEngine>(discountCurve, 3 * Months));
+                    BOOST_CHECK_CLOSE_FRACTION(threeMonths, midPoint, 1.0e-12);
+                    for (const Period& step : {1 * Months, 1 * Weeks, 1 * Days})
+                        BOOST_CHECK_EQUAL(price(ext::make_shared<IntegralCDOEngine>(discountCurve, step)), threeMonths);
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testIntegralEngineProtectionAtEachStepsMiddle)
+{
+    BOOST_TEST_MESSAGE("Testing the integral CDO engine's protection against the mid-point engine's...");
+
+    /* The integral engine counts each step's losses as at its middle in time (#335), and MidPointCDOEngine each
+       coupon's as at the date in its middle. On coupons of an even number of days, each taken in one step, those are
+       the same, so the two engines value the tranche alike, to rounding. Here the coupons are 90 days long and the
+       steps six months, and the tranche is valued from the first coupon's start and from inside a coupon, 44 days
+       before its end. Until #335's fix the integral engine counted each step's losses as at its end, which left its
+       protection about 0.6 % below the mid-point engine's at a step of three months. */
+    const NamesAroundADefault names(true, false, NamesAroundADefault::noName);
+    std::vector<Date> dates;
+    for (Date d(1, September, 2006); d <= Date(1, September, 2011); d += 90)
+        dates.push_back(d);
+    const Schedule ninetyDays(dates);
+    for (const Date& today : {names.inception, Date(14, July, 2007)})
+    {
+        BOOST_TEST_CONTEXT("today " << today)
+        {
+            Settings::instance().evaluationDate() = today;
+            const Handle<YieldTermStructure> discountCurve(ext::make_shared<FlatForward>(today, 0.05, Actual360()));
+            const auto price = [&](const ext::shared_ptr<PricingEngine>& engine)
+            {
+                const auto basket = names.basket(0.0, 0.1);
+                basket->setLossModel(names.lhpModel());
+                auto cdo = ext::make_shared<SyntheticCDO>(basket, Protection::Seller, ninetyDays, 0.0, 0.05,
+                                                          Actual360(), Unadjusted);
+                cdo->setPricingEngine(engine);
+                return cdo;
+            };
+            const auto integral = price(ext::make_shared<IntegralCDOEngine>(discountCurve, 6 * Months));
+            const auto midPoint = price(ext::make_shared<MidPointCDOEngine>(discountCurve));
+            BOOST_CHECK_CLOSE_FRACTION(integral->protectionValue(), midPoint->protectionValue(), 1.0e-12);
+            BOOST_CHECK_CLOSE_FRACTION(integral->premiumValue(), midPoint->premiumValue(), 1.0e-12);
+            BOOST_CHECK_CLOSE_FRACTION(integral->NPV(), midPoint->NPV(), 1.0e-12);
+            BOOST_CHECK_CLOSE_FRACTION(integral->fairPremium(), midPoint->fairPremium(), 1.0e-12);
         }
     }
 }

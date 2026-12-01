@@ -80,45 +80,52 @@ namespace QuantLib
             //   before today is out of the premium leg, as the losses before
             //   it are out of the protection. The coupon accrues to its
             //   accrual end and is paid on its payment date (#276), so its
-            //   steps end at the accrual end, and each one's premium is
-            //   discounted from the payment date. A coupon whose accrual
-            //   ended before today, paid after it, has none left: its one
-            //   step is empty.
+            //   steps end at the accrual end, and its premium is discounted
+            //   from the payment date. A coupon whose accrual ended before
+            //   today, paid after it, has none left: its one step is empty.
             Date d1 = std::max(coupon->accrualStartDate(), today);
             Date d2 = std::max(coupon->accrualEndDate(), d1);
 
             Date d, d0 = d1;
+            Time t0 = discountCurve_->timeFromReference(d0);
             Real e2;
             do
             {
                 d = NullCalendar().advance(d0, stepSize_);
                 if (d > d2)
                     d = d2;
+                const Time t = discountCurve_->timeFromReference(d);
 
                 e2 = arguments_.basket->expectedTrancheLoss(d);
-
-                // a premium paid before the discount curve's reference date
-                //   counts as paid on it, as the protection does (#328)
-                if (!paid)
-                    results_.premiumValue +=
-                        (inceptionTrancheNotional - e2) * arguments_.runningRate *
-                        arguments_.dayCounter.yearFraction(d0, d) *
-                        discountCurve_->discount(std::max(coupon->date(), discountCurve_->referenceDate()));
-
-                // TO DO: Addd default coupon accrual value here-----
 
                 if (e2 < e1)
                     results_.error++;
 
-                // a loss before the discount curve's reference date is paid
-                //   as at that date, as in MidPointCDOEngine
-                results_.protectionValue +=
-                    (e2 - e1) * discountCurve_->discount(std::max(d, discountCurve_->referenceDate()));
+                // the step's losses count as at its middle in time, and are
+                //   paid as at the discount curve's reference date if that's
+                //   later, as in MidPointCDOEngine (#335)
+                results_.protectionValue += (e2 - e1) * discountCurve_->discount(std::max(0.5 * (t0 + t), 0.0));
 
                 d0 = d;
+                t0 = t;
                 e1 = e2;
             } while (d < d2);
             results_.expectedTrancheLoss.push_back(e2);
+
+            // The premium is paid on the notional left at the coupon's
+            //   accrual end, whatever the step, as in MidPointCDOEngine: what
+            //   the notional lost in the coupon accrues before its default is
+            //   left out, a term upstream left for a contract argument (#483).
+            //   Until #335 each step paid its premium on the notional left at
+            //   the step's end, so steps shorter than the coupon took part of
+            //   that term back. A premium paid before the discount curve's
+            //   reference date counts as paid on it, as the protection does
+            //   (#328).
+            if (!paid)
+                results_.premiumValue +=
+                    (inceptionTrancheNotional - e2) * arguments_.runningRate *
+                    arguments_.dayCounter.yearFraction(d1, d2) *
+                    discountCurve_->discount(std::max(coupon->date(), discountCurve_->referenceDate()));
         }
 
         // add includeSettlement date flows variable to engine.

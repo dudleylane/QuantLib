@@ -52,8 +52,8 @@ namespace QuantLib
                than the latest of those (#275, #331). Nothing is discounted
                from before the discount curve's reference date: a premium paid
                after today and by then, and the claims and the premium accrued
-               on a default in a step that ends by then, count as paid on it
-               (#336). */
+               on a default in a step whose middle is by then, count as paid
+               on it (#336, #335). */
             if (!i->hasOccurred(today))
             {
                 const Real accruedBeforeToday = coupon->accruedAmount(today);
@@ -91,9 +91,19 @@ namespace QuantLib
                 Probability defProb0 = basket->probAtLeastNEvents(n, d0);
                 // the names left at the evaluation date, by their place in the pool
                 const std::vector<Size> alive = basket->liveList();
+                /* Each step's defaults count as at its middle in time (#335):
+                   its claims and the premium accrued on a default are
+                   discounted from there, or from the discount curve's
+                   reference date if that's later (#336), and the premium
+                   accrued on a default is what the coupon has accrued there,
+                   the mean of what it has accrued at the step's ends. The
+                   claim is taken on the step's end date (#484). */
+                Time t0 = discountCurve_->timeFromReference(d0);
+                Real accrued0 = coupon->accruedAmount(d0);
                 do
                 {
-                    DiscountFactor disc = discountCurve_->discount(std::max(d, discountCurve_->referenceDate()));
+                    const Time t = discountCurve_->timeFromReference(d);
+                    DiscountFactor disc = discountCurve_->discount(std::max(0.5 * (t0 + t), 0.0));
 
                     Probability defProb1 = basket->probAtLeastNEvents(n, d);
                     Probability dcfdd = defProb1 - defProb0;
@@ -131,10 +141,15 @@ namespace QuantLib
                     defProb0 = defProb1;
 
                     if (arguments_.settlePremiumAccrual)
-                        accrualValue += (coupon->accruedAmount(d) - accruedBeforeToday) * disc * dcfdd;
+                    {
+                        const Real accrued = coupon->accruedAmount(d);
+                        accrualValue += (0.5 * (accrued0 + accrued) - accruedBeforeToday) * disc * dcfdd;
+                        accrued0 = accrued;
+                    }
 
                     // the last step ends on the coupon's accrual end (#330)
                     d0 = d;
+                    t0 = t;
                     d = std::min(d0 + integrationStepSize_, coupon->accrualEndDate());
                 } while (d0 < coupon->accrualEndDate());
             }

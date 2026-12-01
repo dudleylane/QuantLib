@@ -59,19 +59,22 @@ namespace QuantLib
         window left out.
 
         Each coupon accrues to its accrual end and is paid on its payment date
-        (#276). So a coupon's last integration step ends at its accrual end,
-        and each step's premium is discounted from the coupon's payment date,
-        or from the discount curve's reference date if that's later (#328).
-        Each step's losses are discounted from the step's end, or from the
-        discount curve's reference date if that's later, as in
-        MidPointCDOEngine.
+        (#276), so a coupon's last integration step ends at its accrual end.
+        Each step's losses count as at its middle in time (#335): they're
+        discounted from there, or from the discount curve's reference date if
+        that's later, as in MidPointCDOEngine, which takes each coupon's at
+        the date in its middle. Each coupon's premium is paid on the notional
+        left at its accrual end, whatever the step, as in MidPointCDOEngine,
+        and discounted from its payment date, or from the discount curve's
+        reference date if that's later (#328). Until #335 each step's losses
+        counted as at its end, which left the protection low by about half a
+        step's discounting, and each step's premium was paid on the notional
+        left at the step's end, so the value moved with the step.
 
-        \warning Each step's defaults count as at its end: its losses are
-            discounted from there, and its premium is paid on the notional
-            left there. So the protection is low by about half a step's
-            discounting, and the premium leaves out what the notional lost in
-            the step accrues before its default. Both shrink with the step, so
-            the value moves with it (#335).
+        \warning The premium leaves out what the notional lost in a coupon
+            accrues before its default, as MidPointCDOEngine's does: upstream
+            left that term for a contract argument, which SyntheticCDO doesn't
+            have (#483).
     */
     class IntegralCDOEngine : public SyntheticCDO::engine
     {
