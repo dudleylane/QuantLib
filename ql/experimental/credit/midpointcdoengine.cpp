@@ -43,21 +43,16 @@ namespace QuantLib
         results_.remainingNotional = arguments_.basket->remainingTrancheNotional();
         const Real inceptionTrancheNotional = arguments_.basket->trancheNotional();
 
-        // The default curves of the names left don't reach back before their
-        //   reference dates, so each expected tranche loss is taken on the
-        //   later of its date and the latest of those (#275): defaults before
-        //   it, of names whose curves start earlier, count as before the
-        //   protection starts (#331). Losses are still discounted from the
-        //   middle of what's left of each coupon.
-        const Date curvesDate = detail::latestDefaultCurveDate(*arguments_.basket);
-
         // Both legs run from today (#228). The protection starts from the
-        //   expected tranche loss on the latest of today, the curves' date and
-        //   the accrual start of the first coupon not yet paid or still
-        //   accruing: what's lost already is in every later expected loss,
-        //   and is no flow to come. A coupon paid before its accrual end, as
-        //   under Preceding payments, has no premium left but still owes
-        //   protection to that end (#329).
+        //   expected tranche loss on the later of today and the accrual start
+        //   of the first coupon not yet paid or still accruing: what's lost
+        //   already is in every later expected loss, and is no flow to come.
+        //   A coupon paid before its accrual end, as under Preceding payments,
+        //   has no premium left but still owes protection to that end (#329).
+        //   Each expected tranche loss is taken on its own date: the loss
+        //   models count each name from its own default curve's date, where
+        //   the engine took them no earlier than the latest of those (#275,
+        //   #331).
         Real e1 = inceptionTrancheNotional - results_.remainingNotional;
         // todo add includeSettlement date flows variable to engine.
         const auto firstLeft = std::find_if(
@@ -65,7 +60,7 @@ namespace QuantLib
             { return !cf->hasOccurred(today) || ext::dynamic_pointer_cast<Coupon>(cf)->accrualEndDate() > today; });
         if (firstLeft != arguments_.normalizedLeg.end())
             e1 = arguments_.basket->expectedTrancheLoss(
-                std::max({ext::dynamic_pointer_cast<Coupon>(*firstLeft)->accrualStartDate(), today, curvesDate}));
+                std::max(ext::dynamic_pointer_cast<Coupon>(*firstLeft)->accrualStartDate(), today));
         results_.expectedTrancheLoss.push_back(e1);
         for (auto& i : arguments_.normalizedLeg)
         {
@@ -87,7 +82,7 @@ namespace QuantLib
             // we assume the loss within the period took place on this date:
             Date defaultDate = startDate + (endDate - startDate) / 2;
 
-            Real e2 = arguments_.basket->expectedTrancheLoss(std::max(endDate, curvesDate));
+            Real e2 = arguments_.basket->expectedTrancheLoss(endDate);
             results_.expectedTrancheLoss.push_back(e2);
             // a premium paid before the discount curve's reference date counts
             //   as paid on it, as the protection does (#328)

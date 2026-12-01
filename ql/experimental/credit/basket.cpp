@@ -130,7 +130,8 @@ namespace QuantLib
         vector<Real> prob(size());
         vector<DefaultProbKey> defKeys = defaultKeys();
         for (Size j = 0; j < size(); j++)
-            prob[j] = pool_->get(pool_->names()[j]).defaultProbability(defKeys[j])->defaultProbability(d);
+            prob[j] = detail::defaultProbabilityFromCurveDate(
+                pool_->get(pool_->names()[j]).defaultProbability(defKeys[j]), d);
         return prob;
     }
 
@@ -231,8 +232,8 @@ namespace QuantLib
 
         prob.reserve(alive.size());
         for (Size i : alive)
-            prob.push_back(
-                pool_->get(pool_->names()[i]).defaultProbability(pool_->defaultKeys()[i])->defaultProbability(d, true));
+            prob.push_back(detail::defaultProbabilityFromCurveDate(
+                pool_->get(pool_->names()[i]).defaultProbability(pool_->defaultKeys()[i]), d, true));
         return prob;
     }
 
@@ -426,19 +427,13 @@ namespace QuantLib
     namespace detail
     {
 
-        Date latestDefaultCurveDate(const Basket& basket)
+        Probability defaultProbabilityFromCurveDate(const Handle<DefaultProbabilityTermStructure>& curve,
+                                                    const Date& d,
+                                                    bool extrapolate)
         {
-            // Called for the calculation it makes, not for its value: the
-            // loss model reads the curves of the names the basket had left
-            // when it was last calculated, so those are the curves to cover,
-            // even while notifications are deferred.
-            basket.remainingTrancheNotional();
-            const ext::shared_ptr<Pool>& pool = basket.pool();
-            Date latest;
-            for (Size i : basket.liveList())
-                latest = std::max(
-                    latest, pool->get(pool->names()[i]).defaultProbability(pool->defaultKeys()[i])->referenceDate());
-            return latest;
+            if (d < curve->referenceDate())
+                return 0.0;
+            return curve->defaultProbability(d, extrapolate);
         }
 
     }

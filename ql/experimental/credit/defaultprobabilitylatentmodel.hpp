@@ -36,6 +36,9 @@ namespace QuantLib
      the names in the basket given by the basket and model variable access
      indices.
      The class is parametric on the Latent Model copula.
+     A name's probability of default by a date before its default curve's
+     reference date is 0, as if the curve had no hazard there, and every
+     statistic of the model counts it so (#331).
 
      \todo Consider QL_REQUIRE(basket_, "No portfolio basket set.") test in
      debug model only for performance reasons.
@@ -175,9 +178,8 @@ namespace QuantLib
         conditionalDefaultProbability(const Date& date, Size iName, const std::vector<Real>& mktFactors) const
         {
             const ext::shared_ptr<Pool>& pool = basket_->pool();
-            Probability pDefUncond = pool->get(pool->names()[iName])
-                                         .defaultProbability(basket_->defaultKeys()[iName])
-                                         ->defaultProbability(date);
+            Probability pDefUncond = detail::defaultProbabilityFromCurveDate(
+                pool->get(pool->names()[iName]).defaultProbability(basket_->defaultKeys()[iName]), date);
             return conditionalDefaultProbability(pDefUncond, iName, mktFactors);
         }
         /*! Conditional default probability product, intermediate step in the
@@ -202,9 +204,8 @@ namespace QuantLib
             QL_REQUIRE(basket_, "No portfolio basket set.");
             const ext::shared_ptr<Pool>& pool = basket_->pool();
             // avoid repeating this, or its inverse below, in the integration:
-            Probability pUncond = pool->get(pool->names()[iName])
-                                      .defaultProbability(basket_->defaultKeys()[iName])
-                                      ->defaultProbability(d);
+            Probability pUncond = detail::defaultProbabilityFromCurveDate(
+                pool->get(pool->names()[iName]).defaultProbability(basket_->defaultKeys()[iName]), d);
             if (pUncond < 1.e-10)
                 return 0.;
             const Real inverse = inverseCumulativeY(pUncond, iName);
@@ -256,10 +257,10 @@ namespace QuantLib
 
         const ext::shared_ptr<Pool>& pool = basket_->pool();
         // unconditionals:
-        Probability pi =
-            pool->get(pool->names()[iNamei]).defaultProbability(basket_->defaultKeys()[iNamei])->defaultProbability(d);
-        Probability pj =
-            pool->get(pool->names()[iNamej]).defaultProbability(basket_->defaultKeys()[iNamej])->defaultProbability(d);
+        Probability pi = detail::defaultProbabilityFromCurveDate(
+            pool->get(pool->names()[iNamei]).defaultProbability(basket_->defaultKeys()[iNamei]), d);
+        Probability pj = detail::defaultProbabilityFromCurveDate(
+            pool->get(pool->names()[iNamej]).defaultProbability(basket_->defaultKeys()[iNamej]), d);
         // a default indicator that can't vary has no correlation; the formula below would give 0/0
         QL_REQUIRE(pi > 0. && pi < 1., "no default correlation by " << d << ": " << pool->names()[iNamei]
                                                                     << "'s default probability is " << pi);
@@ -332,8 +333,9 @@ namespace QuantLib
         pDefCond.reserve(alive.size());
         for (Size i : alive)
             pDefCond.push_back(conditionalDefaultProbability(
-                pool->get(pool->names()[i]).defaultProbability(basket_->defaultKeys()[i])->defaultProbability(date), i,
-                mktFactors));
+                detail::defaultProbabilityFromCurveDate(
+                    pool->get(pool->names()[i]).defaultProbability(basket_->defaultKeys()[i]), date),
+                i, mktFactors));
 
         return detail::conditionalProbAtLeastNEvents(n, pDefCond);
     }
@@ -355,7 +357,8 @@ namespace QuantLib
         for (Size k = 0; k < liveSize; ++k)
         {
             const Size i = alive[k];
-            p[k] = pool->get(pool->names()[i]).defaultProbability(basket_->defaultKeys()[i])->defaultProbability(date);
+            p[k] = detail::defaultProbabilityFromCurveDate(
+                pool->get(pool->names()[i]).defaultProbability(basket_->defaultKeys()[i]), date);
             if (p[k] >= 1.e-10)
                 inverse[k] = inverseCumulativeY(p[k], i);
         }
@@ -474,8 +477,8 @@ namespace QuantLib
             const Size i = alive[k];
             const Handle<DefaultProbabilityTermStructure>& curve =
                 pool->get(pool->names()[i]).defaultProbability(basket_->defaultKeys()[i]);
-            p0[k] = curve->defaultProbability(d0);
-            p1[k] = curve->defaultProbability(d);
+            p0[k] = detail::defaultProbabilityFromCurveDate(curve, d0);
+            p1[k] = detail::defaultProbabilityFromCurveDate(curve, d);
             if (p0[k] >= 1.e-10)
                 inverse0[k] = inverseCumulativeY(p0[k], i);
             if (p1[k] >= 1.e-10)

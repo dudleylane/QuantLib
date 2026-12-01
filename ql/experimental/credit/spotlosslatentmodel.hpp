@@ -44,6 +44,12 @@ namespace QuantLib
     the expected recovery, more so where defaults are rarer. So the model
     doesn't keep the single-name loss there, and expectedLoss and
     conditionalExpLossRR throw (#255).\par
+    A name's probability of default by a date before its default curve's
+    reference date is 0, as if the curve had no hazard there (#331): its
+    expected losses are 0 there, its expected recovery given the factors is
+    the formula's limit at a probability of 0 (1 where the default and
+    recovery variables are positively correlated, 0 where negatively), and
+    conditionalRecovery refuses it (#246).\par
     \todo Rewrite this model: the distribution of the spot recovery given
     default could be given as a functional of rr_i with the market factors and
     the rest of methods depend on this. That would offer a family of models.
@@ -184,8 +190,8 @@ namespace QuantLib
         const Date& date, Size iName, const std::vector<Real>& mktFactors) const
     {
         const ext::shared_ptr<Pool>& pool = basket_->pool();
-        Probability pDefUncond =
-            pool->get(pool->names()[iName]).defaultProbability(basket_->defaultKeys()[iName])->defaultProbability(date);
+        Probability pDefUncond = detail::defaultProbabilityFromCurveDate(
+            pool->get(pool->names()[iName]).defaultProbability(basket_->defaultKeys()[iName]), date);
         return conditionalDefaultProbability(pDefUncond, iName, mktFactors);
     }
 
@@ -231,8 +237,8 @@ namespace QuantLib
                    "Realization of market factors and latent model size do not match");
 #endif
         const ext::shared_ptr<Pool>& pool = basket_->pool();
-        Probability pDefUncond =
-            pool->get(pool->names()[iName]).defaultProbability(basket_->defaultKeys()[iName])->defaultProbability(d);
+        Probability pDefUncond = detail::defaultProbabilityFromCurveDate(
+            pool->get(pool->names()[iName]).defaultProbability(basket_->defaultKeys()[iName]), d);
 
         return expCondRecoveryP(pDefUncond, iName, mktFactors);
     }
@@ -274,7 +280,7 @@ namespace QuantLib
         // retrieve the default probability for this name
         const Handle<DefaultProbabilityTermStructure>& dfts =
             pool->get(basket_->names()[iName]).defaultProbability(basket_->defaultKeys()[iName]);
-        const Probability pdef = dfts->defaultProbability(d, true);
+        const Probability pdef = detail::defaultProbabilityFromCurveDate(dfts, d, true);
         /* No sample leads to a default by d. This used to return a recovery
         of 0 there, which isn't the formula's limit (#246). */
         QL_REQUIRE(pdef > 0.0, "no default by " << d << " on " << basket_->names()[iName]
@@ -310,8 +316,8 @@ namespace QuantLib
                                                                   const std::vector<Real>& mktFactors) const
     {
         const ext::shared_ptr<Pool>& pool = basket_->pool();
-        Probability pDefUncond =
-            pool->get(pool->names()[iName]).defaultProbability(basket_->defaultKeys()[iName])->defaultProbability(d);
+        Probability pDefUncond = detail::defaultProbabilityFromCurveDate(
+            pool->get(pool->names()[iName]).defaultProbability(basket_->defaultKeys()[iName]), d);
 
         // no default by d, so no loss (#248)
         if (pDefUncond <= 0.)
@@ -366,8 +372,8 @@ namespace QuantLib
     inline Real SpotRecoveryLatentModel<CP>::expectedLoss(const Date& d, Size iName) const
     {
         const ext::shared_ptr<Pool>& pool = basket_->pool();
-        Probability pDefUncond =
-            pool->get(pool->names()[iName]).defaultProbability(basket_->defaultKeys()[iName])->defaultProbability(d);
+        Probability pDefUncond = detail::defaultProbabilityFromCurveDate(
+            pool->get(pool->names()[iName]).defaultProbability(basket_->defaultKeys()[iName]), d);
 
         // no default by d, so no loss (#248)
         if (pDefUncond <= 0.)

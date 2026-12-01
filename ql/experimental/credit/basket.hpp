@@ -131,7 +131,8 @@ namespace QuantLib
         //! default claim, same for all positions and counterparties
         ext::shared_ptr<Claim> claim() const { return claim_; }
         /*! Vector of cumulative default probability to date d for all
-            issuers in the basket.
+            issuers in the basket. An issuer's is 0 before its default curve's
+            reference date, as if the curve had no hazard there (#331).
         */
         std::vector<Probability> probabilities(const Date& d) const;
         /*! Realized basket losses between the reference date and the
@@ -183,7 +184,9 @@ namespace QuantLib
         Size remainingSize() const;
         Size remainingSize(const Date&) const;
         /*! Vector of cumulative default probability to date d for all
-            issuers still (at the evaluation date) alive in the basket.
+            issuers still (at the evaluation date) alive in the basket. An
+            issuer's is 0 before its default curve's reference date, as if the
+            curve had no hazard there (#331).
         */
         std::vector<Probability> remainingProbabilities(const Date& d) const;
         /*!
@@ -405,14 +408,19 @@ namespace QuantLib
     namespace detail
     {
 
-        // The latest reference date of the default curves of the names the
-        // basket has left once brought up to date, whose curves its loss
-        // model reads, or a null date if it has none left. The loss models
-        // can't read those curves before their reference dates, so the CDO
-        // and nth-to-default engines take no statistic at an earlier date
-        // (#228, #275). All three engines use it, so it is declared here;
-        // file-local copies would clash in a unity build.
-        Date latestDefaultCurveDate(const Basket& basket);
+        // A name's probability of default by d on its default curve, and 0
+        // before the curve's reference date. A curve dated after today, as
+        // one built with settlement days is, says nothing about the days
+        // before its date, so the name is taken to have no hazard there: what
+        // a curve from today with no hazard up to that date and the same
+        // hazards after it gives. So each name counts from its own curve's
+        // date, as RandomDefaultLM and RandomLossLM count it (#232, #247),
+        // where reading the curve before its date threw (#275, #331). The
+        // basket and the latent models read every curve through it, with the
+        // same extrapolation as before.
+        Probability defaultProbabilityFromCurveDate(const Handle<DefaultProbabilityTermStructure>& curve,
+                                                    const Date& d,
+                                                    bool extrapolate = false);
 
     }
 
