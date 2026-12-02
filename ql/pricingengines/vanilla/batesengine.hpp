@@ -86,6 +86,19 @@ namespace QuantLib
         2.2 Double-Exponential Jump Diffusion with Deterministic Jump Intensity
               BatesDoubleExpDetJumpEngine
 
+        The constructor taking an integration order prices on that many
+        Gauss-Laguerre nodes with AnalyticHestonEngine's AndersenPiterbarg
+        form, which takes the jumps' term on Lewis's line, Im z = -1/2,
+        where its real part is at most 0. Until #378 it took Gatheral's
+        form, whose P1 is taken on Im z = -1, near which the characteristic
+        function is singular where moments of order just above 1 explode
+        within the option's life. On two grids of parameters that form was
+        up to 0.97 off, and up to 4.8 with double-exponential up-jumps of
+        mean 0.9; AndersenPiterbarg's form is up to 0.057 off. On some rows at
+        a small v0, mostly at the money, it is further off than Gatheral's
+        was (#490). The constructor taking a relative tolerance keeps
+        Gatheral's form, on Gauss-Lobatto (#491).
+
 
         References:
 
@@ -112,6 +125,7 @@ namespace QuantLib
 
       protected:
         std::complex<Real> addOnTerm(Real phi, Time t, Size j) const override;
+        std::function<std::complex<Real>(const std::complex<Real>&)> complexAddOnTerm(Time t) const override;
     };
 
 
@@ -123,6 +137,7 @@ namespace QuantLib
 
       protected:
         std::complex<Real> addOnTerm(Real phi, Time t, Size j) const override;
+        std::function<std::complex<Real>(const std::complex<Real>&)> complexAddOnTerm(Time t) const override;
     };
 
 
@@ -134,6 +149,7 @@ namespace QuantLib
 
       protected:
         std::complex<Real> addOnTerm(Real phi, Time t, Size j) const override;
+        std::function<std::complex<Real>(const std::complex<Real>&)> complexAddOnTerm(Time t) const override;
     };
 
 
@@ -148,6 +164,7 @@ namespace QuantLib
 
       protected:
         std::complex<Real> addOnTerm(Real phi, Time t, Size j) const override;
+        std::function<std::complex<Real>(const std::complex<Real>&)> complexAddOnTerm(Time t) const override;
     };
 
 }

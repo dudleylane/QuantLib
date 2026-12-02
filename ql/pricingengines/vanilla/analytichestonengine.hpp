@@ -141,13 +141,22 @@ namespace QuantLib
         below Re psi 1 and 0.012 below 10 with Gauss-Laguerre at 128
         nodes, and by up to 4.4 below 10 with
         ExponentialFittingHestonEngine, which is off below the bound too
-        (#373); far more beyond, with nothing to say so. Gauss-Kronrod and
+        (#486); far more beyond, with nothing to say so. Gauss-Kronrod and
         exp-sinh at 1e-8 held to Re psi of about 10 and 2, and
         Gauss-Lobatto ran out of evaluations rather than come out off, but
         no higher bound holds for every rule, so they are refused with the
         rest. Re psi is 0.1 or more on most parameters: 95 % of a grid of
         kappa 0.5 to 3, 3 months to 2 years, v0 0.01 to 0.16, sigma 0.3 to
         0.8 and rho -0.7 to 0.3. OptimalCV takes AngledContour there.
+
+        An engine whose characteristic function carries a factor beyond
+        Heston's, as the Bates engines' jumps and
+        AnalyticHestonHullWhiteEngine's rates do, gives that factor's
+        logarithm to the Gatheral and BranchCorrection forms through
+        addOnTerm(), and to AndersenPiterbarg and to AngledContour off the
+        unit-correlation path through complexAddOnTerm() (#378). The other
+        forms, and these two where complexAddOnTerm() gives none, refuse an
+        engine whose addOnTerm() isn't zero.
     */
 
     /*! References:
@@ -229,7 +238,7 @@ namespace QuantLib
         AnalyticHestonEngine(const ext::shared_ptr<HestonModel>& model, Real relTolerance, Size maxEvaluations);
 
         // Constructor using Laguerre integration
-        // and Gatheral's version of complex log.
+        // and the OptimalCV form.
         AnalyticHestonEngine(const ext::shared_ptr<HestonModel>& model, Size integrationOrder = 144);
 
         // Constructor giving full control
@@ -287,6 +296,18 @@ namespace QuantLib
         // negative phi; its imaginary part should be odd in phi, as a characteristic
         // function's logarithm's is.
         virtual std::complex<Real> addOnTerm(Real phi, Time t, Size j) const;
+
+        // The add-on term as a function of a complex z at the maturity t: the logarithm of the factor beyond Heston's
+        // in the characteristic function E[e^{i z log(S_t / F)}], so that addOnTerm(phi, t, j) is its value at
+        // z = phi - i for j = 1 and at z = phi for j = 2. AP_Helper takes it with AndersenPiterbarg, along Lewis's
+        // line, Im z = -1/2 at the default alpha, and with AngledContour off the unit-correlation path (#378). Its
+        // real part should be at most 0 where the form takes it, as a martingale factor's is on Lewis's line and
+        // AnalyticHestonHullWhiteEngine's is on the angled contour: the integration limit, taken from Heston's lnChF
+        // alone, then still holds. Empty, as here, where there is none, and AP_Helper then refuses an engine whose
+        // addOnTerm isn't zero, as the other forms do. Where it isn't empty, AP_Helper refuses it unless it agrees
+        // with addOnTerm at z = 1 - i and z = 1, so a class that changes addOnTerm has to change this too, or give
+        // none; a change only away from those two points isn't caught.
+        virtual std::function<std::complex<Real>(const std::complex<Real>&)> complexAddOnTerm(Time t) const;
 
       private:
         class Fj_Helper;
@@ -431,6 +452,12 @@ namespace QuantLib
         Real controlVariateValue() const;
 
       private:
+        // the integrand, and the characteristic function at z, with the add-on term or without (#378)
+        template <bool withAddOnTerm>
+        Real integrand(Real u) const;
+        template <bool withAddOnTerm>
+        std::complex<Real> chF(const std::complex<Real>& z) const;
+
         const Time term_;
         const Real fwd_, strike_, freq_;
         const ComplexLogFormula cpxLog_;
@@ -439,6 +466,8 @@ namespace QuantLib
         Real vAvg_, tanPhi_;
         std::complex<Real> phi_, psi_;
         bool unitCorrelation_;
+        // the engine's complexAddOnTerm at the term, where the form takes it (#378)
+        std::function<std::complex<Real>(const std::complex<Real>&)> addOnTerm_;
     };
 
 
@@ -473,6 +502,12 @@ namespace QuantLib
     inline std::complex<Real> AnalyticHestonEngine::addOnTerm(Real, Time, Size) const
     {
         return std::complex<Real>(0, 0);
+    }
+
+    inline std::function<std::complex<Real>(const std::complex<Real>&)>
+    AnalyticHestonEngine::complexAddOnTerm(Time) const
+    {
+        return {};
     }
 }
 

@@ -25,9 +25,51 @@
 namespace QuantLib
 {
 
+    namespace
+    {
+        // The jumps' add-on term at a complex z, at the intensity lambda times scale: as addOnTerm takes it, with
+        // g = i z, where addOnTerm takes g = j == 1 ? 1 + i phi : i phi (#378)
+        std::function<std::complex<Real>(const std::complex<Real>&)>
+        batesLogNormalJumpTerm(const BatesModel& model, Time t, Real scale)
+        {
+            const Real nu = model.nu();
+            const Real delta2 = 0.5 * model.delta() * model.delta();
+            const Real tLambda = t * model.lambda();
+            const Real drift = std::exp(nu + delta2) - 1.0;
+            return [=](const std::complex<Real>& z)
+            {
+                const std::complex<Real> g(-z.imag(), z.real());
+                return scale * (tLambda * (std::exp(nu * g + delta2 * g * g) - 1.0 - g * drift));
+            };
+        }
+
+        std::function<std::complex<Real>(const std::complex<Real>&)>
+        batesDoubleExpJumpTerm(const BatesDoubleExpModel& model, Time t, Real scale)
+        {
+            const Real p = model.p();
+            const Real q = 1.0 - p;
+            const Real nuDown = model.nuDown();
+            const Real nuUp = model.nuUp();
+            const Real tLambda = t * model.lambda();
+            const Real drift = p / (1 - nuUp) + q / (1 + nuDown) - 1;
+            return [=](const std::complex<Real>& z)
+            {
+                const std::complex<Real> g(-z.imag(), z.real());
+                return scale * (tLambda * (p / (1.0 - g * nuUp) + q / (1.0 + g * nuDown) - 1.0 - g * drift));
+            };
+        }
+
+        // The deterministic intensity's average over [0, t], over lambda, as the DetJump engines' addOnTerm takes it
+        Real batesDetJumpScale(Real lambda, Real kappaLambda, Real thetaLambda, Time t)
+        {
+            return thetaLambda / lambda + (1.0 - thetaLambda / lambda) * detail::decayRatio(kappaLambda * t);
+        }
+    }
+
     BatesEngine::BatesEngine(const ext::shared_ptr<BatesModel>& model, Size integrationOrder)
-    : AnalyticHestonEngine(
-          model, AnalyticHestonEngine::Gatheral, AnalyticHestonEngine::Integration::gaussLaguerre(integrationOrder))
+    : AnalyticHestonEngine(model,
+                           AnalyticHestonEngine::AndersenPiterbarg,
+                           AnalyticHestonEngine::Integration::gaussLaguerre(integrationOrder))
     {
     }
 
@@ -51,6 +93,11 @@ namespace QuantLib
 
         // it can throw: to be fixed
         return t * lambda_ * (std::exp(nu_ * g + delta2_ * g * g) - 1.0 - g * (std::exp(nu_ + delta2_) - 1.0));
+    }
+
+    std::function<std::complex<Real>(const std::complex<Real>&)> BatesEngine::complexAddOnTerm(Time t) const
+    {
+        return batesLogNormalJumpTerm(*ext::dynamic_pointer_cast<BatesModel>(*model_), t, 1.0);
     }
 
 
@@ -83,10 +130,18 @@ namespace QuantLib
         return l * (thetaLambda / lambda + (1.0 - thetaLambda / lambda) * detail::decayRatio(kappaLambda * t));
     }
 
+    std::function<std::complex<Real>(const std::complex<Real>&)> BatesDetJumpEngine::complexAddOnTerm(Time t) const
+    {
+        const ext::shared_ptr<BatesDetJumpModel> model = ext::dynamic_pointer_cast<BatesDetJumpModel>(*model_);
+        return batesLogNormalJumpTerm(
+            *model, t, batesDetJumpScale(model->lambda(), model->kappaLambda(), model->thetaLambda(), t));
+    }
+
 
     BatesDoubleExpEngine::BatesDoubleExpEngine(const ext::shared_ptr<BatesDoubleExpModel>& model, Size integrationOrder)
-    : AnalyticHestonEngine(
-          model, AnalyticHestonEngine::Gatheral, AnalyticHestonEngine::Integration::gaussLaguerre(integrationOrder))
+    : AnalyticHestonEngine(model,
+                           AnalyticHestonEngine::AndersenPiterbarg,
+                           AnalyticHestonEngine::Integration::gaussLaguerre(integrationOrder))
     {
     }
 
@@ -117,6 +172,11 @@ namespace QuantLib
                 g * (p_ / (1 - nuUp_) + q_ / (1 + nuDown_) - 1));
     }
 
+    std::function<std::complex<Real>(const std::complex<Real>&)> BatesDoubleExpEngine::complexAddOnTerm(Time t) const
+    {
+        return batesDoubleExpJumpTerm(*ext::dynamic_pointer_cast<BatesDoubleExpModel>(*model_), t, 1.0);
+    }
+
     BatesDoubleExpDetJumpEngine::BatesDoubleExpDetJumpEngine(const ext::shared_ptr<BatesDoubleExpDetJumpModel>& model,
                                                              Size integrationOrder)
     : BatesDoubleExpEngine(model, integrationOrder)
@@ -145,6 +205,15 @@ namespace QuantLib
         // this is l at the intensity's average over [0, t], thetaLambda + (lambda - thetaLambda) D(kappaLambda t) with
         // D(y) = (1 - e^{-y}) / y, which decayRatio takes without cancelling at small y (#367).
         return l * (thetaLambda / lambda + (1.0 - thetaLambda / lambda) * detail::decayRatio(kappaLambda * t));
+    }
+
+    std::function<std::complex<Real>(const std::complex<Real>&)>
+    BatesDoubleExpDetJumpEngine::complexAddOnTerm(Time t) const
+    {
+        const ext::shared_ptr<BatesDoubleExpDetJumpModel> model =
+            ext::dynamic_pointer_cast<BatesDoubleExpDetJumpModel>(*model_);
+        return batesDoubleExpJumpTerm(
+            *model, t, batesDetJumpScale(model->lambda(), model->kappaLambda(), model->thetaLambda(), t));
     }
 
 }

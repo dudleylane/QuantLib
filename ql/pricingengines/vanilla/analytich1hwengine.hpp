@@ -82,6 +82,8 @@ namespace QuantLib
 
       protected:
         std::complex<Real> addOnTerm(Real phi, Time t, Size j) const override;
+        // none: its correlation term is taken at real phi only, so it prices with Gatheral's form (#378, #492)
+        std::function<std::complex<Real>(const std::complex<Real>&)> complexAddOnTerm(Time t) const override;
 
       private:
         class Fj_Helper;

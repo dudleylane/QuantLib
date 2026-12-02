@@ -450,7 +450,12 @@ BOOST_AUTO_TEST_CASE(testDAXCalibration)
     pricingEngines.push_back(ext::shared_ptr<PricingEngine>(
         new BatesDoubleExpDetJumpEngine(ext::make_shared<BatesDoubleExpDetJumpModel>(hestonProcess, 1.0), 64)));
 
-    Real expectedValues[] = {5896.37, 5499.29, 6497.89};
+    // The calibration errors, sums of squared differences in implied volatility, on accurate prices: Gatheral's form
+    // on Gauss-Lobatto at 1e-12 and AndersenPiterbarg's on 144 Gauss-Laguerre nodes give 5897.056, 5499.522 and
+    // 6498.126, and agree to 1e-6. Until #378 these engines took Gatheral's form on the 64 nodes below, and the values
+    // expected here were theirs, 5896.37, 5499.29 and 6497.89, up to 0.69 below. They take AndersenPiterbarg's form
+    // now, which gives 5897.04, 5499.52 and 6498.12.
+    Real expectedValues[] = {5897.06, 5499.52, 6498.13};
 
     Real tolerance = 0.1;
     for (Size i = 0; i < pricingEngines.size(); ++i)
@@ -471,11 +476,12 @@ BOOST_AUTO_TEST_CASE(testSmallVolOfVolAndKappa)
 {
     BOOST_TEST_MESSAGE("Testing the Bates engine at a small vol of vol and a small kappa...");
 
-    // BatesEngine takes AnalyticHestonEngine's Gatheral form, which at sigma <= 1e-5 took a small-sigma branch that
-    // holds only where sigma phi is small against kappa. At kappa 1e-7 and v0 < theta / 2 its integrand grew instead
-    // of decaying: the one-month call below came back at 6.2e106, and the one-year call at NaN (#349). With jumps at an
-    // intensity of 1e-12 the model is Heston's to well within the tolerance, and the expected values are Heston's
-    // calls, priced from psi in Albrecher et al.'s form on Lewis's integral in 40-digit arithmetic.
+    // BatesEngine took AnalyticHestonEngine's Gatheral form until #378, which at sigma <= 1e-5 took a small-sigma
+    // branch that holds only where sigma phi is small against kappa. At kappa 1e-7 and v0 < theta / 2 its integrand
+    // grew instead of decaying: the one-month call below came back at 6.2e106, and the one-year call at NaN (#349). It
+    // takes AndersenPiterbarg's form now, on the same characteristic function. With jumps at an intensity of 1e-12 the
+    // model is Heston's to well within the tolerance, and the expected values are Heston's calls, priced from psi in
+    // Albrecher et al.'s form on Lewis's integral in 40-digit arithmetic.
     const Date today(18, November, 2026);
     Settings::instance().evaluationDate() = today;
     const DayCounter dc = Actual365Fixed();
@@ -557,6 +563,166 @@ BOOST_AUTO_TEST_CASE(testDetJumpEnginesAtTheAverageIntensity)
             }
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(testDefaultEnginesNearAMomentExplosion)
+{
+    BOOST_TEST_MESSAGE("Testing the Bates engines' defaults near a moment explosion...");
+
+    // At a vol of vol of 3 the moments of order above 1.0044 (kappa 0.1, rho 0.7) and 1.00098 (kappa 0.001, rho 0.9)
+    // explode within three years, so Heston's characteristic function is singular just past Im z = -1, where
+    // Gatheral's form takes P1. The four engines' defaults took that form on 144 Gauss-Laguerre nodes, and the
+    // three-year calls at the forward below came back 0.253 and 0.889 to 0.891 low (#378). They take
+    // AndersenPiterbarg's form now, on Lewis's line, Im z = -1/2, and are within 1e-6 and 6e-5 of the expected values,
+    // the rule's own error: at 192 nodes they are within 9e-8 and 1.5e-5. The expected values are Lewis's integral,
+    // with Heston's characteristic function in Albrecher et al.'s form times the jumps', in 40-digit arithmetic.
+    const Date today(15, May, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.005, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.03, dc));
+    const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
+    const Date maturity = today + 1095;
+    const Real forward = s0->value() * qTS->discount(maturity) / rTS->discount(maturity);
+    VanillaOption option(ext::make_shared<PlainVanillaPayoff>(Option::Call, forward),
+                         ext::make_shared<EuropeanExercise>(maturity));
+
+    const struct
+    {
+        Real kappa, rho, tolerance;
+        Real expected[4];
+    } rows[] = {{0.1, 0.7, 1e-5, {7.6603866172490332, 5.6530870446299991, 7.2554784057220975, 5.2534359752301565}},
+                {0.001, 0.9, 1e-4, {7.3993777604395219, 5.3206061564813672, 6.9485358112518590, 4.8449217659449025}}};
+    for (const auto& row : rows)
+    {
+        const auto batesProcess =
+            ext::make_shared<BatesProcess>(rTS, qTS, s0, 0.04, row.kappa, 0.04, 3.0, row.rho, 0.5, -0.1, 0.1);
+        const auto hestonProcess = ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, row.kappa, 0.04, 3.0, row.rho);
+        const std::pair<std::string, ext::shared_ptr<PricingEngine>> engines[] = {
+            {"BatesEngine", ext::make_shared<BatesEngine>(ext::make_shared<BatesModel>(batesProcess))},
+            {"BatesDetJumpEngine",
+             ext::make_shared<BatesDetJumpEngine>(ext::make_shared<BatesDetJumpModel>(batesProcess, 1.0, 0.1))},
+            {"BatesDoubleExpEngine", ext::make_shared<BatesDoubleExpEngine>(
+                                         ext::make_shared<BatesDoubleExpModel>(hestonProcess, 0.5, 0.1, 0.1, 0.5))},
+            {"BatesDoubleExpDetJumpEngine",
+             ext::make_shared<BatesDoubleExpDetJumpEngine>(
+                 ext::make_shared<BatesDoubleExpDetJumpModel>(hestonProcess, 0.5, 0.1, 0.1, 0.5, 1.0, 0.1))}};
+        for (Size i = 0; i < 4; ++i)
+        {
+            BOOST_TEST_CONTEXT(engines[i].first << ", kappa " << row.kappa << ", rho " << row.rho)
+            {
+                option.setPricingEngine(engines[i].second);
+                BOOST_CHECK_SMALL(option.NPV() - row.expected[i], row.tolerance);
+            }
+        }
+    }
+}
+
+// an engine with its add-on terms, protected, made public
+template <class Engine>
+struct ExposedAddOnTerms : Engine
+{
+    using Engine::Engine;
+    using Engine::addOnTerm;
+    using Engine::complexAddOnTerm;
+};
+
+BOOST_AUTO_TEST_CASE(testComplexAddOnTermsMatchTheAddOnTerms)
+{
+    BOOST_TEST_MESSAGE("Testing the Bates engines' add-on terms at complex arguments...");
+
+    // Gatheral's form takes each engine's add-on term through addOnTerm(phi, t, j), the term at z = phi - i for j = 1
+    // and at z = phi for j = 2, and AndersenPiterbarg's takes it at any complex z through complexAddOnTerm (#378). The
+    // two are written apart, so this checks that they agree.
+    const Date today(15, May, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.005, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.03, dc));
+    const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
+    const auto batesProcess = ext::make_shared<BatesProcess>(rTS, qTS, s0, 0.04, 1.5, 0.04, 0.3, -0.5, 0.5, -0.1, 0.1);
+    const auto hestonProcess = ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 1.5, 0.04, 0.3, -0.5);
+
+    const auto check = [](const auto& engine, const std::string& name)
+    {
+        for (Time t : {1.0 / 12, 1.0, 3.0})
+        {
+            BOOST_TEST_CONTEXT(name << ", t " << t)
+            {
+                const auto term = engine->complexAddOnTerm(t);
+                BOOST_REQUIRE(term);
+                for (Real phi : {0.3, 1.7, 7.5, 40.3})
+                {
+                    const std::complex<Real> atPhiLessI = engine->addOnTerm(phi, t, 1);
+                    const std::complex<Real> atPhi = engine->addOnTerm(phi, t, 2);
+                    BOOST_CHECK_SMALL(std::abs(term(std::complex<Real>(phi, -1.0)) - atPhiLessI),
+                                      1e-14 * std::abs(atPhiLessI));
+                    BOOST_CHECK_SMALL(std::abs(term(std::complex<Real>(phi, 0.0)) - atPhi), 1e-14 * std::abs(atPhi));
+                }
+            }
+        }
+    };
+    check(ext::make_shared<ExposedAddOnTerms<BatesEngine>>(ext::make_shared<BatesModel>(batesProcess)), "BatesEngine");
+    check(ext::make_shared<ExposedAddOnTerms<BatesDetJumpEngine>>(
+              ext::make_shared<BatesDetJumpModel>(batesProcess, 1.0, 0.1)),
+          "BatesDetJumpEngine");
+    check(ext::make_shared<ExposedAddOnTerms<BatesDoubleExpEngine>>(
+              ext::make_shared<BatesDoubleExpModel>(hestonProcess, 0.5, 0.1, 0.1, 0.5)),
+          "BatesDoubleExpEngine");
+    check(ext::make_shared<ExposedAddOnTerms<BatesDoubleExpDetJumpEngine>>(
+              ext::make_shared<BatesDoubleExpDetJumpModel>(hestonProcess, 0.5, 0.1, 0.1, 0.5, 1.0, 0.1)),
+          "BatesDoubleExpDetJumpEngine");
+}
+
+// a BatesEngine whose addOnTerm gives no jumps on the lines it changes, and whose complexAddOnTerm is BatesEngine's
+template <bool changesItsFirstLine, bool changesItsSecondLine>
+struct BatesEngineChangingAddOnTermAlone : BatesEngine
+{
+    using BatesEngine::BatesEngine;
+
+  protected:
+    std::complex<Real> addOnTerm(Real phi, Time t, Size j) const override
+    {
+        if ((j == 1) ? changesItsFirstLine : changesItsSecondLine)
+            return 0.0;
+        return BatesEngine::addOnTerm(phi, t, j);
+    }
+};
+
+BOOST_AUTO_TEST_CASE(testAnEngineChangingAddOnTermAloneIsRefused)
+{
+    BOOST_TEST_MESSAGE(
+        "Testing that a Bates engine changing addOnTerm alone is refused on AndersenPiterbarg's form...");
+    // A class derived from BatesEngine that changes addOnTerm and not complexAddOnTerm would price on its default,
+    // AndersenPiterbarg's form, on BatesEngine's jumps. So AP_Helper refuses it where the two disagree, at z = 1 - i
+    // for the first line or z = 1 for the second (#378). Its relative-tolerance constructor, on Gatheral's form, takes
+    // its addOnTerm, as it did.
+    const Date today(15, May, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.03, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.01, dc));
+    const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
+    const auto batesModel = ext::make_shared<BatesModel>(
+        ext::make_shared<BatesProcess>(rTS, qTS, s0, 0.04, 1.5, 0.04, 0.3, -0.5, 0.5, -0.1, 0.1));
+    VanillaOption option(ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                         ext::make_shared<EuropeanExercise>(today + Period(1, Years)));
+
+    const ExpectedErrorMessage refusal("complexAddOnTerm disagrees with addOnTerm");
+    option.setPricingEngine(ext::make_shared<BatesEngineChangingAddOnTermAlone<true, true>>(batesModel));
+    BOOST_CHECK_EXCEPTION(option.NPV(), Error, refusal);
+    option.setPricingEngine(ext::make_shared<BatesEngineChangingAddOnTermAlone<true, false>>(batesModel));
+    BOOST_CHECK_EXCEPTION(option.NPV(), Error, refusal);
+    option.setPricingEngine(ext::make_shared<BatesEngineChangingAddOnTermAlone<false, true>>(batesModel));
+    BOOST_CHECK_EXCEPTION(option.NPV(), Error, refusal);
+
+    // with no jumps on either line, Gatheral's form prices it as Heston's
+    option.setPricingEngine(ext::make_shared<BatesEngineChangingAddOnTermAlone<true, true>>(batesModel, 1e-10, 100000));
+    const Real withoutJumps = option.NPV();
+    option.setPricingEngine(ext::make_shared<AnalyticHestonEngine>(
+        ext::make_shared<HestonModel>(ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 1.5, 0.04, 0.3, -0.5)),
+        AnalyticHestonEngine::Gatheral, AnalyticHestonEngine::Integration::gaussLobatto(1e-10, Null<Real>(), 100000)));
+    BOOST_CHECK_SMALL(withoutJumps - option.NPV(), 1e-12);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

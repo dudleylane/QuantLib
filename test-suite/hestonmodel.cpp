@@ -4363,8 +4363,11 @@ BOOST_AUTO_TEST_CASE(testBranchCorrectionFormOnDiscreteRules)
 class GaussianAddOnHestonEngine : public AnalyticHestonEngine
 {
   public:
-    GaussianAddOnHestonEngine(const ext::shared_ptr<HestonModel>& model, Real s, const Integration& integration)
-    : AnalyticHestonEngine(model, Gatheral, integration), s_(s)
+    GaussianAddOnHestonEngine(const ext::shared_ptr<HestonModel>& model,
+                              Real s,
+                              const Integration& integration,
+                              ComplexLogFormula cpxLog = Gatheral)
+    : AnalyticHestonEngine(model, cpxLog, integration), s_(s)
     {
     }
 
@@ -4375,8 +4378,22 @@ class GaussianAddOnHestonEngine : public AnalyticHestonEngine
         return 0.5 * s_ * s_ * t * (g * g - g);
     }
 
-  private:
     Real s_;
+};
+
+// The same term at any complex z, as AndersenPiterbarg's form and the angled contour take it: with g = iz,
+// t s^2 / 2 (g^2 - g) = -t s^2 / 2 (z^2 + iz).
+class GaussianComplexAddOnHestonEngine : public GaussianAddOnHestonEngine
+{
+  public:
+    using GaussianAddOnHestonEngine::GaussianAddOnHestonEngine;
+
+  protected:
+    std::function<std::complex<Real>(const std::complex<Real>&)> complexAddOnTerm(Time t) const override
+    {
+        const Real m = 0.5 * s_ * s_ * t;
+        return [m](const std::complex<Real>& z) { return -m * (z * z + std::complex<Real>(-z.imag(), z.real())); };
+    }
 };
 
 BOOST_AUTO_TEST_CASE(testAddOnTermAtZeroOnDiscreteRules)
@@ -4414,6 +4431,74 @@ BOOST_AUTO_TEST_CASE(testAddOnTermAtZeroOnDiscreteRules)
             }
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(testAddOnTermOffGatheralsForm)
+{
+    BOOST_TEST_MESSAGE("Testing an add-on term on AndersenPiterbarg's form and the angled contour...");
+
+    // Gatheral's form takes an engine's add-on term through addOnTerm(phi, t, j), on its two lines, and
+    // AndersenPiterbarg's form and the angled contour take it at complex arguments, through complexAddOnTerm (#378).
+    // An engine that gives only addOnTerm is refused on them, as every engine with an add-on term was before, and one
+    // that gives both prices on them as on Gatheral's form. The other forms take no add-on term, and refuse both, as
+    // do OptimalCV where it takes AsymptoticChF and the angled contour's path at rho = -1 or 1 on Gauss-Lobatto.
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.03, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.01, dc));
+    const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
+    const auto model =
+        ext::make_shared<HestonModel>(ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.09, 1.5, 0.06, 0.3, -0.8));
+    using Integration = AnalyticHestonEngine::Integration;
+    const ExpectedErrorMessage refusal("only Heston model is supported");
+
+    for (const Period& tenor : {Period(1, Years), Period(5, Years)})
+    {
+        for (Real strike : {80.0, 100.0, 120.0})
+        {
+            VanillaOption option(ext::make_shared<PlainVanillaPayoff>(Option::Call, strike),
+                                 ext::make_shared<EuropeanExercise>(today + tenor));
+            option.setPricingEngine(
+                ext::make_shared<GaussianComplexAddOnHestonEngine>(model, 0.2, Integration::gaussLaguerre(192)));
+            const Real gatheral = option.NPV();
+            for (const auto form : {AnalyticHestonEngine::AndersenPiterbarg, AnalyticHestonEngine::AngledContour})
+            {
+                BOOST_TEST_CONTEXT("tenor " << tenor << ", strike " << strike << ", form " << form)
+                {
+                    option.setPricingEngine(
+                        ext::make_shared<GaussianAddOnHestonEngine>(model, 0.2, Integration::gaussLaguerre(192), form));
+                    BOOST_CHECK_EXCEPTION(option.NPV(), Error, refusal);
+                    option.setPricingEngine(ext::make_shared<GaussianComplexAddOnHestonEngine>(
+                        model, 0.2, Integration::gaussLaguerre(192), form));
+                    BOOST_CHECK_SMALL(option.NPV() - gatheral, 1e-12);
+                }
+            }
+        }
+    }
+
+    // On a model where AsymptoticChF's control variate is allowed, at a Re psi of 0.029 against #342's bound of 0.1,
+    // so that its refusal is the add-on term's; OptimalCV takes AsymptoticChF there.
+    const auto allowed =
+        ext::make_shared<HestonModel>(ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 0.5, 0.04, 1.5, -0.9));
+    VanillaOption option(ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                         ext::make_shared<EuropeanExercise>(today + Period(1, Years)));
+    for (const auto form : {AnalyticHestonEngine::AsymptoticChF, AnalyticHestonEngine::AngledContourNoCV,
+                            AnalyticHestonEngine::AndersenPiterbargOptCV, AnalyticHestonEngine::OptimalCV})
+    {
+        BOOST_TEST_CONTEXT("form " << form)
+        {
+            option.setPricingEngine(ext::make_shared<GaussianComplexAddOnHestonEngine>(
+                allowed, 0.2, Integration::gaussLaguerre(192), form));
+            BOOST_CHECK_EXCEPTION(option.NPV(), Error, refusal);
+        }
+    }
+    const auto unitCorrelation =
+        ext::make_shared<HestonModel>(ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.09, 1.5, 0.06, 0.3, -1.0));
+    option.setPricingEngine(ext::make_shared<GaussianComplexAddOnHestonEngine>(
+        unitCorrelation, 0.2, Integration::gaussLobatto(1e-8, Null<Real>(), 10000),
+        AnalyticHestonEngine::AngledContour));
+    BOOST_CHECK_EXCEPTION(option.NPV(), Error, refusal);
 }
 
 BOOST_AUTO_TEST_CASE(testGaussLobattoSplitsBeforeAccepting)
