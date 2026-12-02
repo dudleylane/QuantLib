@@ -2644,24 +2644,43 @@ BOOST_AUTO_TEST_CASE(testAsymptoticChFRefusedWhereRePsiIsLarge)
         }
     }
 
-    /* Below the bound it prices, at kappa 0.5, three months, sigma 0.5, v0 0.01 and rho -0.7, where Re psi is 0.098,
-       and ExponentialFittingHestonEngine's default, OptimalCV, takes it there. Both come out 3.5e-5 off, which is
-       #373's, not this bound's. */
+    /* Below the bound an explicit AsymptoticChF prices, at kappa 0.5, three months, sigma 0.5, v0 0.01 and rho -0.7,
+       where Re psi is 0.098, and at kappa 0.5, five years, sigma 1, v0 0.01 and rho -0.9, where it is 0.099. Both come
+       out about 3e-5 off, which is #486's, not this bound's. ExponentialFittingHestonEngine's default, OptimalCV,
+       takes AsymptoticChF at the second, where c_inf times AngledContour's scaling is 0.0445, and since #373
+       AngledContour at the first, where it is 0.14. */
     BOOST_TEST_CONTEXT("ExponentialFittingHestonEngine below the bound")
     {
-        const auto model = hestonModel(0.01, 0.5, 0.5, -0.7);
-        VanillaOption option(ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
-                             ext::make_shared<EuropeanExercise>(today + Period(3, Months)));
-        option.setPricingEngine(ext::make_shared<AnalyticHestonEngine>(model, AnalyticHestonEngine::AngledContour,
-                                                                       Integration::expSinh(1e-12)));
-        const Real expected = option.NPV();
-        option.setPricingEngine(
-            ext::make_shared<ExponentialFittingHestonEngine>(model, AnalyticHestonEngine::AsymptoticChF));
-        Real asymptotic = 0.0;
-        BOOST_CHECK_NO_THROW(asymptotic = option.NPV());
-        BOOST_CHECK_SMALL(asymptotic - expected, 1e-4);
-        option.setPricingEngine(ext::make_shared<ExponentialFittingHestonEngine>(model));
-        BOOST_CHECK_EQUAL(option.NPV(), asymptotic);
+        const struct
+        {
+            Real v0, kappa, sigma, rho;
+            Period tenor;
+            bool takesAsymptoticChF;
+        } rows[] = {{0.01, 0.5, 0.5, -0.7, Period(3, Months), false}, {0.01, 0.5, 1.0, -0.9, Period(5, Years), true}};
+        for (const auto& row : rows)
+            BOOST_TEST_CONTEXT("sigma " << row.sigma)
+            {
+                const auto model = hestonModel(row.v0, row.kappa, row.sigma, row.rho);
+                VanillaOption option(ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                                     ext::make_shared<EuropeanExercise>(today + row.tenor));
+                option.setPricingEngine(ext::make_shared<AnalyticHestonEngine>(
+                    model, AnalyticHestonEngine::AngledContour, Integration::expSinh(1e-12)));
+                const Real expected = option.NPV();
+                option.setPricingEngine(
+                    ext::make_shared<ExponentialFittingHestonEngine>(model, AnalyticHestonEngine::AsymptoticChF));
+                Real asymptotic = 0.0;
+                BOOST_CHECK_NO_THROW(asymptotic = option.NPV());
+                BOOST_CHECK_SMALL(asymptotic - expected, 1e-4);
+                option.setPricingEngine(ext::make_shared<ExponentialFittingHestonEngine>(model));
+                if (row.takesAsymptoticChF)
+                {
+                    BOOST_CHECK_EQUAL(option.NPV(), asymptotic);
+                }
+                else
+                {
+                    BOOST_CHECK_SMALL(option.NPV() - expected, 1e-8);
+                }
+            }
     }
 
     /* The bound's two uses agree to the last bit, as optimalControlVariate and the refusal take Re psi from one
@@ -2712,6 +2731,80 @@ BOOST_AUTO_TEST_CASE(testAsymptoticChFRefusedWhereRePsiIsLarge)
             }
         BOOST_CHECK(refused > 0 && priced > 0);
     }
+}
+
+BOOST_AUTO_TEST_CASE(testExponentialFittingTakesAngledContourAboveItsBound)
+{
+    BOOST_TEST_MESSAGE("Testing that ExponentialFittingHestonEngine's default takes AngledContour above its bound...");
+
+    /* #373: where optimalControlVariate takes AsymptoticChF, ExponentialFittingHestonEngine's default, OptimalCV,
+       took it at the scaling of 1 its rule is fitted at, and came out up to 4.0e-4 off on a spot of 100. It takes
+       AngledContour where c_inf times AngledContour's scaling is at least 0.05. The first four rows are the worst of
+       four samples, 1.2e-5 to 4.0e-4 off before, two of them calls worth 1.2e-8 and 1.2e-13; the fifth is at 0.0517,
+       1.6e-5 off before. All five are now within 1.6e-9. Below the bound AngledContour can be the worse of the two,
+       and the default still takes AsymptoticChF: at 0.0307, where AngledContour is 3.5e-6 off and AsymptoticChF
+       2.9e-8, and at 0.0475, where they are 1.3e-5 and 8.6e-7 off. Where a scaling is given, or an alpha other than
+       -0.5, the default takes optimalControlVariate's choice as before, and at such an alpha AsymptoticChF is
+       refused (#487). */
+    using Integration = AnalyticHestonEngine::Integration;
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
+    const ExpectedErrorMessage alphaRefusal("alpha must be equal to -0.5");
+
+    const struct
+    {
+        Real kappa, theta;
+        Period tenor;
+        Real sigma, v0, rho, strike, r, q, tolerance;
+        bool takesAngledContour;
+    } rows[] = {
+        {0.1, 0.04, Period(10, Years), 0.5, 1e-5, 0.0, 125.0, 0.03, 0.01, 1e-8, true},
+        {0.2, 0.09, Period(9, Months), 0.25, 0.0025, -0.9, 140.0, 0.05, 0.0, 1e-8, true},
+        {0.575674, 0.208161, Period(113, Days), 0.335884, 0.0433461, 0.919977, 76.8216, 0.027253, 0.0189825, 1e-8,
+         true},
+        {0.0677778, 0.982666, Period(288, Days), 0.273701, 0.0415389, -0.913972, 240.921, -0.00516979, 0.0166465, 1e-8,
+         true},
+        {0.2, 0.09, Period(4, Months), 0.6, 0.0025, -0.9, 105.0, 0.05, 0.0, 1e-8, true},
+        {0.2, 0.09, Period(9, Months), 2.0, 0.09, -0.9, 105.0, 0.05, 0.0, 1e-7, false},
+        {0.26244, 0.350696, Period(676, Days), 2.85974, 0.74683, 0.885575, 88.9041, 0.0759784, 0.0163762, 2e-6, false}};
+    for (const auto& row : rows)
+        BOOST_TEST_CONTEXT("kappa " << row.kappa << ", " << row.tenor << ", sigma " << row.sigma << ", strike "
+                                    << row.strike)
+        {
+            const Handle<YieldTermStructure> rTS(flatRate(row.r, dc)), qTS(flatRate(row.q, dc));
+            const auto model = ext::make_shared<HestonModel>(
+                ext::make_shared<HestonProcess>(rTS, qTS, s0, row.v0, row.kappa, row.theta, row.sigma, row.rho));
+            const Date maturity = today + row.tenor;
+            BOOST_REQUIRE(AnalyticHestonEngine::optimalControlVariate(dc.yearFraction(today, maturity), row.v0,
+                                                                      row.kappa, row.theta, row.sigma,
+                                                                      row.rho) == AnalyticHestonEngine::AsymptoticChF);
+            VanillaOption option(ext::make_shared<PlainVanillaPayoff>(Option::Call, row.strike),
+                                 ext::make_shared<EuropeanExercise>(maturity));
+            option.setPricingEngine(ext::make_shared<AnalyticHestonEngine>(model, AnalyticHestonEngine::AngledContour,
+                                                                           Integration::expSinh(1e-12)));
+            const Real expected = option.NPV();
+            option.setPricingEngine(
+                ext::make_shared<ExponentialFittingHestonEngine>(model, AnalyticHestonEngine::AsymptoticChF));
+            const Real asymptotic = option.NPV();
+            option.setPricingEngine(ext::make_shared<ExponentialFittingHestonEngine>(model));
+            const Real calculated = option.NPV();
+            BOOST_CHECK_SMALL(calculated - expected, row.tolerance);
+            if (!row.takesAngledContour)
+            {
+                BOOST_CHECK_EQUAL(calculated, asymptotic);
+            }
+            else
+            {
+                option.setPricingEngine(
+                    ext::make_shared<ExponentialFittingHestonEngine>(model, AnalyticHestonEngine::OptimalCV, 1.0));
+                BOOST_CHECK_EQUAL(option.NPV(), asymptotic);
+                option.setPricingEngine(ext::make_shared<ExponentialFittingHestonEngine>(
+                    model, AnalyticHestonEngine::OptimalCV, Null<Real>(), -0.25));
+                BOOST_CHECK_EXCEPTION(option.NPV(), Error, alphaRefusal);
+            }
+        }
 }
 
 BOOST_AUTO_TEST_CASE(testIntegrationTakesItsLimitOnce)
