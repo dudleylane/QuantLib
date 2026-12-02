@@ -154,7 +154,11 @@ namespace QuantLib
                                            const ext::shared_ptr<HullWhite>& hullWhiteModel,
                                            Real rhoSr,
                                            Size integrationOrder)
-    : AnalyticHestonHullWhiteEngine(model, hullWhiteModel, integrationOrder), rhoSr_(rhoSr)
+    : AnalyticHestonHullWhiteEngine(model,
+                                    hullWhiteModel,
+                                    AnalyticHestonEngine::Gatheral,
+                                    AnalyticHestonEngine::Integration::gaussLaguerre(integrationOrder)),
+      rhoSr_(rhoSr)
     {
         QL_REQUIRE(rhoSr_ >= 0.0, "Fourier integration is not stable if "
                                   "the equity interest rate correlation is negative");
@@ -165,7 +169,12 @@ namespace QuantLib
                                            Real rhoSr,
                                            Real relTolerance,
                                            Size maxEvaluations)
-    : AnalyticHestonHullWhiteEngine(model, hullWhiteModel, relTolerance, maxEvaluations), rhoSr_(rhoSr)
+    : AnalyticHestonHullWhiteEngine(
+          model,
+          hullWhiteModel,
+          AnalyticHestonEngine::Gatheral,
+          AnalyticHestonEngine::Integration::gaussLobatto(relTolerance, Null<Real>(), maxEvaluations)),
+      rhoSr_(rhoSr)
     {
     }
 
@@ -173,5 +182,10 @@ namespace QuantLib
     {
         return AnalyticHestonHullWhiteEngine::addOnTerm(u, t, j) +
                Fj_Helper(model_, hullWhiteModel_, rhoSr_, t, 0.0, j)(u);
+    }
+
+    std::function<std::complex<Real>(const std::complex<Real>&)> AnalyticH1HWEngine::complexAddOnTerm(Time) const
+    {
+        return {};
     }
 }

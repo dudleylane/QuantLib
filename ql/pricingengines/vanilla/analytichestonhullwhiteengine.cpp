@@ -27,23 +27,30 @@ namespace QuantLib
     AnalyticHestonHullWhiteEngine::AnalyticHestonHullWhiteEngine(const ext::shared_ptr<HestonModel>& hestonModel,
                                                                  ext::shared_ptr<HullWhite> hullWhiteModel,
                                                                  Size integrationOrder)
-    : AnalyticHestonEngine(hestonModel,
-                           AnalyticHestonEngine::Gatheral,
-                           AnalyticHestonEngine::Integration::gaussLaguerre(integrationOrder)),
-      hullWhiteModel_(std::move(hullWhiteModel))
+    : AnalyticHestonHullWhiteEngine(hestonModel,
+                                    std::move(hullWhiteModel),
+                                    AnalyticHestonEngine::AngledContour,
+                                    AnalyticHestonEngine::Integration::gaussLaguerre(integrationOrder))
     {
-        setParameters();
-        registerWith(hullWhiteModel_);
     }
 
     AnalyticHestonHullWhiteEngine::AnalyticHestonHullWhiteEngine(const ext::shared_ptr<HestonModel>& hestonModel,
                                                                  ext::shared_ptr<HullWhite> hullWhiteModel,
                                                                  Real relTolerance,
                                                                  Size maxEvaluations)
-    : AnalyticHestonEngine(hestonModel,
-                           AnalyticHestonEngine::Gatheral,
-                           AnalyticHestonEngine::Integration::gaussLobatto(relTolerance, Null<Real>(), maxEvaluations)),
-      hullWhiteModel_(std::move(hullWhiteModel))
+    : AnalyticHestonHullWhiteEngine(
+          hestonModel,
+          std::move(hullWhiteModel),
+          AnalyticHestonEngine::Gatheral,
+          AnalyticHestonEngine::Integration::gaussLobatto(relTolerance, Null<Real>(), maxEvaluations))
+    {
+    }
+
+    AnalyticHestonHullWhiteEngine::AnalyticHestonHullWhiteEngine(const ext::shared_ptr<HestonModel>& hestonModel,
+                                                                 ext::shared_ptr<HullWhite> hullWhiteModel,
+                                                                 ComplexLogFormula cpxLog,
+                                                                 const Integration& integration)
+    : AnalyticHestonEngine(hestonModel, cpxLog, integration), hullWhiteModel_(std::move(hullWhiteModel))
     {
         setParameters();
         registerWith(hullWhiteModel_);
@@ -77,6 +84,13 @@ namespace QuantLib
     {
         a_ = hullWhiteModel_->params()[0];
         sigma_ = hullWhiteModel_->params()[1];
+    }
+
+    std::function<std::complex<Real>(const std::complex<Real>&)>
+    AnalyticHestonHullWhiteEngine::complexAddOnTerm(Time) const
+    {
+        const Real m = m_;
+        return [m](const std::complex<Real>& z) { return -m * (z * z + std::complex<Real>(-z.imag(), z.real())); };
     }
 
 }

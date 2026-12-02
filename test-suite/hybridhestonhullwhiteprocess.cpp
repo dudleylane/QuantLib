@@ -1571,6 +1571,124 @@ BOOST_AUTO_TEST_CASE(testBsmHullWhiteEngineForSmallMeanReversion)
     }
 }
 
+// an engine with its add-on terms, protected, made public
+template <class Engine>
+struct ExposedAddOnTerms : Engine
+{
+    using Engine::Engine;
+    using Engine::addOnTerm;
+    using Engine::complexAddOnTerm;
+};
+
+BOOST_AUTO_TEST_CASE(testHestonHullWhiteDefaultNearAMomentExplosion)
+{
+    BOOST_TEST_MESSAGE("Testing the Heston-Hull-White engine's default near a moment explosion...");
+
+    // At a vol of vol of 3 the moments of order above 1.0044 (kappa 0.1, rho 0.7) and 1.00098 (kappa 0.001, rho 0.9)
+    // explode within three years, so Heston's characteristic function is singular just past Im z = -1, where
+    // Gatheral's form takes P1. The engine's default took that form on 144 Gauss-Laguerre nodes, and the three-year
+    // calls at the forward below came back 0.253 and 0.890 low (#378). It takes the angled contour now, and is within
+    // 1.4e-10 of the expected values: Lewis's integral, with Heston's characteristic function in Albrecher et al.'s
+    // form times the rates' term, in 40-digit arithmetic.
+    const Date today(15, May, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.005, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.03, dc));
+    const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
+    const Date maturity = today + 1095;
+    const Real forward = s0->value() * qTS->discount(maturity) / rTS->discount(maturity);
+    VanillaOption option(ext::make_shared<PlainVanillaPayoff>(Option::Call, forward),
+                         ext::make_shared<EuropeanExercise>(maturity));
+
+    const struct
+    {
+        Real kappa, rho;
+        Real expected[2];
+    } rows[] = {{0.1, 0.7, {3.4488939857051877, 6.7845906036536690}},
+                {0.001, 0.9, {2.9339659576919496, 6.4954965891989800}}};
+    const Real hullWhiteSigmas[] = {0.01, 0.05};
+    for (const auto& row : rows)
+    {
+        const auto hestonModel = ext::make_shared<HestonModel>(
+            ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, row.kappa, 0.04, 3.0, row.rho));
+        for (Size i = 0; i < 2; ++i)
+        {
+            BOOST_TEST_CONTEXT("kappa " << row.kappa << ", rho " << row.rho << ", Hull-White sigma "
+                                        << hullWhiteSigmas[i])
+            {
+                const auto engine = ext::make_shared<ExposedAddOnTerms<AnalyticHestonHullWhiteEngine>>(
+                    hestonModel, ext::make_shared<HullWhite>(rTS, 0.1, hullWhiteSigmas[i]));
+                option.setPricingEngine(engine);
+                BOOST_CHECK_SMALL(option.NPV() - row.expected[i], 1e-9);
+
+                // The angled contour takes the rates' term at complex arguments through complexAddOnTerm, and
+                // Gatheral's form through addOnTerm(phi, t, j), the term at z = phi - i for j = 1 and at z = phi for
+                // j = 2. The two are written apart, so this checks that they agree.
+                const auto term = engine->complexAddOnTerm(3.0);
+                BOOST_REQUIRE(term);
+                for (Real phi : {0.3, 1.7, 7.5, 40.3})
+                {
+                    const std::complex<Real> atPhiLessI = engine->addOnTerm(phi, 3.0, 1);
+                    const std::complex<Real> atPhi = engine->addOnTerm(phi, 3.0, 2);
+                    BOOST_CHECK_SMALL(std::abs(term(std::complex<Real>(phi, -1.0)) - atPhiLessI),
+                                      1e-14 * std::abs(atPhiLessI));
+                    BOOST_CHECK_SMALL(std::abs(term(std::complex<Real>(phi, 0.0)) - atPhi), 1e-14 * std::abs(atPhi));
+                }
+            }
+        }
+    }
+
+    // AnalyticH1HWEngine adds a correlation term, taken at real phi only, to the term it inherits, and takes
+    // Gatheral's form, so it gives no complex term: another form would refuse it rather than take the inherited term
+    // alone.
+    const auto h1hwEngine = ext::make_shared<ExposedAddOnTerms<AnalyticH1HWEngine>>(
+        ext::make_shared<HestonModel>(ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 1.5, 0.04, 0.3, -0.5)),
+        ext::make_shared<HullWhite>(rTS, 0.1, 0.01), 0.3);
+    BOOST_CHECK(!h1hwEngine->complexAddOnTerm(1.0));
+}
+
+// an AnalyticHestonHullWhiteEngine whose addOnTerm gives no rates' term, and whose complexAddOnTerm is its parent's
+struct HestonHullWhiteEngineWithNoAddOnTerm : AnalyticHestonHullWhiteEngine
+{
+    using AnalyticHestonHullWhiteEngine::AnalyticHestonHullWhiteEngine;
+
+  protected:
+    std::complex<Real> addOnTerm(Real, Time, Size) const override { return 0.0; }
+};
+
+BOOST_AUTO_TEST_CASE(testAnEngineChangingAddOnTermAloneIsRefused)
+{
+    BOOST_TEST_MESSAGE("Testing that a Heston Hull-White engine changing addOnTerm alone is refused on the angled "
+                       "contour...");
+    // A class derived from AnalyticHestonHullWhiteEngine that changes addOnTerm and not complexAddOnTerm would price on
+    // its default, the angled contour, on the parent's rates' term; so AP_Helper refuses it (#378). Its
+    // relative-tolerance constructor, on Gatheral's form, takes its addOnTerm, as it did.
+    const Date today(15, May, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.03, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.01, dc));
+    const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
+    const auto hestonModel =
+        ext::make_shared<HestonModel>(ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 1.5, 0.04, 0.3, -0.5));
+    const auto hullWhiteModel = ext::make_shared<HullWhite>(rTS, 0.1, 0.01);
+    VanillaOption option(ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                         ext::make_shared<EuropeanExercise>(today + Period(1, Years)));
+
+    option.setPricingEngine(ext::make_shared<HestonHullWhiteEngineWithNoAddOnTerm>(hestonModel, hullWhiteModel));
+    BOOST_CHECK_EXCEPTION(option.NPV(), Error, ExpectedErrorMessage("complexAddOnTerm disagrees with addOnTerm"));
+
+    // with no rates' term, Gatheral's form prices it as Heston's
+    option.setPricingEngine(
+        ext::make_shared<HestonHullWhiteEngineWithNoAddOnTerm>(hestonModel, hullWhiteModel, 1e-10, 100000));
+    const Real withoutRates = option.NPV();
+    option.setPricingEngine(ext::make_shared<AnalyticHestonEngine>(
+        hestonModel, AnalyticHestonEngine::Gatheral,
+        AnalyticHestonEngine::Integration::gaussLobatto(1e-10, Null<Real>(), 100000)));
+    BOOST_CHECK_SMALL(withoutRates - option.NPV(), 1e-12);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()

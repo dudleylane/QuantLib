@@ -662,13 +662,57 @@ namespace QuantLib
             default:
                 QL_FAIL("unknown control variate");
         }
+
+        /* The add-on term at complex arguments, where an engine in the library takes it: AndersenPiterbarg for the
+           Bates engines, and AngledContour off the unit-correlation path for AnalyticHestonHullWhiteEngine. Until #378
+           every form here refused an engine with one, and those engines took Gatheral's form, whose P1 is taken on
+           Im z = -1, where a moment explosion can be near. On Lewis's line, Im z = -1/2, the characteristic function
+           of a martingale's logarithm has a modulus of at most 1, and so has each of these engines' factors; the
+           Bates engines' jumps grow on the angled contour, where Hull-White's term only damps. The other forms refuse
+           an engine with an add-on term, as before. */
+        if (cpxLog_ == AndersenPiterbarg || (cpxLog_ == AngledContour && !unitCorrelation_))
+        {
+            addOnTerm_ = enginePtr->complexAddOnTerm(term_);
+
+            /* The two terms are written apart, and a class derived from an engine that gives both inherits both: one
+               that changed addOnTerm alone would price here on its parent's term. So they have to agree at z = 1 - i
+               and z = 1, where addOnTerm takes phi = 1 with j = 1 and 2; at phi = 0 a martingale's term is 0 on both
+               lines, whatever it is elsewhere. A change only away from these points isn't caught, and a difference
+               that isn't finite isn't refused, so such a term prices as it did. */
+            if (addOnTerm_)
+            {
+                for (Size j = 1; j <= 2; ++j)
+                {
+                    const std::complex<Real> onItsLine = enginePtr->addOnTerm(1.0, term_, j);
+                    const std::complex<Real> atZ = addOnTerm_(std::complex<Real>(1.0, (j == 1) ? -1.0 : 0.0));
+                    QL_REQUIRE(
+                        !(std::abs(atZ - onItsLine) > 1e-10 * std::max(std::abs(atZ), std::abs(onItsLine)) + 1e-12),
+                        "complexAddOnTerm disagrees with addOnTerm at z = "
+                            << ((j == 1) ? "1 - i" : "1")
+                            << ": a class that changes addOnTerm has to change complexAddOnTerm too, or give none");
+                }
+            }
+        }
     }
 
-    Real AnalyticHestonEngine::AP_Helper::operator()(Real u) const
+    template <bool withAddOnTerm>
+    std::complex<Real> AnalyticHestonEngine::AP_Helper::chF(const std::complex<Real>& z) const
     {
-        QL_REQUIRE(enginePtr_->addOnTerm(u, term_, 1) == std::complex<Real>(0.0) &&
-                       enginePtr_->addOnTerm(u, term_, 2) == std::complex<Real>(0.0),
-                   "only Heston model is supported");
+        if constexpr (withAddOnTerm)
+            return std::exp(enginePtr_->lnChF(z, term_) + addOnTerm_(z));
+        else
+            return enginePtr_->chF(z, term_);
+    }
+
+    template <bool withAddOnTerm>
+    Real AnalyticHestonEngine::AP_Helper::integrand(Real u) const
+    {
+        if constexpr (!withAddOnTerm)
+        {
+            QL_REQUIRE(enginePtr_->addOnTerm(u, term_, 1) == std::complex<Real>(0.0) &&
+                           enginePtr_->addOnTerm(u, term_, 2) == std::complex<Real>(0.0),
+                       "only Heston model is supported");
+        }
 
         constexpr std::complex<double> i(0, 1);
 
@@ -703,7 +747,7 @@ namespace QuantLib
 
             return std::exp(-u * tanPhi_ * freq_) *
                    (std::exp(std::complex<Real>(0.0, u * freq_)) * std::complex<Real>(1, tanPhi_) *
-                    (phiBS - enginePtr_->chF(hPrime, term_)) / (h_u * hPrime))
+                    (phiBS - chF<withAddOnTerm>(hPrime)) / (h_u * hPrime))
                        .real() *
                    s_alpha_;
         }
@@ -714,13 +758,18 @@ namespace QuantLib
             const std::complex<Real> phiBS =
                 std::exp(-0.5 * vAvg_ * term_ * (zPrime * zPrime + std::complex<Real>(-zPrime.imag(), zPrime.real())));
 
-            return (std::exp(std::complex<Real>(0.0, u * freq_)) * (phiBS - enginePtr_->chF(zPrime, term_)) /
-                    (z * zPrime))
+            return (std::exp(std::complex<Real>(0.0, u * freq_)) * (phiBS - chF<withAddOnTerm>(zPrime)) / (z * zPrime))
                        .real() *
                    s_alpha_;
         }
         else
             QL_FAIL("unknown control variate");
+    }
+
+    Real AnalyticHestonEngine::AP_Helper::operator()(Real u) const
+    {
+        // without an add-on term the integrand is the one before #378, to the bit and at its cost
+        return addOnTerm_ ? integrand<true>(u) : integrand<false>(u);
     }
 
     Real AnalyticHestonEngine::AP_Helper::controlVariateValue() const

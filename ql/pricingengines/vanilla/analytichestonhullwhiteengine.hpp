@@ -56,6 +56,18 @@ namespace QuantLib
         Processes with Stochastic Volatility: Applications of Fourier
         Transform (<http://math.ut.ee/~spartak/papers/stochjumpvols.pdf>)
 
+        The constructor taking an integration order prices on that many
+        Gauss-Laguerre nodes with AnalyticHestonEngine's AngledContour form,
+        on whose line the rates' term only damps. Until #378 it took
+        Gatheral's form, whose P1 is taken on Im z = -1, near which the
+        characteristic function is singular where moments of order just
+        above 1 explode within the option's life: on two grids of
+        parameters that form was up to 0.89 off, and the angled contour is up
+        to 0.046 off. On some rows at a small v0, at the money, it is
+        further off than Gatheral's was (#490). The constructor taking a
+        relative tolerance keeps Gatheral's form, on Gauss-Lobatto (#491),
+        and AnalyticH1HWEngine takes Gatheral's form with both (#492).
+
         \ingroup vanillaengines
 
         \test the correctness of the returned value is tested by
@@ -81,7 +93,15 @@ namespace QuantLib
         void calculate() const override;
 
       protected:
+        // with the form and the integration given: AnalyticH1HWEngine keeps Gatheral's form with both (#378)
+        AnalyticHestonHullWhiteEngine(const ext::shared_ptr<HestonModel>& model,
+                                      ext::shared_ptr<HullWhite> hullWhiteModel,
+                                      ComplexLogFormula cpxLog,
+                                      const Integration& integration);
+
         std::complex<Real> addOnTerm(Real phi, Time t, Size j) const override;
+        // -m (z^2 + i z): the term addOnTerm gives at z = phi - i for j = 1 and at z = phi for j = 2 (#378)
+        std::function<std::complex<Real>(const std::complex<Real>&)> complexAddOnTerm(Time t) const override;
 
         const ext::shared_ptr<HullWhite> hullWhiteModel_;
 
