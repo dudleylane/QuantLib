@@ -11030,7 +11030,7 @@ namespace QuantLib
            least 0.05, AsymptoticChF at its scaling of 1 was more than 1e-6 off on a spot of 100 on 2,629 of 2,796 rows
            of five samples, by up to 4.0e-4, and AngledContour on 2, where AsymptoticChF was further off (#373). So
            OptimalCV takes AngledContour there. The bound is measured, not derived: below it AngledContour was the worse
-           of the two on 993 of 3,918 rows, by up to 5.5e-3, and with the bound at 0.045 one row went from 8.6e-7 off
+           of the two on 993 of 3,918 rows, by up to 5.4e-3, and with the bound at 0.045 one row went from 8.6e-7 off
            to 1.3e-5, so AsymptoticChF stays below it (#486). Nor does it divide the two cleanly: on lines through rows
            where AngledContour was the worse, it was still the worse at or above the bound on 157 of 1,206 points, by
            up to 4.3e-6, all but one below 0.06. But from 0.05 to 0.06 it was the better on 467 of the samples' 471
