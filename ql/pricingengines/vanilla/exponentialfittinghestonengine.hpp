@@ -42,6 +42,12 @@ namespace QuantLib
 
         For adaptation details see
         https://hpcquantlib.wordpress.com/2020/05/17/optimized-heston-model-integration-exponentially-fitted-gauss-laguerre-quadrature-rule/
+
+        With OptimalCV, no scaling given and alpha -0.5, the engine takes AngledContour where
+        AnalyticHestonEngine::optimalControlVariate takes AsymptoticChF and c_inf times AngledContour's scaling is at
+        least 0.05, a bound measured on samples of parameters (#373); elsewhere it takes optimalControlVariate's
+        choice. AsymptoticChF is fitted at a scaling of 1 unless one is given, and there it can be more than 1e-4 off
+        on a spot of 100 (#486).
     */
 
 

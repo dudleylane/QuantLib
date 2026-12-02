@@ -11017,21 +11017,37 @@ namespace QuantLib
         QL_REQUIRE(cv_ != ControlVariate::Gatheral && cv_ != ControlVariate::BranchCorrection,
                    "Gatheral and Branch-Correction are not supported as control-variate");
 
-        const AnalyticHestonEngine::ComplexLogFormula analyticCV =
+        AnalyticHestonEngine::ComplexLogFormula analyticCV =
             (cv_ == ControlVariate::OptimalCV) ?
                 AnalyticHestonEngine::optimalControlVariate(t, v0, kappa, theta, sigma, rho) :
                 cv_;
 
-        const AnalyticHestonEngine::AP_Helper helper(t, fwd, strike, analyticCV, analyticEngine_.get(), alpha_);
-
         // through expm1, which keeps its precision where kappa t is small, and is 1 where it is 0
         const Real vAvg = theta + (v0 - theta) * detail::decayRatio(kappa * t);
+        const Real angledContourScaling = std::max(0.25, std::min(1000.0, 0.25 / std::sqrt(0.5 * vAvg * t)));
 
-        const Real scalingFactor = (scaling_ == Null<Real>()) ?
-                                       (analyticCV != AnalyticHestonEngine::AsymptoticChF) ?
-                                       std::max(0.25, std::min(1000.0, 0.25 / std::sqrt(0.5 * vAvg * t))) :
-                                       Real(1.0) :
-                                       scaling_;
+        /* On this rule, where optimalControlVariate takes AsymptoticChF and c_inf times AngledContour's scaling is at
+           least 0.05, AsymptoticChF at its scaling of 1 was more than 1e-6 off on a spot of 100 on 2,629 of 2,796 rows
+           of five samples, by up to 4.0e-4, and AngledContour on 2, where AsymptoticChF was further off (#373). So
+           OptimalCV takes AngledContour there. The bound is measured, not derived: below it AngledContour was the worse
+           of the two on 993 of 3,918 rows, by up to 5.4e-3, and with the bound at 0.045 one row went from 8.6e-7 off
+           to 1.3e-5, so AsymptoticChF stays below it (#486). Nor does it divide the two cleanly: on lines through rows
+           where AngledContour was the worse, it was still the worse at or above the bound on 157 of 1,206 points, by
+           up to 4.3e-6, all but one below 0.06. But from 0.05 to 0.06 it was the better on 467 of the samples' 471
+           rows, by up to 2.0e-4, so the bound isn't raised. Where a scaling is given, or an alpha other than -0.5,
+           OptimalCV takes optimalControlVariate's choice as before, and at such an alpha AsymptoticChF is refused
+           (#487). */
+        if (cv_ == ControlVariate::OptimalCV && scaling_ == Null<Real>() && alpha_ == -0.5 &&
+            analyticCV == AnalyticHestonEngine::AsymptoticChF &&
+            (v0 + t * kappa * theta) / sigma * std::sqrt(1 - rho * rho) * angledContourScaling >= 0.05)
+            analyticCV = AnalyticHestonEngine::AngledContour;
+
+        const AnalyticHestonEngine::AP_Helper helper(t, fwd, strike, analyticCV, analyticEngine_.get(), alpha_);
+
+        const Real scalingFactor =
+            (scaling_ == Null<Real>()) ?
+                (analyticCV != AnalyticHestonEngine::AsymptoticChF) ? angledContourScaling : Real(1.0) :
+                scaling_;
 
         Size n;
         Real u;
