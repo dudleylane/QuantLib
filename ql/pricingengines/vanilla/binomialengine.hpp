@@ -43,6 +43,9 @@ namespace QuantLib
     //! Pricing engine for vanilla options using binomial trees
     /*! \ingroup vanillaengines
 
+        \note Leisen-Reimer and Joshi trees, and their extended versions, take an odd number of steps: given an even
+              number, the engine prices on one step more, as the tree is built (#472).
+
         \test the correctness of the returned values is tested by
               checking it against analytic results.
 
@@ -105,11 +108,14 @@ namespace QuantLib
         ext::shared_ptr<StochasticProcess1D> bs(
             new GeneralizedBlackScholesProcess(process_->stateVariable(), flatDividends, flatRiskFree, flatVol));
 
-        TimeGrid grid(maturity, timeSteps_);
-
         ext::shared_ptr<T> tree(new T(bs, maturity, timeSteps_, payoff->strike()));
 
-        ext::shared_ptr<BlackScholesLattice<T>> lattice(new BlackScholesLattice<T>(tree, r, maturity, timeSteps_));
+        // A tree can take more steps than it's given: Leisen-Reimer and Joshi trees take an odd number, one more than
+        // an even number given.  The grid and the lattice take the tree's own number (#472).
+        const Size steps = tree->columns() - 1;
+        TimeGrid grid(maturity, steps);
+
+        ext::shared_ptr<BlackScholesLattice<T>> lattice(new BlackScholesLattice<T>(tree, r, maturity, steps));
 
         DiscretizedVanillaOption option(arguments_, *process_, grid);
 

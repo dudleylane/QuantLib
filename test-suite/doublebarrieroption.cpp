@@ -26,6 +26,7 @@
 #include <ql/experimental/barrieroption/suowangdoublebarrierengine.hpp>
 #include <ql/experimental/barrieroption/vannavolgabarrierengine.hpp>
 #include <ql/experimental/barrieroption/vannavolgadoublebarrierengine.hpp>
+#include <ql/experimental/lattices/extendedbinomialtree.hpp>
 #include <ql/instruments/barrieroption.hpp>
 #include <ql/instruments/doublebarrieroption.hpp>
 #include <ql/instruments/vanillaoption.hpp>
@@ -49,6 +50,7 @@
 #include <ql/time/daycounters/actual365fixed.hpp>
 #include <ql/timegrid.hpp>
 #include <ql/utilities/dataformatters.hpp>
+#include <functional>
 #include <type_traits>
 
 using namespace QuantLib;
@@ -1682,8 +1684,9 @@ BOOST_AUTO_TEST_CASE(testBinomialDigitalWhereverItsTriggerFalls)
     // barriers fall between its nodes, which leaves it far off these values, so its knock-in-knock-out and
     // knock-out-knock-in options are checked by how much they move from 1,000 to 1,001 steps: 0.0089 and 0.027 in
     // the parent, 0.00004 and 0.0049 now.  On Leisen-Reimer and Joshi trees, at 1,001 steps, the jump at the strike
-    // stays at the nodes, and a knock-out and a knock-in add up to the European option within 3e-8; at 1,000 they
-    // were 0.118 off, and are 9.4e-5 off.
+    // stays at the nodes, and a knock-out and a knock-in add up to the European option within 3e-8.  At 1,000 steps
+    // the lattices take one more, as the trees do (#472), so they price as at 1,001; when they took one step fewer
+    // than the trees, the sum was 0.118 off in the parent and 9.4e-5 off with the average.
     const Date today(12, November, 2026);
     Settings::instance().evaluationDate() = today;
     const DayCounter dc = Actual365Fixed();
@@ -1767,7 +1770,7 @@ BOOST_AUTO_TEST_CASE(testBinomialDigitalWhereverItsTriggerFalls)
                     DoubleBarrierOption knockIn(DoubleBarrier::KnockIn, 80.0, 120.0, 0.0, cash, european);
                     knockOut.setPricingEngine(engine);
                     knockIn.setPricingEngine(engine);
-                    BOOST_CHECK_SMALL(knockOut.NPV() + knockIn.NPV() - expected, steps % 2 == 1 ? 1.0e-6 : 1.0e-3);
+                    BOOST_CHECK_SMALL(knockOut.NPV() + knockIn.NPV() - expected, 1.0e-6);
                 }
             }
         }
@@ -1834,6 +1837,75 @@ BOOST_AUTO_TEST_CASE(testBinomialKnockOutPaysNothingPastItsBarriers)
     check(std::type_identity<Tian>(), "Tian", false);
     check(std::type_identity<LeisenReimer>(), "Leisen-Reimer", true);
     check(std::type_identity<Joshi4>(), "Joshi", true);
+}
+
+BOOST_AUTO_TEST_CASE(testBinomialEvenStepsOnTreesBuiltAroundTheStrike)
+{
+    BOOST_TEST_MESSAGE("Testing the binomial double barrier engine at an even number of steps on trees built around "
+                       "the strike...");
+
+    // As in EuropeanOptionTests' case of the same name: Leisen-Reimer and Joshi trees, and their extended versions,
+    // take an odd number of steps, one more than an even number given, and so do the lattices, so an even number
+    // prices as one more, to the bit, on both lattices (#472).
+    const Date today(12, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.02, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+    const auto european = ext::make_shared<EuropeanExercise>(today + 365);
+    const struct
+    {
+        std::string name;
+        DoubleBarrier::Type type;
+        ext::shared_ptr<StrikedTypePayoff> payoff;
+    } cases[] = {
+        {"knock-out call", DoubleBarrier::KnockOut, ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0)},
+        {"knock-in put", DoubleBarrier::KnockIn, ext::make_shared<PlainVanillaPayoff>(Option::Put, 100.0)},
+        {"knock-out cash-or-nothing call", DoubleBarrier::KnockOut,
+         ext::make_shared<CashOrNothingPayoff>(Option::Call, 110.0, 10.0)},
+    };
+
+    const auto check = [&](auto tree, const std::string& name)
+    {
+        using T = typename decltype(tree)::type;
+        for (Size steps : {10, 100})
+        {
+            const std::vector<std::pair<std::string, std::function<ext::shared_ptr<PricingEngine>(Size)>>> engines = {
+                {"plain",
+                 [&](Size n)
+                 {
+                     return ext::make_shared<BinomialDoubleBarrierEngine<T, DiscretizedDoubleBarrierOption>>(process,
+                                                                                                             n);
+                 }},
+                {"Derman-Kani", [&](Size n)
+                 {
+                     return ext::make_shared<BinomialDoubleBarrierEngine<T, DiscretizedDermanKaniDoubleBarrierOption>>(
+                         process, n);
+                 }}};
+            for (const auto& [lattice, engine] : engines)
+            {
+                for (const auto& c : cases)
+                {
+                    BOOST_TEST_CONTEXT(name << " tree, " << lattice << " lattice, " << steps << " steps, " << c.name)
+                    {
+                        DoubleBarrierOption even(c.type, 80.0, 120.0, 0.0, c.payoff, european);
+                        DoubleBarrierOption odd(c.type, 80.0, 120.0, 0.0, c.payoff, european);
+                        even.setPricingEngine(engine(steps));
+                        odd.setPricingEngine(engine(steps + 1));
+                        BOOST_CHECK_EQUAL(even.NPV(), odd.NPV());
+                        BOOST_CHECK_EQUAL(even.delta(), odd.delta());
+                        BOOST_CHECK_EQUAL(even.gamma(), odd.gamma());
+                        BOOST_CHECK_EQUAL(even.theta(), odd.theta());
+                    }
+                }
+            }
+        }
+    };
+    check(std::type_identity<LeisenReimer>(), "Leisen-Reimer");
+    check(std::type_identity<Joshi4>(), "Joshi");
+    check(std::type_identity<ExtendedLeisenReimer>(), "extended Leisen-Reimer");
+    check(std::type_identity<ExtendedJoshi4>(), "extended Joshi");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

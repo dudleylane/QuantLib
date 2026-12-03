@@ -44,6 +44,9 @@ namespace QuantLib
               See Journal of Derivatives, 1/1994,
               "Bumping up against the barrier with the binomial method"
 
+        \note Leisen-Reimer and Joshi trees, and their extended versions, take an odd number of steps: given an even
+              number, the engine prices on one step more, as the tree is built (#472).
+
         \note A European payoff is paid whatever its sign, as its holder can't decline it, so a gap payoff's
               negative part counts; with American or Bermudan exercise the holder exercises only where the payoff
               is worth more than holding on (#243).
@@ -52,20 +55,19 @@ namespace QuantLib
               strike and a superfund or supershare one at both, counts its jump in proportion to where it falls among
               the nodes: the node whose cell holds the jump takes the payoff's average over the cell, so that the value
               doesn't swing with whether the number of steps puts a node on the jump (#292).  On a Leisen-Reimer or
-              Joshi tree, at an odd number of steps, the jump at the strike stays at the nodes, as the tree is built
-              around the strike and prices it there.  At a knock-out barrier the cells stop, so a jump at or past the
-              barrier counts at no live node, and where the barrier lies inside the cell of the live node next to it,
-              the cell's average weighs each point by its distance to the barrier (#473).  On a Cox-Ross-Rubinstein
-              tree, struck at 119.5 under a barrier at 120, a cash-or-nothing call paying 10, worth 0.0011, comes out
-              within 1.4e-5 of that at the 18 of the 25 numbers of steps from 389 to 2,122 where no node lies on the
-              barrier at expiry; when the cell reached past the barrier and took the probability as even across it, it
-              came out up to 0.0046 above.  Where a node lies on the barrier, the paths that end between the cell of
-              the live node below it and the barrier count at no node, and the call comes out at 0, as at the nodes
-              alone.  A call struck at or past an up-and-out barrier, or a put struck at or past a down-and-out one,
-              comes out at 0; a put struck at an up-and-out barrier, or a call at a down-and-out one, pays on every
-              path that survives and comes out as one struck far past the barrier, except on Leisen-Reimer and Joshi
-              trees, which are built around each option's strike.  With American or Bermudan exercise the exercise
-              condition takes the payoff at the nodes.
+              Joshi tree the jump at the strike stays at the nodes, as the tree is built around the strike and prices it
+              there.  At a knock-out barrier the cells stop, so a jump at or past the barrier counts at no live node,
+              and where the barrier lies inside the cell of the live node next to it, the cell's average weighs each
+              point by its distance to the barrier (#473).  On a Cox-Ross-Rubinstein tree, struck at 119.5 under a
+              barrier at 120, a cash-or-nothing call paying 10, worth 0.0011, comes out within 1.4e-5 of that at the 18
+              of the 25 numbers of steps from 389 to 2,122 where no node lies on the barrier at expiry; when the cell
+              reached past the barrier and took the probability as even across it, it came out up to 0.0046 above.
+              Where a node lies on the barrier, the paths that end between the cell of the live node below it and the
+              barrier count at no node, and the call comes out at 0, as at the nodes alone.  A call struck at or past an
+              up-and-out barrier, or a put struck at or past a down-and-out one, comes out at 0; a put struck at an
+              up-and-out barrier, or a call at a down-and-out one, pays on every path that survives and comes out as one
+              struck far past the barrier, except on Leisen-Reimer and Joshi trees, which are built around each option's
+              strike.  With American or Bermudan exercise the exercise condition takes the payoff at the nodes.
 
         \test the correctness of the returned values is tested by
               checking it against analytic european results.
@@ -173,11 +175,14 @@ namespace QuantLib
                 optimum_steps = maxTimeSteps_; // too high, limit
         }
 
-        TimeGrid grid(maturity, optimum_steps);
-
         ext::shared_ptr<T> tree(new T(bs, maturity, optimum_steps, payoff->strike()));
 
-        ext::shared_ptr<BlackScholesLattice<T>> lattice(new BlackScholesLattice<T>(tree, r, maturity, optimum_steps));
+        // A tree can take more steps than it's given: Leisen-Reimer and Joshi trees take an odd number, one more than
+        // an even number given.  The grid and the lattice take the tree's own number (#472).
+        const Size steps = tree->columns() - 1;
+        TimeGrid grid(maturity, steps);
+
+        ext::shared_ptr<BlackScholesLattice<T>> lattice(new BlackScholesLattice<T>(tree, r, maturity, steps));
 
         D option(arguments_, *process_, grid);
         option.initialize(lattice, maturity);

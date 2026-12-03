@@ -44,6 +44,9 @@ namespace QuantLib
         also work with DiscretizedDermanKaniDoubleBarrierOption to
         implement a Derman-Kani optimization.
 
+        \note Leisen-Reimer and Joshi trees, and their extended versions, take an odd number of steps: given an even
+              number, the engine prices on one step more, as the tree is built (#472).
+
         \note A European payoff is paid whatever its sign, as its holder can't decline it, so a gap payoff's
               negative part counts; with American or Bermudan exercise the holder exercises only where the payoff
               is worth more than holding on (#243).
@@ -52,16 +55,16 @@ namespace QuantLib
               strike and a superfund or supershare one at both, counts its jump in proportion to where it falls among
               the nodes: the node whose cell holds the jump takes the payoff's average over the cell, so that the value
               doesn't swing with whether the number of steps puts a node on the jump (#292).  On a Leisen-Reimer or
-              Joshi tree, at an odd number of steps, the jump at the strike stays at the nodes, as the tree is built
-              around the strike and prices it there.  At a knock-out's barriers the cells stop, so a jump at or past a
-              barrier counts at no live node, and where a barrier lies inside the cell of the live node next to it, the
-              cell's average weighs each point by its distance to the barrier, or by the product of its distances to
-              the two where the cell reaches both (#473).  The average can still be further off than the payoff at the
-              nodes was: on a Cox-Ross-Rubinstein tree, struck at 80.5 inside barriers at 80 and 120, a cash-or-nothing
-              call paying 10 comes out up to 0.0082 off at 950 to 1,050 steps on the Derman-Kani lattice, against 0.0068
-              at the nodes alone; struck at 82, 0.0083 against 0.020, and at 119.5, 0.0022 against 0.0073.  A call
-              struck at or past the upper barrier, or a put struck at or past the lower one, comes out at 0.  With
-              American or Bermudan exercise the exercise condition takes the payoff at the nodes.
+              Joshi tree the jump at the strike stays at the nodes, as the tree is built around the strike and prices it
+              there.  At a knock-out's barriers the cells stop, so a jump at or past a barrier counts at no live node,
+              and where a barrier lies inside the cell of the live node next to it, the cell's average weighs each point
+              by its distance to the barrier, or by the product of its distances to the two where the cell reaches both
+              (#473).  The average can still be further off than the payoff at the nodes was: on a Cox-Ross-Rubinstein
+              tree, struck at 80.5 inside barriers at 80 and 120, a cash-or-nothing call paying 10 comes out up to
+              0.0082 off at 950 to 1,050 steps on the Derman-Kani lattice, against 0.0068 at the nodes alone; struck at
+              82, 0.0083 against 0.020, and at 119.5, 0.0022 against 0.0073.  A call struck at or past the upper
+              barrier, or a put struck at or past the lower one, comes out at 0.  With American or Bermudan exercise the
+              exercise condition takes the payoff at the nodes.
 
         \test the correctness of the returned values is tested by
               checking it against analytic results.
@@ -119,11 +122,14 @@ namespace QuantLib
         ext::shared_ptr<StochasticProcess1D> bs(
             new GeneralizedBlackScholesProcess(process_->stateVariable(), flatDividends, flatRiskFree, flatVol));
 
-        TimeGrid grid(maturity, timeSteps_);
-
         ext::shared_ptr<T> tree(new T(bs, maturity, timeSteps_, payoff->strike()));
 
-        ext::shared_ptr<BlackScholesLattice<T>> lattice(new BlackScholesLattice<T>(tree, r, maturity, timeSteps_));
+        // A tree can take more steps than it's given: Leisen-Reimer and Joshi trees take an odd number, one more than
+        // an even number given.  The grid and the lattice take the tree's own number (#472).
+        const Size steps = tree->columns() - 1;
+        TimeGrid grid(maturity, steps);
+
+        ext::shared_ptr<BlackScholesLattice<T>> lattice(new BlackScholesLattice<T>(tree, r, maturity, steps));
 
         D option(arguments_, *process_, grid);
         option.initialize(lattice, maturity);

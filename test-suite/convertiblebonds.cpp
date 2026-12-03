@@ -23,6 +23,7 @@
 #include <ql/cashflows/cashflows.hpp>
 #include <ql/cashflows/couponpricer.hpp>
 #include <ql/cashflows/simplecashflow.hpp>
+#include <ql/experimental/lattices/extendedbinomialtree.hpp>
 #include <ql/indexes/ibor/euribor.hpp>
 #include <ql/instruments/bonds/convertiblebonds.hpp>
 #include <ql/instruments/bonds/fixedratebond.hpp>
@@ -559,6 +560,56 @@ BOOST_AUTO_TEST_CASE(testBinomialConversionAtMaturity)
     // At a spot of 100 the bond is well in the money for conversion.
     BOOST_CHECK_GT(european.NPV(), 1.5 * redemption);
     BOOST_CHECK_SMALL(american.NPV() - european.NPV(), 1.0e-10);
+}
+
+BOOST_AUTO_TEST_CASE(testBinomialEvenStepsOnTreesBuiltAroundTheStrike)
+{
+    BOOST_TEST_MESSAGE("Testing the binomial convertible engine at an even number of steps on trees built around the "
+                       "strike...");
+
+    // As in EuropeanOptionTests' case of the same name: Leisen-Reimer and Joshi trees, and their extended versions,
+    // take an odd number of steps, one more than an even number given, and so do the lattice and the bond's grid, so
+    // an even number prices as one more, to the bit (#472).
+    const Date today(12, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.02, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+    const Calendar calendar = TARGET();
+    const Date maturity = calendar.advance(today, 5, Years);
+    const Schedule schedule(today, maturity, Period(Semiannual), calendar, Unadjusted, Unadjusted,
+                            DateGeneration::Backward, false);
+    const CallabilitySchedule callability{
+        ext::make_shared<SoftCallability>(Bond::Price(110.0, Bond::Price::Clean), schedule.date(4), 1.2),
+        ext::make_shared<Callability>(Bond::Price(105.0, Bond::Price::Clean), Callability::Call, schedule.date(6)),
+        ext::make_shared<Callability>(Bond::Price(95.0, Bond::Price::Clean), Callability::Put, schedule.date(8))};
+    const DividendSchedule dividends{ext::make_shared<FixedDividend>(1.0, today + 180),
+                                     ext::make_shared<FixedDividend>(1.0, today + 545)};
+    const Handle<Quote> spread(ext::make_shared<SimpleQuote>(0.005));
+    ConvertibleFixedCouponBond bond(ext::make_shared<AmericanExercise>(today, maturity), 1.0, callability, today, 3,
+                                    {0.05}, Actual360(), schedule, 100.0);
+
+    const auto check = [&](auto tree, const std::string& name)
+    {
+        using T = typename decltype(tree)::type;
+        for (Size steps : {10, 100})
+        {
+            BOOST_TEST_CONTEXT(name << " tree, " << steps << " steps")
+            {
+                bond.setPricingEngine(
+                    ext::make_shared<BinomialConvertibleEngine<T>>(process, steps, spread, dividends));
+                const Real even = bond.NPV();
+                bond.setPricingEngine(
+                    ext::make_shared<BinomialConvertibleEngine<T>>(process, steps + 1, spread, dividends));
+                BOOST_CHECK_EQUAL(even, bond.NPV());
+            }
+        }
+    };
+    check(std::type_identity<LeisenReimer>(), "Leisen-Reimer");
+    check(std::type_identity<Joshi4>(), "Joshi");
+    check(std::type_identity<ExtendedLeisenReimer>(), "extended Leisen-Reimer");
+    check(std::type_identity<ExtendedJoshi4>(), "extended Joshi");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
