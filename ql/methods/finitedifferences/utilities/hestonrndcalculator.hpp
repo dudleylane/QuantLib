@@ -28,16 +28,78 @@
 
 #include <ql/methods/finitedifferences/utilities/riskneutraldensitycalculator.hpp>
 #include <ql/shared_ptr.hpp>
+#include <complex>
 
 namespace QuantLib
 {
     class HestonProcess;
 
+    namespace detail
+    {
+
+        //! The distribution of X = log(S_t / F_t) under the Heston model, F_t the forward
+        /*! Its density and its tails are Fourier inversions on a line Im w = a strictly inside the strip of finite
+            moments E[e^{aX}] (a contour shift; Andersen and Lake, 2018). The strip's ends are where the moment's
+            explosion time is t (Andersen and Piterbarg, 2007), held to +-200. The density's line goes through the
+            saddle point of e^{-a y} E[e^{aX}], where its integrand neither cancels nor grows, and each integral
+            stops where the characteristic function falls below 1e-16 of its value at 0, refusing one that hasn't
+            fallen by 1e5. Every Gauss-Lobatto runs without its convergence estimate, which accepted subintervals it
+            hadn't resolved (#387). AnalyticPDFHestonEngine prices with it, and HestonRNDCalculator::pdf is its
+            density.
+
+            An integral can still miss its accuracy many times over where its integrand oscillates many times before
+            it decays: at kappa 0.5, sigma 2, rho 1 and thirty years, the density 4 standard deviations below the
+            mean, asked for to 3.35e-12, was 1.1e-9 off. At rho = -1 or 1 the characteristic function decays only
+            as exp(-c sqrt(u)), and at rho = 1 with sigma = 2 kappa, where X is an affine function of v_t, only as
+            u^(-2 kappa theta / sigma^2), so an integral can still be above the cutoff at Re w = 1e5, and is refused.
+
+            References:
+
+            L. Andersen and V. Piterbarg, 2007, Moment explosions in stochastic volatility models, Finance and
+            Stochastics 11, 29-50.
+
+            L. Andersen and M. Lake, 2018, Robust High-Precision Option Pricing by Fourier Transforms: Contour
+            Deformations and Double-Exponential Quadrature,
+            https://papers.ssrn.com/sol3/papers.cfm?abstract_id=3231626
+        */
+        class HestonLogMoneynessDistribution
+        {
+          public:
+            HestonLogMoneynessDistribution(Real v0, Real kappa, Real theta, Real sigma, Real rho, Time t);
+
+            //! E[e^{aX}] is finite for lowerMomentBound() < a < upperMomentBound()
+            Real lowerMomentBound() const { return pMinus_; }
+            Real upperMomentBound() const { return pPlus_; }
+            //! the expected integrated variance V, so that E[X] = -V/2; X has no density where it is 0
+            Real expectedIntegratedVariance() const { return variance_; }
+            //! log E[e^{aX}], for a strictly inside the strip
+            Real logMoment(Real a) const;
+            //! the density of X at y, to an absolute accuracy, in at most maxEvaluations
+            Real density(Real y, Real absoluteAccuracy, Size maxEvaluations) const;
+            //! E[e^{sX} 1{X > y}] where upper, E[e^{sX} 1{X < y}] where not, for s strictly inside the strip
+            Real tail(Real y, Real s, bool upper, Real absoluteAccuracy, Size maxEvaluations) const;
+
+          private:
+            std::complex<Real> lnPsi(const std::complex<Real>& w) const;
+            Real explosionTime(Real q) const;
+            Real momentBound(bool upper) const;
+            Real saddlePoint(Real y) const;
+            Real cutoff(Real a, Real logM) const;
+
+            Real v0_, kappa_, theta_, sigma_, rho_;
+            Time t_;
+            Real variance_, pMinus_, pPlus_;
+        };
+    }
+
     //! Risk neutral terminal probability density for the Heston model
 
-    /*! References:
+    /*! pdf is detail::HestonLogMoneynessDistribution's density, to an absolute accuracy of 0.1 integrationEps
+        (#387). cdf and invcdf take the formula from A. Dragulescu and V. Yakovenko.
 
-        The formulas are taken from A. Dragulescu, V. Yakovenko, 2002.
+        References:
+
+        A. Dragulescu, V. Yakovenko, 2002.
         Probability distribution of returns in the Heston model
         with stochastic volatility.
         http://arxiv.org/pdf/cond-mat/0203046.pdf

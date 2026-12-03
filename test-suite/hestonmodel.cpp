@@ -5077,6 +5077,321 @@ BOOST_AUTO_TEST_CASE(testAnalyticPDFHestonEngine)
     }
 }
 
+namespace
+{
+    // S^n, as a payoff struck at 0, which AnalyticPDFHestonEngine doesn't split at
+    class PdfHestonPowerPayoff : public StrikedTypePayoff
+    {
+      public:
+        explicit PdfHestonPowerPayoff(Real n) : StrikedTypePayoff(Option::Call, 0.0), n_(n) {}
+        std::string name() const override { return "Power"; }
+        Real operator()(Real price) const override { return std::pow(price, n_); }
+
+      private:
+        Real n_;
+    };
+
+    // a cash-or-nothing digital paying 1 at its strike too
+    class PdfHestonInclusiveDigital : public StrikedTypePayoff
+    {
+      public:
+        PdfHestonInclusiveDigital(Option::Type type, Real strike) : StrikedTypePayoff(type, strike) {}
+        std::string name() const override { return "InclusiveCashOrNothing"; }
+        Real operator()(Real price) const override
+        {
+            return (type_ == Option::Call ? price >= strike_ : price <= strike_) ? 1.0 : 0.0;
+        }
+    };
+
+    // a call or a put the engine sees only through its values: struck at 0, so the engine neither splits at its kink
+    // nor widens its body to it
+    class PdfHestonOpaqueVanilla : public StrikedTypePayoff
+    {
+      public:
+        PdfHestonOpaqueVanilla(Option::Type type, Real kink) : StrikedTypePayoff(type, 0.0), kink_(kink) {}
+        std::string name() const override { return "OpaqueVanilla"; }
+        Real operator()(Real price) const override
+        {
+            return std::max(type_ == Option::Call ? price - kink_ : kink_ - price, 0.0);
+        }
+
+      private:
+        Real kink_;
+    };
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticPDFHestonEngineReadsThePayoffInsideItsPieces)
+{
+    BOOST_TEST_MESSAGE("Testing that the analytic PDF Heston engine reads the payoff inside its pieces...");
+
+    // The engine splits its integral at the strike and reads the payoff at S held strictly inside each piece, so a
+    // digital paying at its strike and one that doesn't sample the same values and price the same, to the bit. Read
+    // at a piece's end instead, S = F e^{log(K / F)} rounds to K at most of these strikes, and a cash-or-nothing
+    // call loses its payment on that point.
+    const Date settlementDate(5, January, 2014);
+    Settings::instance().evaluationDate() = settlementDate;
+    const DayCounter dayCounter = Actual365Fixed();
+    const auto model = ext::make_shared<HestonModel>(ext::make_shared<HestonProcess>(
+        Handle<YieldTermStructure>(flatRate(settlementDate, 0.07, dayCounter)),
+        Handle<YieldTermStructure>(flatRate(settlementDate, 0.185, dayCounter)),
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), 0.1, 4.0, 0.05, 1.0, -0.5));
+    const auto engine = ext::make_shared<AnalyticPDFHestonEngine>(model);
+    const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(Date(5, July, 2014));
+
+    for (Option::Type type : {Option::Call, Option::Put})
+        for (Real strike = 40; strike < 190; strike += 20)
+        {
+            VanillaOption standard(ext::make_shared<CashOrNothingPayoff>(type, strike, 1.0), exercise);
+            standard.setPricingEngine(engine);
+            VanillaOption inclusive(ext::make_shared<PdfHestonInclusiveDigital>(type, strike), exercise);
+            inclusive.setPricingEngine(engine);
+            if (standard.NPV() != inclusive.NPV())
+                BOOST_ERROR("a digital paying at its strike priced differently from one that does not"
+                            << "\n    type       : " << type << "\n    strike     : " << strike << std::setprecision(17)
+                            << "\n    not paying : " << standard.NPV() << "\n    paying     : " << inclusive.NPV());
+        }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticPDFHestonEngineWithHeavyTails)
+{
+    BOOST_TEST_MESSAGE("Testing the analytic PDF Heston engine where the tails are heavy...");
+
+    // #387's rows: ten years, spot 100, r 3 %, q 1 %, v0 0.01, theta 0.04, sigma 0.3, rho 0.5. Until #387 the
+    // engine's calls were 1.25e-2 low at kappa 1 and 1.96 to 1.98 low at kappa 0.01. At kappa 0.01 some of the
+    // integrals, densities and tails, need more than the default budget of 10,000 evaluations, so the engine throws
+    // there, naming the budget: the call needs 22,000 and the put 17,000. The case prices at 50,000, more than twice
+    // what either needs, and checks the default's throw on the call, which needs more than twice the default, so a
+    // build that rounds differently stays on the same side of both checks.
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.03, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.01, dc));
+    const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
+    const Date maturity = today + Period(10, Years);
+    const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(maturity);
+    const DiscountFactor rD = rTS->discount(maturity);
+    const Real F = s0->value() * qTS->discount(maturity) / rD;
+    const Real eps = 1e-6;
+
+    for (Real kappa : {1.0, 0.01})
+    {
+        const auto model =
+            ext::make_shared<HestonModel>(ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.01, kappa, 0.04, 0.3, 0.5));
+        const auto reference = ext::make_shared<AnalyticHestonEngine>(model, 1e-13, 10000000);
+        const auto engine = ext::make_shared<AnalyticPDFHestonEngine>(model, eps, kappa == 1.0 ? 10000 : 50000);
+        const auto price =
+            [&](const ext::shared_ptr<StrikedTypePayoff>& payoff, const ext::shared_ptr<PricingEngine>& pricer)
+        {
+            VanillaOption option(payoff, exercise);
+            option.setPricingEngine(pricer);
+            return option.NPV();
+        };
+        const auto call = [&](Real K)
+        { return price(ext::make_shared<PlainVanillaPayoff>(Option::Call, K), reference); };
+
+        for (Real K : kappa == 1.0 ? std::vector<Real>{80.0, 100.0, 120.0} : std::vector<Real>{100.0})
+        {
+            // a digital is minus the call's slope in K: central differences at h and h/2, Richardson-extrapolated
+            const Real h = 1e-3 * K;
+            const Real slope =
+                (4.0 * (call(K + h / 2) - call(K - h / 2)) / h - (call(K + h) - call(K - h)) / (2 * h)) / 3;
+            const Real c = call(K);
+            const std::vector<std::pair<ext::shared_ptr<StrikedTypePayoff>, Real>> cases = {
+                {ext::make_shared<PlainVanillaPayoff>(Option::Call, K), c},
+                {ext::make_shared<PlainVanillaPayoff>(Option::Put, K), c - rD * (F - K)},
+                {ext::make_shared<CashOrNothingPayoff>(Option::Call, K, 1.0), -slope},
+                {ext::make_shared<CashOrNothingPayoff>(Option::Put, K, 1.0), rD + slope}};
+            for (const auto& [payoff, expected] : cases)
+            {
+                const Real calculated = price(payoff, engine);
+                if (std::fabs(calculated - expected) > eps)
+                    BOOST_ERROR("failed to reproduce the price with the analytic PDF Heston engine"
+                                << "\n    kappa      : " << kappa << "\n    payoff     : " << payoff->description()
+                                << std::setprecision(12) << "\n    expected   : " << expected << "\n    calculated : "
+                                << calculated << "\n    diff       : " << std::fabs(calculated - expected)
+                                << "\n    tolerance  : " << eps);
+            }
+        }
+
+        if (kappa == 0.01)
+            BOOST_CHECK_EXCEPTION(price(ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                                        ext::make_shared<AnalyticPDFHestonEngine>(model)),
+                                  Error, ExpectedErrorMessage("(gaussLobattoIntegrationOrder 10000)"));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticPDFHestonEngineOnItsExpiryDate)
+{
+    BOOST_TEST_MESSAGE("Testing the analytic PDF Heston engine on its expiry date...");
+
+    // Only where reference-date events count is an option expiring today alive. Its price is the payoff at the
+    // forward, which today is the spot; the engine returned 0 there until #387.
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    Settings::instance().includeReferenceDateEvents() = true;
+    const DayCounter dc = Actual365Fixed();
+    const auto model = ext::make_shared<HestonModel>(ext::make_shared<HestonProcess>(
+        Handle<YieldTermStructure>(flatRate(today, 0.03, dc)), Handle<YieldTermStructure>(flatRate(today, 0.01, dc)),
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), 0.04, 1.0, 0.04, 0.5, -0.7));
+    const auto engine = ext::make_shared<AnalyticPDFHestonEngine>(model);
+    const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(today);
+
+    const std::vector<std::pair<ext::shared_ptr<StrikedTypePayoff>, Real>> cases = {
+        {ext::make_shared<PlainVanillaPayoff>(Option::Call, 90.0), 10.0},
+        {ext::make_shared<PlainVanillaPayoff>(Option::Put, 90.0), 0.0},
+        {ext::make_shared<PlainVanillaPayoff>(Option::Put, 110.0), 10.0},
+        {ext::make_shared<CashOrNothingPayoff>(Option::Call, 90.0, 1.0), 1.0},
+        {ext::make_shared<CashOrNothingPayoff>(Option::Put, 90.0, 1.0), 0.0}};
+    for (const auto& [payoff, expected] : cases)
+    {
+        VanillaOption option(payoff, exercise);
+        option.setPricingEngine(engine);
+        const Real calculated = option.NPV();
+        if (std::fabs(calculated - expected) > 1e-12)
+            BOOST_ERROR("failed to price an option on its expiry date with the analytic PDF Heston engine"
+                        << "\n    payoff     : " << payoff->description() << "\n    expected   : " << expected
+                        << "\n    calculated : " << calculated);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticPDFHestonEngineOnMomentsOfTheSpot)
+{
+    BOOST_TEST_MESSAGE("Testing the analytic PDF Heston engine on moments of the spot...");
+
+    // A call struck at 0 is worth the spot less its dividends, and S^0.5 the discounted moment E[S^0.5], whose tails
+    // aren't affine, so the engine extends its range by a Chernoff bound. E[S^3.5] is infinite, since the moments of
+    // orders above 2.994 explode within ten years, and the engine refuses it (#387).
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.03, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.01, dc));
+    const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
+    const Real v0 = 0.01, kappa = 1.0, theta = 0.04, sigma = 0.3, rho = 0.5;
+    const auto model =
+        ext::make_shared<HestonModel>(ext::make_shared<HestonProcess>(rTS, qTS, s0, v0, kappa, theta, sigma, rho));
+    const auto engine = ext::make_shared<AnalyticPDFHestonEngine>(model);
+    const Date maturity = today + Period(10, Years);
+    const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(maturity);
+    const Time t = dc.yearFraction(today, maturity);
+    const DiscountFactor rD = rTS->discount(maturity);
+    const Real F = s0->value() * qTS->discount(maturity) / rD;
+    const Real eps = 1e-6;
+
+    // E[(S / F)^n] = psi(-i n), psi the characteristic function of log(S / F)
+    const auto moment = [&](Real n)
+    { return std::exp(std::real(detail::hestonLnChF(kappa, theta, sigma, rho, v0, std::complex<Real>(0.0, -n), t))); };
+    const std::vector<std::pair<ext::shared_ptr<StrikedTypePayoff>, Real>> cases = {
+        {ext::make_shared<PlainVanillaPayoff>(Option::Call, 0.0), rD * F},
+        {ext::make_shared<PlainVanillaPayoff>(Option::Put, 0.0), 0.0},
+        {ext::make_shared<PdfHestonPowerPayoff>(0.5), rD * std::sqrt(F) * moment(0.5)}};
+    for (const auto& [payoff, expected] : cases)
+    {
+        VanillaOption option(payoff, exercise);
+        option.setPricingEngine(engine);
+        const Real calculated = option.NPV();
+        if (std::fabs(calculated - expected) > eps)
+            BOOST_ERROR("failed to reproduce a moment of the spot with the analytic PDF Heston engine"
+                        << "\n    payoff     : " << payoff->description() << std::setprecision(12)
+                        << "\n    expected   : " << expected << "\n    calculated : " << calculated
+                        << "\n    diff       : " << std::fabs(calculated - expected) << "\n    tolerance  : " << eps);
+    }
+
+    VanillaOption exploding(ext::make_shared<PdfHestonPowerPayoff>(3.5), exercise);
+    exploding.setPricingEngine(engine);
+    BOOST_CHECK_EXCEPTION(exploding.NPV(), Error, ExpectedErrorMessage("] is infinite"));
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticPDFHestonEngineNearUnitCorrelation)
+{
+    BOOST_TEST_MESSAGE("Testing the analytic PDF Heston engine near a correlation of -1 or 1...");
+
+    // X = log(S_T / F_T) = (rho / sigma) (v_T - v_0 - kappa theta T) + (rho kappa / sigma - 1/2) I
+    // + sqrt(1 - rho^2) int sqrt(v) dZ, I = int v. So at rho = -1 X is at most y_b = -rho (v_0 + kappa theta T) /
+    // sigma, and near rho = -1 its density falls to 0 within a sliver above y_b; near rho = 1, below it, where kappa >=
+    // sigma / 2 or the expiry is short. A Gauss-Lobatto rule whose samples all fall past the sliver integrates 0 and
+    // accepts it, so the engine splits its body at y_b and halves each side toward it (#387). Spot 100, r 3 %, q 1 %,
+    // v0 = theta = 0.04; calls where rho < 0 and puts where rho > 0, struck at F e^{f y_b}. Until #387 the engine threw
+    // on the first three rows and was 8.2e-4 and 3.8e-6 off on the last two. Each row is priced within 1.3e-9 of 0 if a
+    // part of that treatment is changed:
+    // - five years, rho -0.999, f 1: the sliver's side halved only to the bulk side's scale, sqrt(1 - rho^2) sqrt(V);
+    // - seven days, kappa 0.5, sigma 2, rho 0.999, f 0.5: the split made only where rho < 0 or rho kappa >= sigma / 2;
+    // - ten years, rho -1, f 0.9, a call seen only through its values: each side halved at most 4 times, not 8;
+    // - seven days, kappa 4, rho 0.99, f 1: the sliver's side halved only to 64 times its scale, not 16;
+    // - thirty years, sigma 0.3, rho 0.999, f 0.9, a put seen only through its values: the bulk's side likewise.
+    // Without the halvings all but the second fail, and without the split all five. The body's ends, held to where
+    // X's mass beyond is below e^-46, aren't pinned by a row: where they matter, as for a one-year put at kappa 4,
+    // sigma 2, rho 1 and f 0.5, they bring the evaluations a density needs from 10,001-15,000 to 9,001-10,000, too
+    // close to the default order to test.
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.03, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.01, dc));
+    const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
+    const Real eps = 1e-6;
+    struct Row
+    {
+        Period maturity;
+        Real kappa, sigma, rho, f;
+        bool opaque;
+    };
+    const std::vector<Row> rows = {{Period(5, Years), 0.5, 1.0, -0.999, 1.0, false},
+                                   {Period(7, Days), 0.5, 2.0, 0.999, 0.5, false},
+                                   {Period(10, Years), 0.5, 1.0, -1.0, 0.9, true},
+                                   {Period(7, Days), 4.0, 1.0, 0.99, 1.0, false},
+                                   {Period(30, Years), 0.5, 0.3, 0.999, 0.9, true}};
+    for (const Row& row : rows)
+    {
+        const auto model = ext::make_shared<HestonModel>(
+            ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, row.kappa, 0.04, row.sigma, row.rho));
+        const Date maturity = today + row.maturity;
+        const Time t = dc.yearFraction(today, maturity);
+        const Real F = s0->value() * qTS->discount(maturity) / rTS->discount(maturity);
+        const Real yb = -row.rho * (0.04 + row.kappa * 0.04 * t) / row.sigma;
+        const Real K = F * std::exp(row.f * yb);
+        const Option::Type type = row.rho < 0.0 ? Option::Call : Option::Put;
+        const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(maturity);
+
+        VanillaOption reference(ext::make_shared<PlainVanillaPayoff>(type, K), exercise);
+        reference.setPricingEngine(ext::make_shared<AnalyticHestonEngine>(model, 1e-13, 10000000));
+        const Real expected = reference.NPV();
+
+        const ext::shared_ptr<StrikedTypePayoff> payoff =
+            row.opaque ? ext::shared_ptr<StrikedTypePayoff>(ext::make_shared<PdfHestonOpaqueVanilla>(type, K)) :
+                         ext::shared_ptr<StrikedTypePayoff>(ext::make_shared<PlainVanillaPayoff>(type, K));
+        VanillaOption option(payoff, exercise);
+        option.setPricingEngine(ext::make_shared<AnalyticPDFHestonEngine>(model));
+        Real calculated = Null<Real>();
+        std::string failure;
+        try
+        {
+            calculated = option.NPV();
+        }
+        catch (std::exception& e)
+        {
+            failure = e.what();
+        }
+        if (!failure.empty())
+            BOOST_ERROR("failed to price an option near a correlation of -1 or 1 with the analytic PDF Heston engine"
+                        << "\n    maturity   : " << row.maturity << "\n    kappa      : " << row.kappa
+                        << "\n    sigma      : " << row.sigma << "\n    rho        : " << row.rho
+                        << "\n    type       : " << type << "\n    strike     : " << K
+                        << "\n    payoff     : " << (row.opaque ? "seen only through its values" : "striked")
+                        << "\n    error      : " << failure);
+        else if (std::fabs(calculated - expected) > eps)
+            BOOST_ERROR(
+                "failed to reproduce the price near a correlation of -1 or 1 with the analytic PDF Heston engine"
+                << "\n    maturity   : " << row.maturity << "\n    kappa      : " << row.kappa
+                << "\n    sigma      : " << row.sigma << "\n    rho        : " << row.rho
+                << "\n    type       : " << type << "\n    strike     : " << K
+                << "\n    payoff     : " << (row.opaque ? "seen only through its values" : "striked")
+                << std::setprecision(12) << "\n    expected   : " << expected << "\n    calculated : " << calculated
+                << "\n    diff       : " << std::fabs(calculated - expected) << "\n    tolerance  : " << eps);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()
