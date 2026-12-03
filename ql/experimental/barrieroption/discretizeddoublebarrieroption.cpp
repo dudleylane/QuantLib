@@ -18,10 +18,24 @@
 */
 
 #include <ql/experimental/barrieroption/discretizeddoublebarrieroption.hpp>
+#include <ql/utilities/null.hpp>
 #include <vector>
 
 namespace QuantLib
 {
+
+    namespace
+    {
+        // A European option's payoff at the nodes at its exercise time, with a double knock-out's barriers (#473).
+        Array europeanPayoffInsideBarriers(const DoubleBarrierOption::arguments& args,
+                                           const Lattice& lattice,
+                                           const Array& grid)
+        {
+            if (args.barrierType != DoubleBarrier::KnockOut)
+                return detail::europeanPayoffAtNodes(*args.payoff, lattice, grid);
+            return detail::europeanPayoffAtNodes(*args.payoff, lattice, grid, args.barrier_lo, args.barrier_hi);
+        }
+    }
 
     DiscretizedDoubleBarrierOption::DiscretizedDoubleBarrierOption(const DoubleBarrierOption::arguments& args,
                                                                    const StochasticProcess& process,
@@ -48,10 +62,10 @@ namespace QuantLib
         values_ = Array(size, 0.0);
         // As DiscretizedVanillaOption does, and so its knock-in leg: a European option starts from its payoff at
         // expiry, which checkBarrier() then keeps whatever its sign (#243), and in which a jump counts in proportion
-        // to where it falls among the nodes (#292).
+        // to where it falls among the nodes (#292), within a knock-out's barriers (#473).
         if (arguments_.exercise->type() == Exercise::European && isOnTime(stoppingTimes_[0]))
         {
-            values_ = detail::europeanPayoffAtNodes(*arguments_.payoff, *method(), method()->grid(time()));
+            values_ = europeanPayoffInsideBarriers(arguments_, *method(), method()->grid(time()));
             QL_ENSURE(values_.size() == size,
                       "the lattice has " << size << " nodes at the exercise time, and its grid " << values_.size());
         }
@@ -98,10 +112,10 @@ namespace QuantLib
             default:
                 QL_FAIL("invalid option type");
         }
-        // At a European option's exercise time, the payoff it starts from (#292).
+        // At a European option's exercise time, the payoff it starts from (#292, #473).
         const bool european = arguments_.exercise->type() == Exercise::European;
         const Array europeanPayoff =
-            european && stoppingTime ? detail::europeanPayoffAtNodes(*arguments_.payoff, *method(), grid) : Array();
+            european && stoppingTime ? europeanPayoffInsideBarriers(arguments_, *method(), grid) : Array();
         const auto exerciseValue = [&](Size j) { return european ? europeanPayoff[j] : (*arguments_.payoff)(grid[j]); };
         for (Size j = 0; j < optvalues.size(); j++)
         {

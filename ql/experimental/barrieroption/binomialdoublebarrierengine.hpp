@@ -53,14 +53,15 @@ namespace QuantLib
               the nodes: the node whose cell holds the jump takes the payoff's average over the cell, so that the value
               doesn't swing with whether the number of steps puts a node on the jump (#292).  On a Leisen-Reimer or
               Joshi tree, at an odd number of steps, the jump at the strike stays at the nodes, as the tree is built
-              around the strike and prices it there.  Next to a barrier the average takes no account of the barrier
-              (#473), and it can be further off than the payoff at the nodes was: on a Cox-Ross-Rubinstein tree, struck
-              at 80.5 inside barriers at 80 and 120, a cash-or-nothing call paying 10 came out up to 0.0082 off at 950
-              to 1,050 steps on the Derman-Kani lattice, against 0.0068 at the nodes alone; struck at 82, 0.0083 against
-              0.020.  And a live node's cell can reach past a barrier: struck at 120, the same call, worth 0, came out
-              up to 0.0049 at those steps on the plain lattice and 0.0026 on the Derman-Kani one, where at the nodes
-              alone it came out at 0.  With American or Bermudan exercise the exercise condition takes the payoff at the
-              nodes.
+              around the strike and prices it there.  At a knock-out's barriers the cells stop, so a jump at or past a
+              barrier counts at no live node, and where a barrier lies inside the cell of the live node next to it, the
+              cell's average weighs each point by its distance to the barrier, or by the product of its distances to
+              the two where the cell reaches both (#473).  The average can still be further off than the payoff at the
+              nodes was: on a Cox-Ross-Rubinstein tree, struck at 80.5 inside barriers at 80 and 120, a cash-or-nothing
+              call paying 10 comes out up to 0.0082 off at 950 to 1,050 steps on the Derman-Kani lattice, against 0.0068
+              at the nodes alone; struck at 82, 0.0083 against 0.020, and at 119.5, 0.0022 against 0.0073.  A call
+              struck at or past the upper barrier, or a put struck at or past the lower one, comes out at 0.  With
+              American or Bermudan exercise the exercise condition takes the payoff at the nodes.
 
         \test the correctness of the returned values is tested by
               checking it against analytic results.

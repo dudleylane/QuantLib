@@ -49,10 +49,25 @@ namespace QuantLib
             more than the lattice does (#472), the strike falls beside a node, and its jump is averaged as on any other
             tree.
 
-            The cells take no account of a barrier: next to a knock-out barrier a cell can reach past it, and the
-            average takes the probability as even across the cell, where it falls to 0 at the barrier (#473).
+            The cells take no account of a barrier; the overload below does, for a knock-out option.
         */
         Array europeanPayoffAtNodes(const Payoff& payoff, const Lattice& lattice, const Array& grid);
+
+        /*! As above, at a knock-out option's exercise time, with the knock-out barriers \p lowerBarrier and
+            \p upperBarrier, either Null<Real>() where there is none.  A node at or past a barrier is knocked out and
+            keeps the payoff at the node, which the option replaces with the rebate.  A live node's cell stops at a
+            barrier it reaches past, as no path that ends past the barrier survives, so a jump at or past a barrier
+            counts at no live node.  Where a barrier lies inside the cell of the live node next to a knocked-out one,
+            the average over that cell weighs each point by its distance to the barrier, or by the product of its
+            distances to the two in a cell that reaches both, as the probability of surviving to a point falls to 0
+            at the barrier; every other cell weighs its points evenly.  The two cases differ in where the lattice
+            absorbs paths: on a Cox-Ross-Rubinstein tree, whose levels stay put, at the cell's end where the barrier
+            lies inside the cell, and at the knocked-out node where it lies past the cell's end.  There, with the
+            barrier on that node, the even weight errs no more than the distance's would, since the half spacing
+            between the cell's end and the barrier belongs to no live cell (#473).
+        */
+        Array europeanPayoffAtNodes(
+            const Payoff& payoff, const Lattice& lattice, const Array& grid, Real lowerBarrier, Real upperBarrier);
     }
 
     //! Discretized vanilla option

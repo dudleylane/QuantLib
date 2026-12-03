@@ -36,7 +36,8 @@ namespace QuantLib
     /*! As DiscretizedVanillaOption does, and so its knock-in leg, it starts a European option from the payoff at the
         exercise time, whatever its sign, and has to be initialized at that time, as BinomialBarrierEngine does (#243).
         That payoff is detail::europeanPayoffAtNodes(), in which a jump counts in proportion to where it falls among
-        the nodes, and the exercise condition there compares against it (#292).
+        the nodes, and the exercise condition there compares against it (#292).  A knock-out passes it its barrier, so
+        the live nodes' cells stop there and the one next to it is weighed by the distance to the barrier (#473).
     */
     class DiscretizedBarrierOption : public DiscretizedAsset
     {
