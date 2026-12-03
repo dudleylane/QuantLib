@@ -42,12 +42,11 @@ namespace QuantLib
             At the node alone, the jump counted in full or not at all, wherever it fell in the cell (#292).  Every
             other node, and a payoff that doesn't jump, takes the payoff at the node.
 
-            Leisen-Reimer and Joshi trees, and their extended versions, are built around the strike they're given.  At
-            an odd number of steps, the number they're built for, the strike falls between two nodes at the end, and
-            their probabilities price its jump there, so on their lattices the jump at the strike is left at the nodes;
-            a superfund's or supershare's other jump is still averaged.  At an even number of steps the trees take one
-            more than the lattice does (#472), the strike falls beside a node, and its jump is averaged as on any other
-            tree.
+            Leisen-Reimer and Joshi trees, and their extended versions, are built around the strike they're given, for
+            an odd number of steps: one more than an even number given, which their lattices take too (#472).  At the
+            end the strike falls between two nodes and their probabilities price its jump there, so on their lattices,
+            at a grid with an even number of nodes, the jump at the strike is left at the nodes; a superfund's or
+            supershare's other jump is still averaged.
 
             The cells take no account of a barrier; the overload below does, for a knock-out option.
         */

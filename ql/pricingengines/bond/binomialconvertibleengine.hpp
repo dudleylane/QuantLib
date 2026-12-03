@@ -38,7 +38,10 @@ namespace QuantLib
 {
 
     //! Binomial Tsiveriotis-Fernandes engine for convertible bonds
-    /*  \ingroup bondengines
+    /*! \ingroup bondengines
+
+        \note Leisen-Reimer and Joshi trees, and their extended versions, take an odd number of steps: given an even
+              number, the engine prices on one step more, as the tree is built (#472).
 
         \test the correctness of the returned value is tested by
               checking it against known results in a few corner cases.
@@ -119,13 +122,16 @@ namespace QuantLib
         ext::shared_ptr<GeneralizedBlackScholesProcess> bs(
             new GeneralizedBlackScholesProcess(underlying, flatDividends, flatRiskFree, flatVol));
         ext::shared_ptr<T> tree(new T(bs, maturity, timeSteps_, strike));
+        // A tree can take more steps than it's given: Leisen-Reimer and Joshi trees take an odd number, one more than
+        // an even number given.  The grid and the lattice take the tree's own number (#472).
+        const Size steps = tree->columns() - 1;
 
         Real creditSpread = creditSpread_->value();
 
         ext::shared_ptr<Lattice> lattice(
-            new TsiveriotisFernandesLattice<T>(tree, riskFreeRate, maturity, timeSteps_, creditSpread, v, q));
+            new TsiveriotisFernandesLattice<T>(tree, riskFreeRate, maturity, steps, creditSpread, v, q));
 
-        DiscretizedConvertible convertible(arguments_, bs, dividends_, creditSpread_, TimeGrid(maturity, timeSteps_));
+        DiscretizedConvertible convertible(arguments_, bs, dividends_, creditSpread_, TimeGrid(maturity, steps));
 
         convertible.initialize(lattice, maturity);
         convertible.rollback(0.0);

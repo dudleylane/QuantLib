@@ -27,6 +27,7 @@
 #include <ql/math/interpolations/bicubicsplineinterpolation.hpp>
 #include <ql/math/interpolations/bilinearinterpolation.hpp>
 #include <ql/math/randomnumbers/rngtraits.hpp>
+#include <ql/methods/lattices/bsmlattice.hpp>
 #include <ql/pricingengines/blackformula.hpp>
 #include <ql/pricingengines/vanilla/analyticdividendeuropeanengine.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
@@ -2493,6 +2494,72 @@ BOOST_AUTO_TEST_CASE(testAnalyticEngineAdditionalResultsUnderADerivedEngine)
         checkAdditionalResults(option.additionalResults(), expected,
                                "calculation " + std::to_string(i) + ", change " + std::to_string(changes[i]));
     }
+}
+
+BOOST_AUTO_TEST_CASE(testBinomialEvenStepsOnTreesBuiltAroundTheStrike)
+{
+    BOOST_TEST_MESSAGE("Testing the binomial engine at an even number of steps on trees built around the strike...");
+
+    // Leisen-Reimer and Joshi trees, and their extended versions, take an odd number of steps, one more than an even
+    // number given.  The engine's lattice took the number given, so its steps were longer than the tree's and the
+    // strike fell beside a node at expiry: at 1,000 steps an at-the-money call was 0.0093 off, where at 1,001 it is
+    // 3.8e-7 off.  The lattice now takes the tree's own number of steps, so an even number prices as one more, to the
+    // bit, and a lattice given another number of steps than its tree is built for refuses it (#472).
+    const Date today(12, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.02, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+    const Date expiry = today + 365;
+    const struct
+    {
+        std::string name;
+        Option::Type type;
+        Real strike;
+        ext::shared_ptr<Exercise> exercise;
+    } cases[] = {{"European call", Option::Call, 100.0, ext::make_shared<EuropeanExercise>(expiry)},
+                 {"European put", Option::Put, 90.0, ext::make_shared<EuropeanExercise>(expiry)},
+                 {"American put", Option::Put, 100.0, ext::make_shared<AmericanExercise>(today, expiry)}};
+
+    const auto check = [&](auto tree, const std::string& name)
+    {
+        using T = typename decltype(tree)::type;
+        for (Size steps : {10, 100})
+        {
+            for (const auto& c : cases)
+            {
+                BOOST_TEST_CONTEXT(name << " tree, " << steps << " steps, " << c.name << " struck at " << c.strike)
+                {
+                    VanillaOption even(ext::make_shared<PlainVanillaPayoff>(c.type, c.strike), c.exercise);
+                    VanillaOption odd(ext::make_shared<PlainVanillaPayoff>(c.type, c.strike), c.exercise);
+                    even.setPricingEngine(ext::make_shared<BinomialVanillaEngine<T>>(process, steps));
+                    odd.setPricingEngine(ext::make_shared<BinomialVanillaEngine<T>>(process, steps + 1));
+                    BOOST_CHECK_EQUAL(even.NPV(), odd.NPV());
+                    BOOST_CHECK_EQUAL(even.delta(), odd.delta());
+                    BOOST_CHECK_EQUAL(even.gamma(), odd.gamma());
+                    BOOST_CHECK_EQUAL(even.theta(), odd.theta());
+                }
+            }
+        }
+    };
+    check(std::type_identity<LeisenReimer>(), "Leisen-Reimer");
+    check(std::type_identity<Joshi4>(), "Joshi");
+    check(std::type_identity<ExtendedLeisenReimer>(), "extended Leisen-Reimer");
+    check(std::type_identity<ExtendedJoshi4>(), "extended Joshi");
+
+    const auto lattice = [&](auto tree, Size treeSteps, Size latticeSteps)
+    {
+        using T = typename decltype(tree)::type;
+        const BlackScholesLattice<T> built(ext::make_shared<T>(process, 1.0, treeSteps, 100.0), 0.05, 1.0,
+                                           latticeSteps);
+        return built.size(latticeSteps);
+    };
+    BOOST_CHECK_EXCEPTION(lattice(std::type_identity<LeisenReimer>(), 100, 100), Error,
+                          ExpectedErrorMessage("the lattice is given 100 steps, but its tree is built for 101"));
+    BOOST_CHECK_EXCEPTION(lattice(std::type_identity<CoxRossRubinstein>(), 100, 99), Error,
+                          ExpectedErrorMessage("the lattice is given 99 steps, but its tree is built for 100"));
+    BOOST_CHECK_EQUAL(lattice(std::type_identity<LeisenReimer>(), 100, 101), 102U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

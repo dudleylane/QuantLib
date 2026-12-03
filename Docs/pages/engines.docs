@@ -27,7 +27,7 @@
 
 /*! \defgroup basketengines Basket option engines */
 
-/*! \defgroup bondengines Basket option engines */
+/*! \defgroup bondengines Bond engines */
 
 /*! \defgroup capfloorengines Cap/floor engines */
 

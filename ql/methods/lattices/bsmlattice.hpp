@@ -25,6 +25,7 @@
 #ifndef quantlib_bsm_lattice_hpp
 #define quantlib_bsm_lattice_hpp
 
+#include <ql/errors.hpp>
 #include <ql/methods/lattices/binomialtree.hpp>
 #include <ql/methods/lattices/lattice1d.hpp>
 
@@ -32,7 +33,12 @@ namespace QuantLib
 {
 
     //! Simple binomial lattice approximating the Black-Scholes model
-    /*! \ingroup lattices */
+    /*! The lattice takes the number of steps its tree is built for, which can be more than the tree was given:
+        Leisen-Reimer and Joshi trees take an odd number, one more than an even number given.  A lattice given
+        another number of steps would take the tree's nodes at the wrong times, so it refuses it (#472).
+
+        \ingroup lattices
+    */
     template <class T>
     class BlackScholesLattice : public TreeLattice1D<BlackScholesLattice<T>>
     {
@@ -67,6 +73,8 @@ namespace QuantLib
       dt_(end / steps), discount_(std::exp(-riskFreeRate * (dt_))), pd_(tree->probability(0, 0, 0)),
       pu_(tree->probability(0, 0, 1))
     {
+        QL_REQUIRE(tree->columns() == steps + 1,
+                   "the lattice is given " << steps << " steps, but its tree is built for " << tree->columns() - 1);
     }
 
     template <class T>
