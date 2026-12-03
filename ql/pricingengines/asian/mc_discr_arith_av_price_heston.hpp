@@ -94,7 +94,7 @@ namespace QuantLib
         MakeMCDiscreteArithmeticAPHestonEngine& withAntitheticVariate(bool b = true);
         MakeMCDiscreteArithmeticAPHestonEngine& withSteps(Size steps);
         MakeMCDiscreteArithmeticAPHestonEngine& withStepsPerYear(Size steps);
-        MakeMCDiscreteArithmeticAPHestonEngine& withControlVariate(bool b = false);
+        MakeMCDiscreteArithmeticAPHestonEngine& withControlVariate(bool b = true);
         // conversion to pricing engine
         operator ext::shared_ptr<PricingEngine>() const;
 

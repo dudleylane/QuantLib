@@ -92,7 +92,7 @@ namespace QuantLib
         MakeMCForwardEuropeanHestonEngine& withMaxSamples(Size samples);
         MakeMCForwardEuropeanHestonEngine& withSeed(BigNatural seed);
         MakeMCForwardEuropeanHestonEngine& withAntitheticVariate(bool b = true);
-        MakeMCForwardEuropeanHestonEngine& withControlVariate(bool b = false);
+        MakeMCForwardEuropeanHestonEngine& withControlVariate(bool b = true);
         // conversion to pricing engine
         operator ext::shared_ptr<PricingEngine>() const;
 
