@@ -32,6 +32,7 @@
 #include <ql/methods/finitedifferences/utilities/squarerootprocessrndcalculator.hpp>
 #include <ql/models/equity/hestonmodel.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
+#include <ql/pricingengines/vanilla/analytichestonengine.hpp>
 #include <ql/pricingengines/vanilla/fdblackscholesvanillaengine.hpp>
 #include <ql/processes/blackscholesprocess.hpp>
 #include <ql/processes/hestonprocess.hpp>
@@ -719,6 +720,221 @@ BOOST_AUTO_TEST_CASE(testCEVCDF)
         }
     }
 }
+
+namespace
+{
+    // P(S_t < F e^y) from AnalyticHestonEngine's prices, by central differences at h = 1e-3 K and h / 2,
+    // Richardson-extrapolated: of puts below the mean of log(S_t / F), of calls from it
+    Real hestonCdfFromOptionPrices(const ext::shared_ptr<HestonModel>& model, const Date& maturity, Real y, Real mean)
+    {
+        const ext::shared_ptr<HestonProcess> process = model->process();
+        const Time t = process->time(maturity);
+        const DiscountFactor dr = process->riskFreeRate()->discount(t);
+        const Real strike = process->s0()->value() * process->dividendYield()->discount(t) / dr * std::exp(y);
+        const Option::Type type = y < mean ? Option::Put : Option::Call;
+        const ext::shared_ptr<PricingEngine> engine = ext::make_shared<AnalyticHestonEngine>(model, 1e-13, 10000000);
+        const auto price = [&](Real k)
+        {
+            VanillaOption option(ext::make_shared<PlainVanillaPayoff>(type, k),
+                                 ext::make_shared<EuropeanExercise>(maturity));
+            option.setPricingEngine(engine);
+            return option.NPV();
+        };
+        const auto slope = [&](Real h) { return (price(strike + h) - price(strike - h)) / (2 * h); };
+        const Real s = (4 * slope(0.5e-3 * strike) - slope(1e-3 * strike)) / (3 * dr);
+        return type == Option::Put ? s : 1.0 + s;
+    }
+
+    Real hestonExpectedIntegratedVariance(const ext::shared_ptr<HestonProcess>& p, Time t)
+    {
+        return detail::HestonLogMoneynessDistribution(p->v0(), p->kappa(), p->theta(), p->sigma(), p->rho(), t)
+            .expectedIntegratedVariance();
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testHestonCDFAgainstOptionPrices)
+{
+    BOOST_TEST_MESSAGE("Testing Heston cumulative distribution function against option prices...");
+
+    // HestonRNDCalculator at its defaults, against digitals from AnalyticHestonEngine. The first two rows are #496's,
+    // at log F + k sqrt(V) as it measured them; the others are at rho = -1 and 1, at the mean -V/2 + k sqrt(V). Until
+    // #496 cdf was 3.5e-6 off on the first row at k = 2 and 3.8e-6 on the second at k = 6; on the others it was 0.13
+    // to 0.14 off at the mean, and -2.4e-6 at rho = 1, a year and k = -2, where X's mass hasn't begun.
+    const DayCounter dc = Actual365Fixed();
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+
+    const Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0));
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.03, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.01, dc));
+
+    struct Row
+    {
+        Real v0, kappa, theta, sigma, rho;
+        Integer years;
+        bool fromTheMean;
+        std::vector<Real> ks;
+    };
+    const Row rows[] = {{0.01, 0.01, 0.04, 0.3, 0.5, 10, false, {-6, -4, -2, 0, 2, 4, 6}},
+                        {0.01, 0.01, 0.04, 0.1, 0.5, 10, false, {-6, -4, -2, 0, 2, 4, 6}},
+                        {0.04, 0.5, 0.04, 0.3, -1.0, 1, true, {-2, 0, 2}},
+                        {0.04, 0.5, 0.04, 0.3, -1.0, 10, true, {-2, 0, 2}},
+                        {0.04, 0.5, 0.04, 0.3, 1.0, 1, true, {-2, 0, 2}},
+                        {0.04, 0.5, 0.04, 0.3, 1.0, 10, true, {-2, 0, 2}}};
+
+    const Real tol = 1e-6;
+    for (const auto& row : rows)
+    {
+        const Date maturity = today + Period(row.years, Years);
+        const auto process =
+            ext::make_shared<HestonProcess>(rTS, qTS, spot, row.v0, row.kappa, row.theta, row.sigma, row.rho);
+        const auto model = ext::make_shared<HestonModel>(process);
+        const HestonRNDCalculator calculator(process);
+        const Time t = process->time(maturity);
+        const Real variance = hestonExpectedIntegratedVariance(process, t);
+        const Real logF = std::log(spot->value() * qTS->discount(t) / rTS->discount(t));
+
+        for (Real k : row.ks)
+        {
+            const Real y = (row.fromTheMean ? -0.5 * variance : 0.0) + k * std::sqrt(variance);
+            const Real calculated = calculator.cdf(logF + y, t);
+            const Real expected = hestonCdfFromOptionPrices(model, maturity, y, -0.5 * variance);
+
+            if (std::fabs(calculated - expected) > tol)
+                BOOST_ERROR("failed to reproduce the Heston cumulative distribution function"
+                            << "\n   kappa:      " << row.kappa << "\n   sigma:      " << row.sigma
+                            << "\n   rho:        " << row.rho << "\n   maturity:   " << row.years << " years"
+                            << "\n   k:          " << k << std::setprecision(12) << "\n   calculated: " << calculated
+                            << "\n   expected:   " << expected << "\n   tolerance:  " << tol);
+        }
+    }
+
+    // invcdf in the tail, on normalclvmodel's testHestonCumlativeDistributionFunction process: until #496 invcdf(1e-4)
+    // stopped 0.0102 low in log S, where the distribution function is 9.4e-5: the old cdf's error jumped with x and
+    // gave Brent a false change of sign
+    {
+        const Date today2(22, June, 2016), maturity = today2 + Period(1, Years);
+        Settings::instance().evaluationDate() = today2;
+        const Handle<YieldTermStructure> rTS2(flatRate(today2, 0.1, dc));
+        const Handle<YieldTermStructure> qTS2(flatRate(today2, 0.05, dc));
+        const auto process = ext::make_shared<HestonProcess>(rTS2, qTS2, spot, 0.01, 2.0, 0.09, 0.4, -0.75);
+        const auto model = ext::make_shared<HestonModel>(process);
+        const Time t = process->time(maturity);
+        const Real logF = std::log(spot->value() * qTS2->discount(t) / rTS2->discount(t));
+
+        const Real q = 1e-4;
+        const Real x = HestonRNDCalculator(process).invcdf(q, t);
+        const Real atX =
+            hestonCdfFromOptionPrices(model, maturity, x - logF, -0.5 * hestonExpectedIntegratedVariance(process, t));
+
+        if (std::fabs(atX - q) > tol)
+            BOOST_ERROR("failed to invert the Heston cumulative distribution function"
+                        << std::setprecision(12) << "\n   q:          " << q << "\n   invcdf:     " << x
+                        << "\n   cdf there:  " << atX << "\n   tolerance:  " << tol);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testHestonCDFAtSmallVolOfVol)
+{
+    BOOST_TEST_MESSAGE("Testing Heston cumulative distribution function at a small vol of vol...");
+
+    // As sigma -> 0, log(S_t / F) tends to the normal distribution of mean -V/2 and variance V, V the expected
+    // integrated variance, so the cdf at -V/2 + k sqrt(V) to N(k); on these rows the first-order term is 0.22 sigma
+    // at kappa 1 and 1.37 sigma at kappa 0.01. Until #496 cdf cancelled: 1.2e-5 off at sigma 1e-6, and at 1e-8 up to
+    // 0.069 off, or throwing.
+    const DayCounter dc = Actual365Fixed();
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+
+    const Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0));
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.03, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.01, dc));
+    const CumulativeNormalDistribution N;
+
+    for (Real sigma : {1e-6, 1e-8})
+        for (Real kappa : {1.0, 0.01})
+            for (Real rho : {-0.5, 0.5})
+                for (const Period& period : {Period(1, Months), Period(1, Years), Period(10, Years)})
+                {
+                    const auto process = ext::make_shared<HestonProcess>(rTS, qTS, spot, 0.01, kappa, 0.04, sigma, rho);
+                    const HestonRNDCalculator calculator(process);
+                    const Time t = process->time(today + period);
+                    const Real variance = hestonExpectedIntegratedVariance(process, t);
+                    const Real logF = std::log(spot->value() * qTS->discount(t) / rTS->discount(t));
+
+                    for (Real k : {-2.0, 0.0, 2.0})
+                    {
+                        const Real calculated = calculator.cdf(logF - 0.5 * variance + k * std::sqrt(variance), t);
+                        const Real tol = 1e-6 + 2 * sigma;
+                        if (std::fabs(calculated - N(k)) > tol)
+                            BOOST_ERROR("failed to reproduce the normal limit of the Heston cdf"
+                                        << "\n   sigma:      " << sigma << "\n   kappa:      " << kappa
+                                        << "\n   rho:        " << rho << "\n   t:          " << t << "\n   k:          "
+                                        << k << std::setprecision(12) << "\n   calculated: " << calculated
+                                        << "\n   N(k):       " << N(k) << "\n   tolerance:  " << tol);
+                    }
+
+                    // far from the mean, relatively: below it cdf takes the lower tail, and above it one less the
+                    // upper tail, so the probability beyond keeps its magnitude: here it is 1.5 % to 2.2 % off. The
+                    // other tail's side is 17 to 7.5e13 off relatively, as one less a tail can't go below 1e-16.
+                    if (sigma == 1e-8 && period == Period(1, Years))
+                        for (Real k : {-10.0, -8.0, 7.0})
+                        {
+                            const Real calculated = calculator.cdf(logF - 0.5 * variance + k * std::sqrt(variance), t);
+                            const Real beyond = k < 0.0 ? calculated : 1.0 - calculated, expected = N(-std::fabs(k));
+                            if (std::fabs(beyond / expected - 1.0) > 0.1)
+                                BOOST_ERROR("failed to reproduce the normal limit of the Heston cdf far from the mean"
+                                            << "\n   kappa:          " << kappa << "\n   rho:            " << rho
+                                            << "\n   k:              " << k << std::setprecision(12)
+                                            << "\n   beyond k:       " << beyond
+                                            << "\n   N(-|k|):        " << expected);
+                        }
+                }
+}
+
+BOOST_AUTO_TEST_CASE(testHestonCDFWithoutVariance)
+{
+    BOOST_TEST_MESSAGE("Testing Heston cumulative distribution function "
+                       "where the expected integrated variance is 0...");
+
+    // log S_t is then log F with certainty: cdf is the step P(log S_t <= x), and invcdf returns log F. Until #496 cdf
+    // was 0.4012 and 0.5988 at log F -+ 1e-3 at t = 0 and threw at v0 = theta = 0, and invcdf threw in both.
+    const DayCounter dc = Actual365Fixed();
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+
+    const Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0));
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.03, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.01, dc));
+
+    const auto check = [](const char* what, Real below, Real at, Real above, Real quantile, Real logF)
+    {
+        if (below != 0.0 || (at != Null<Real>() && at != 1.0) || above != 1.0 || std::fabs(quantile - logF) > 1e-14)
+            BOOST_ERROR("failed to reproduce the Heston distribution without variance "
+                        << what << std::setprecision(16) << "\n   cdf below log F:  " << below
+                        << "\n   cdf at log F:     " << at << "\n   cdf above log F:  " << above
+                        << "\n   invcdf(0.3):      " << quantile << "\n   log F:            " << logF);
+    };
+
+    // at t = 0, where log F is log S_0 and the step is checked at it too: x_t is exactly 0 there
+    {
+        const HestonRNDCalculator calculator(
+            ext::make_shared<HestonProcess>(rTS, qTS, spot, 0.04, 1.0, 0.04, 0.3, -0.5));
+        const Real x0 = std::log(spot->value());
+        check("at t = 0", calculator.cdf(x0 - 1e-9, 0.0), calculator.cdf(x0, 0.0), calculator.cdf(x0 + 1e-9, 0.0),
+              calculator.invcdf(0.3, 0.0), x0);
+    }
+
+    // at v0 = theta = 0, where the variance stays 0; at log F itself x_t can be a rounding error off 0
+    {
+        const HestonRNDCalculator calculator(ext::make_shared<HestonProcess>(rTS, qTS, spot, 0.0, 1.0, 0.0, 0.3, -0.5));
+        const Time t = 1.0;
+        const Real logF = std::log(spot->value()) - std::log(rTS->discount(t) / qTS->discount(t));
+        check("at v0 = theta = 0", calculator.cdf(logF - 1e-9, t), Null<Real>(), calculator.cdf(logF + 1e-9, t),
+              calculator.invcdf(0.3, t), logF);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()

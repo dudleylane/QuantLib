@@ -19,7 +19,6 @@
 */
 
 #include <ql/math/expm1.hpp>
-#include <ql/math/functional.hpp>
 #include <ql/math/integrals/gausslobattointegral.hpp>
 #include <ql/methods/finitedifferences/utilities/bsmrndcalculator.hpp>
 #include <ql/methods/finitedifferences/utilities/hestonrndcalculator.hpp>
@@ -33,75 +32,6 @@
 
 namespace QuantLib
 {
-
-    namespace
-    {
-        struct HestonParams
-        {
-            Real v0, kappa, theta, sigma, rho;
-        };
-
-        HestonParams getHestonParams(const ext::shared_ptr<HestonProcess>& process)
-        {
-            const HestonParams p = {process->v0(), process->kappa(), process->theta(), process->sigma(),
-                                    process->rho()};
-            return p;
-        }
-
-        std::complex<Real> gamma(const HestonParams& p, Real p_x)
-        {
-            return std::complex<Real>(p.kappa, p.rho * p.sigma * p_x);
-        }
-
-        std::complex<Real> omega(const HestonParams& p, Real p_x)
-        {
-            const std::complex<Real> g = gamma(p, p_x);
-            return std::sqrt(g * g + p.sigma * p.sigma * std::complex<Real>(p_x * p_x, -p_x));
-        }
-
-        class CpxPv_Helper
-        {
-          public:
-            CpxPv_Helper(const HestonParams& p, Real x, Time t)
-            : p_(p), t_(t), x_(x),
-              c_inf_(std::min(10.0, std::max(0.0001, std::sqrt(1.0 - squared(p_.rho)) / p_.sigma)) *
-                     (p_.v0 + p_.kappa * p_.theta * t))
-            {
-            }
-
-            Real p0(Real p_x) const
-            {
-                if (p_x < QL_EPSILON)
-                {
-                    return 0.0;
-                }
-
-                const Real u_x = std::max(QL_EPSILON, -std::log(p_x) / c_inf_);
-                return std::real(phi(u_x) / ((p_x * c_inf_) * std::complex<Real>(0.0, u_x)));
-            }
-
-          private:
-            std::complex<Real> phi(Real p_x) const
-            {
-                const Real sigma2 = p_.sigma * p_.sigma;
-                const std::complex<Real> g = gamma(p_, p_x);
-                const std::complex<Real> o = omega(p_, p_x);
-                const std::complex<Real> gamma = (g - o) / (g + o);
-
-                return 2.0 *
-                       std::exp(std::complex<Real>(0.0, p_x * x_) -
-                                p_.v0 * std::complex<Real>(p_x * p_x, -p_x) /
-                                    (g + o * (1.0 + std::exp(-o * t_)) / (1.0 - std::exp(-o * t_))) +
-                                p_.kappa * p_.theta / sigma2 *
-                                    ((g - o) * t_ - 2.0 * std::log((1.0 - gamma * std::exp(-o * t_)) / (1.0 - gamma))));
-            }
-
-            const HestonParams p_;
-            const Time t_;
-            const Real x_, c_inf_;
-        };
-    }
-
 
     HestonRNDCalculator::HestonRNDCalculator(ext::shared_ptr<HestonProcess> hestonProcess,
                                              Real integrationEps,
@@ -132,12 +62,21 @@ namespace QuantLib
 
     Real HestonRNDCalculator::cdf(Real x, Time t) const
     {
-        CpxPv_Helper helper(getHestonParams(hestonProcess_), x_t(x, t), t);
-
-        return GaussLobattoIntegral(maxIntegrationIterations_,
-                                    0.1 * integrationEps_)([&](Real p_x) { return helper.p0(p_x); }, 0.0, 1.0) /
-                   M_TWOPI +
-               0.5;
+        // P(log S_t <= x): below the mean of log(S_t / F), -V/2, the lower tail, and from it one less the upper tail,
+        // so each side keeps its magnitude; V, the expected integrated variance, is 0 where log S_t is log F with
+        // certainty, and there this is a step. Until #496 it was 0.5 plus a Gauss-Lobatto, mapped onto (0, 1], of
+        // Dragulescu and Yakovenko's integral over the characteristic function in Gatheral's form: up to 3.8e-6 off
+        // at its defaults at kappa 0.01, up to 0.14 off at the mean at rho = -1 or 1, cancelling as sigma goes to 0,
+        // and 0.4 off at t = 0.
+        const detail::HestonLogMoneynessDistribution distribution(hestonProcess_->v0(), hestonProcess_->kappa(),
+                                                                  hestonProcess_->theta(), hestonProcess_->sigma(),
+                                                                  hestonProcess_->rho(), t);
+        const Real y = x_t(x, t), variance = distribution.expectedIntegratedVariance();
+        if (variance == 0.0)
+            return y >= 0.0 ? 1.0 : 0.0;
+        return y < -0.5 * variance ?
+                   distribution.tail(y, 0.0, false, 0.1 * integrationEps_, maxIntegrationIterations_) :
+                   1.0 - distribution.tail(y, 0.0, true, 0.1 * integrationEps_, maxIntegrationIterations_);
     }
 
     Real HestonRNDCalculator::invcdf(Real p, Time t) const
@@ -145,6 +84,13 @@ namespace QuantLib
         const Real v0 = hestonProcess_->v0();
         const Real kappa = hestonProcess_->kappa();
         const Real theta = hestonProcess_->theta();
+
+        // where the expected integrated variance is 0, log S_t is log F with certainty and cdf is a step at it, where
+        // the Black-Scholes guess below would refuse a standard deviation of 0 (until #496 invcdf threw there)
+        if (detail::HestonLogMoneynessDistribution(v0, kappa, theta, hestonProcess_->sigma(), hestonProcess_->rho(), t)
+                .expectedIntegratedVariance() == 0.0)
+            return x0_ -
+                   std::log(hestonProcess_->riskFreeRate()->discount(t) / hestonProcess_->dividendYield()->discount(t));
 
         // through expm1, which keeps its precision where kappa t is small, and is 1 where it is 0
         const Volatility expVol = std::sqrt(theta + (v0 - theta) * detail::decayRatio(kappa * t));
