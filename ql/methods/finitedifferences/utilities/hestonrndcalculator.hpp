@@ -94,15 +94,11 @@ namespace QuantLib
 
     //! Risk neutral terminal probability density for the Heston model
 
-    /*! pdf is detail::HestonLogMoneynessDistribution's density, to an absolute accuracy of 0.1 integrationEps
-        (#387). cdf and invcdf take the formula from A. Dragulescu and V. Yakovenko.
-
-        References:
-
-        A. Dragulescu, V. Yakovenko, 2002.
-        Probability distribution of returns in the Heston model
-        with stochastic volatility.
-        http://arxiv.org/pdf/cond-mat/0203046.pdf
+    /*! pdf is detail::HestonLogMoneynessDistribution's density (#387), and cdf, P(log S_t <= x), comes from its
+        tails (#496), each to an absolute accuracy of 0.1 integrationEps, a target rather than a bound (#497). invcdf
+        solves cdf = q by Brent's method to 0.1 integrationEps, from the Black-Scholes quantile at the expected average
+        variance. Where the expected integrated variance is 0, log S_t is log F with certainty: cdf is a step there,
+        invcdf returns log F, and pdf refuses.
      */
 
     class HestonRNDCalculator : public RiskNeutralDensityCalculator

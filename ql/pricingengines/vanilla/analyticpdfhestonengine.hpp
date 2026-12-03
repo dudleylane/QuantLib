@@ -116,7 +116,7 @@ namespace QuantLib
         // probability in x_t = ln(s_t)
         Real Pv(Real x_t, Time t) const;
 
-        // cumulative distribution function Pr(x < X)
+        // P(S_t <= X), the cumulative distribution function of S_t
         Real cdf(Real X, Time t) const;
 
       private:
