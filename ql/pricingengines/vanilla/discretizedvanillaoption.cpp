@@ -23,6 +23,7 @@
 #include <ql/instruments/payoffs.hpp>
 #include <ql/methods/lattices/binomialtree.hpp>
 #include <ql/pricingengines/vanilla/discretizedvanillaoption.hpp>
+#include <ql/utilities/null.hpp>
 #include <cmath>
 #include <vector>
 
@@ -64,6 +65,12 @@ namespace QuantLib
 
         Array europeanPayoffAtNodes(const Payoff& payoff, const Lattice& lattice, const Array& grid)
         {
+            return europeanPayoffAtNodes(payoff, lattice, grid, Null<Real>(), Null<Real>());
+        }
+
+        Array europeanPayoffAtNodes(
+            const Payoff& payoff, const Lattice& lattice, const Array& grid, Real lowerBarrier, Real upperBarrier)
+        {
             const Size n = grid.size();
             Array values(n);
             for (Size j = 0; j < n; ++j)
@@ -75,29 +82,69 @@ namespace QuantLib
             if (jumps.empty() || n < 2)
                 return values;
 
+            // The nodes the option knocks out, as the discretized barrier options do.
+            const bool lower = lowerBarrier != Null<Real>(), upper = upperBarrier != Null<Real>();
+            const auto belowLower = [&](Size j) { return lower && grid[j] <= lowerBarrier; };
+            const auto aboveUpper = [&](Size j) { return upper && grid[j] >= upperBarrier; };
+            const Real lo = lower ? std::log(lowerBarrier) : 0.0, hi = upper ? std::log(upperBarrier) : 0.0;
+
             std::vector<Real> x(n);
             for (Size j = 0; j < n; ++j)
                 x[j] = std::log(grid[j]);
             for (Size j = 0; j < n; ++j)
             {
+                // A knocked-out node's value is the rebate, whatever its payoff.
+                if (belowLower(j) || aboveUpper(j))
+                    continue;
                 // The node's cell runs from the midpoint to the node below to the midpoint to the node above, and an
                 // end node's is as wide on its open side as on the other.  Neighbouring cells share their boundary to
                 // the bit, so a jump lies inside one cell at most, and a jump on a boundary inside none.
                 const Real below = j > 0 ? x[j - 1] : 2.0 * x[j] - x[j + 1];
                 const Real above = j + 1 < n ? x[j + 1] : 2.0 * x[j] - x[j - 1];
-                const Real from = 0.5 * (below + x[j]), to = 0.5 * (x[j] + above);
-                Real sum = 0.0, start = from;
+                Real from = 0.5 * (below + x[j]), to = 0.5 * (x[j] + above);
+                // Next to a knocked-out node, a barrier inside the cell weighs it by the distance to the barrier;
+                // the cell stops at a barrier it reaches past, next to a knocked-out node or at an end of the grid.
+                const bool towardsLower = j > 0 && belowLower(j - 1) && from <= lo;
+                const bool towardsUpper = j + 1 < n && aboveUpper(j + 1) && to >= hi;
+                if (lower && from < lo)
+                    from = lo;
+                if (upper && to > hi)
+                    to = hi;
+                // The weight of [a, b]: its width, or the integral over it of the distance to the barrier, or of the
+                // product of the distances to the two.
+                const auto weight = [&](Real a, Real b)
+                {
+                    const Real width = b - a, middle = 0.5 * (a + b);
+                    if (towardsLower && towardsUpper)
+                        return width * ((hi - middle) * (middle - lo) - width * width / 12.0);
+                    if (towardsUpper)
+                        return width * (hi - middle);
+                    if (towardsLower)
+                        return width * (middle - lo);
+                    return width;
+                };
+                Real sum = 0.0, total = 0.0, start = from;
                 for (Real jump : jumps)
                 {
                     const Real at = std::log(jump);
                     if (at > start && at < to)
                     {
-                        sum += (at - start) * payoff(std::exp(0.5 * (start + at)));
+                        const Real w = weight(start, at);
+                        sum += w * payoff(std::exp(0.5 * (start + at)));
+                        total += w;
                         start = at;
                     }
                 }
                 if (start != from)
-                    values[j] = (sum + (to - start) * payoff(std::exp(0.5 * (start + to)))) / (to - from);
+                {
+                    if (towardsLower || towardsUpper)
+                    {
+                        const Real w = weight(start, to);
+                        values[j] = (sum + w * payoff(std::exp(0.5 * (start + to)))) / (total + w);
+                    }
+                    else
+                        values[j] = (sum + (to - start) * payoff(std::exp(0.5 * (start + to)))) / (to - from);
+                }
             }
             return values;
         }

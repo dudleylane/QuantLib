@@ -1776,6 +1776,66 @@ BOOST_AUTO_TEST_CASE(testBinomialDigitalWhereverItsTriggerFalls)
     aroundTheStrike(std::type_identity<Joshi4>(), "Joshi");
 }
 
+BOOST_AUTO_TEST_CASE(testBinomialKnockOutPaysNothingPastItsBarriers)
+{
+    BOOST_TEST_MESSAGE("Testing that the binomial double knock-outs count no jump at or past their barriers...");
+
+    // As in BarrierOptionTests' case of the same name, knocked out at 80 and 120: a cash-or-nothing call struck at or
+    // above 120, or a put struck at or below 80, is worth 0, and came out at up to 0.049 at 95 to 105 steps (#473); a
+    // put struck at 120, or a call struck at 80, pays on every path that survives, as one struck far past the barrier
+    // does, and on a tree that isn't built around the strike the two agree to the bit.
+    const Date today(12, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.0, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+    const auto european = ext::make_shared<EuropeanExercise>(today + 365);
+    const auto cash = [](Option::Type type, Real strike)
+    { return ext::make_shared<CashOrNothingPayoff>(type, strike, 10.0); };
+
+    const auto check = [&](auto tree, const std::string& name, bool builtAroundTheStrike)
+    {
+        using T = typename decltype(tree)::type;
+        for (Size steps = 95; steps <= 105; ++steps)
+        {
+            const std::vector<std::pair<std::string, ext::shared_ptr<PricingEngine>>> engines = {
+                {"plain",
+                 ext::make_shared<BinomialDoubleBarrierEngine<T, DiscretizedDoubleBarrierOption>>(process, steps)},
+                {"Derman-Kani",
+                 ext::make_shared<BinomialDoubleBarrierEngine<T, DiscretizedDermanKaniDoubleBarrierOption>>(process,
+                                                                                                            steps)}};
+            for (const auto& [lattice, engine] : engines)
+            {
+                const auto price = [&](const ext::shared_ptr<StrikedTypePayoff>& payoff)
+                {
+                    DoubleBarrierOption option(DoubleBarrier::KnockOut, 80.0, 120.0, 0.0, payoff, european);
+                    option.setPricingEngine(engine);
+                    return option.NPV();
+                };
+                BOOST_TEST_CONTEXT(name << " tree, " << lattice << " lattice, " << steps << " steps")
+                {
+                    for (Real past : {0.0, 0.2, 0.5})
+                    {
+                        BOOST_CHECK_EQUAL(price(cash(Option::Call, 120.0 + past)), 0.0);
+                        BOOST_CHECK_EQUAL(price(cash(Option::Put, 80.0 - past)), 0.0);
+                    }
+                    if (!builtAroundTheStrike)
+                    {
+                        BOOST_CHECK_EQUAL(price(cash(Option::Put, 120.0)), price(cash(Option::Put, 200.0)));
+                        BOOST_CHECK_EQUAL(price(cash(Option::Call, 80.0)), price(cash(Option::Call, 40.0)));
+                    }
+                }
+            }
+        }
+    };
+    check(std::type_identity<CoxRossRubinstein>(), "Cox-Ross-Rubinstein", false);
+    check(std::type_identity<JarrowRudd>(), "Jarrow-Rudd", false);
+    check(std::type_identity<Tian>(), "Tian", false);
+    check(std::type_identity<LeisenReimer>(), "Leisen-Reimer", true);
+    check(std::type_identity<Joshi4>(), "Joshi", true);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()

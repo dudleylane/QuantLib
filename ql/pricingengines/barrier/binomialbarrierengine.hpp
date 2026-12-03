@@ -53,14 +53,19 @@ namespace QuantLib
               the nodes: the node whose cell holds the jump takes the payoff's average over the cell, so that the value
               doesn't swing with whether the number of steps puts a node on the jump (#292).  On a Leisen-Reimer or
               Joshi tree, at an odd number of steps, the jump at the strike stays at the nodes, as the tree is built
-              around the strike and prices it there.  Next to a knock-out barrier the average takes no account of the
-              barrier (#473).  It takes the probability as even across the cell: on a Cox-Ross-Rubinstein tree, struck
-              at 119.5 under a barrier at 120, a cash-or-nothing call paying 10, worth 0.0011, came out up to 0.0046
-              above that at 389 to 2,122 steps, where at the nodes alone it came out at 0.  And on the other trees a
-              live node's cell can reach past the barrier: struck at 120, the same call, worth 0, came out up to 0.0048
-              at 950 to 1,050 steps, where at the nodes alone it came out at 0; on a Cox-Ross-Rubinstein tree with the
-              Boyle-Lau optimization, which puts the barrier on or next to a level, it stayed within 7e-6 of 0.  With
-              American or Bermudan exercise the exercise condition takes the payoff at the nodes.
+              around the strike and prices it there.  At a knock-out barrier the cells stop, so a jump at or past the
+              barrier counts at no live node, and where the barrier lies inside the cell of the live node next to it,
+              the cell's average weighs each point by its distance to the barrier (#473).  On a Cox-Ross-Rubinstein
+              tree, struck at 119.5 under a barrier at 120, a cash-or-nothing call paying 10, worth 0.0011, comes out
+              within 1.4e-5 of that at the 18 of the 25 numbers of steps from 389 to 2,122 where no node lies on the
+              barrier at expiry; when the cell reached past the barrier and took the probability as even across it, it
+              came out up to 0.0046 above.  Where a node lies on the barrier, the paths that end between the cell of
+              the live node below it and the barrier count at no node, and the call comes out at 0, as at the nodes
+              alone.  A call struck at or past an up-and-out barrier, or a put struck at or past a down-and-out one,
+              comes out at 0; a put struck at an up-and-out barrier, or a call at a down-and-out one, pays on every
+              path that survives and comes out as one struck far past the barrier, except on Leisen-Reimer and Joshi
+              trees, which are built around each option's strike.  With American or Bermudan exercise the exercise
+              condition takes the payoff at the nodes.
 
         \test the correctness of the returned values is tested by
               checking it against analytic european results.
