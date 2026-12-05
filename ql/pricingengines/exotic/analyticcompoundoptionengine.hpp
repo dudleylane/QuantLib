@@ -55,6 +55,8 @@ namespace QuantLib
         Time residualTimeMother() const;
         Time residualTimeDaughter() const;
         Time residualTimeMotherDaughter() const;
+        Time volatilityTimeMother() const;
+        Time volatilityTimeDaughter() const;
 
         Date maturityMother() const;
         Date maturityDaughter() const;

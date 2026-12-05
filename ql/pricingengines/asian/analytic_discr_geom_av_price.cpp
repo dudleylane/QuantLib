@@ -24,6 +24,7 @@
 #include <ql/pricingengines/asian/analytic_discr_geom_av_price.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
 #include <ql/pricingengines/greeks.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <numeric>
 #include <utility>
 
@@ -100,8 +101,17 @@ namespace QuantLib
         Real dmuG_dsig = -(vola * timeSum) / N;
 
         Date exDate = arguments_.exercise->lastDate();
-        Rate dividendRate = process_->dividendYield()->zeroRate(exDate, divdc, Continuous, NoFrequency);
-        Rate riskFreeRate = process_->riskFreeRate()->zeroRate(exDate, rfdc, Continuous, NoFrequency);
+        // The fixing times are the volatility's, so the rates go per year of its day counter, and the fixing times
+        // onto each curve's clock for its sensitivity (#519).
+        const Time volatilityTime = voldc.yearFraction(referenceDate, exDate);
+        const Real riskFreePerVolatilityYear =
+            detail::perYearOf(rfdc.yearFraction(referenceDate, exDate), volatilityTime);
+        const Real dividendPerVolatilityYear =
+            detail::perYearOf(divdc.yearFraction(referenceDate, exDate), volatilityTime);
+        Rate dividendRate =
+            process_->dividendYield()->zeroRate(exDate, divdc, Continuous, NoFrequency) * dividendPerVolatilityYear;
+        Rate riskFreeRate =
+            process_->riskFreeRate()->zeroRate(exDate, rfdc, Continuous, NoFrequency) * riskFreePerVolatilityYear;
         Rate nu = riskFreeRate - dividendRate - 0.5 * vola * vola;
 
         Real s = process_->stateVariable()->value();
@@ -141,11 +151,12 @@ namespace QuantLib
             results_.vega -= riskFreeDiscount * forwardPrice * (dmuG_dsig + sigG * dsigG_dsig);
 
         Time tRho = rfdc.yearFraction(process_->riskFreeRate()->referenceDate(), arguments_.exercise->lastDate());
-        results_.rho = black.rho(tRho) * timeSum / (N * tRho) - (tRho - timeSum / N) * results_.value;
+        const Time riskFreeTimeSum = timeSum * riskFreePerVolatilityYear;
+        results_.rho = black.rho(tRho) * riskFreeTimeSum / (N * tRho) - (tRho - riskFreeTimeSum / N) * results_.value;
 
         Time tDiv = divdc.yearFraction(process_->dividendYield()->referenceDate(), arguments_.exercise->lastDate());
 
-        results_.dividendRho = black.dividendRho(tDiv) * timeSum / (N * tDiv);
+        results_.dividendRho = black.dividendRho(tDiv) * (timeSum * dividendPerVolatilityYear) / (N * tDiv);
 
         results_.strikeSensitivity = black.strikeSensitivity();
 

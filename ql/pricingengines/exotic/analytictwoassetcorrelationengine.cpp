@@ -20,6 +20,7 @@
 #include <ql/exercise.hpp>
 #include <ql/math/distributions/bivariatenormaldistribution.hpp>
 #include <ql/pricingengines/exotic/analytictwoassetcorrelationengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <utility>
 
 using std::log;
@@ -51,15 +52,18 @@ namespace QuantLib
         Real spot = p1_->x0();
         QL_REQUIRE(spot > 0.0, "negative or null underlying given");
 
-        Volatility sigma1 = p1_->blackVolatility()->blackVol(p1_->time(exercise->lastDate()), payoff->strike());
-        Volatility sigma2 = p2_->blackVolatility()->blackVol(p2_->time(exercise->lastDate()), payoff->strike());
-
-        Time T = p2_->time(arguments_.exercise->lastDate());
+        // T is the first process's risk-free time, as r is its rate, and each structure is read where its own day
+        // counter puts the expiry, per year of T (#519).
+        const Date& from = p1_->riskFreeRate()->referenceDate();
+        const Date& expiry = exercise->lastDate();
+        Time T = p1_->time(expiry);
+        Volatility sigma1 = detail::blackVolOnClock(p1_->blackVolatility(), from, expiry, payoff->strike(), T);
+        Volatility sigma2 = detail::blackVolOnClock(p2_->blackVolatility(), from, expiry, payoff->strike(), T);
 
         Real s1 = p1_->x0();
         Real s2 = p2_->x0();
-        Rate q1 = p1_->dividendYield()->zeroRate(T, Continuous, NoFrequency);
-        Rate q2 = p2_->dividendYield()->zeroRate(T, Continuous, NoFrequency);
+        Rate q1 = detail::zeroRateOnClock(p1_->dividendYield(), from, expiry, T);
+        Rate q2 = detail::zeroRateOnClock(p2_->dividendYield(), from, expiry, T);
         Rate r = p1_->riskFreeRate()->zeroRate(T, Continuous, NoFrequency);
         Rate b1 = r - q1;
         Rate b2 = r - q2;

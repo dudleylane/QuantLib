@@ -19,6 +19,7 @@ FOR A PARTICULAR PURPOSE.  See the license for more details.
 
 #include <ql/exercise.hpp>
 #include <ql/experimental/variancegamma/fftvanillaengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
 #include <complex>
 
@@ -53,7 +54,9 @@ namespace QuantLib
             ext::dynamic_pointer_cast<BlackConstantVol>(*(process->blackVolatility()));
         QL_REQUIRE(constVol, "Constant volatility required");
         Real vol = constVol->blackVol(0.0, 0.0);
-        var_ = vol * vol;
+        // per year of t_'s day counter, the risk-free curve's, as the transform multiplies it by t_ (#519)
+        var_ = vol * vol *
+               detail::perYearOf(constVol->dayCounter().yearFraction(process->riskFreeRate()->referenceDate(), d), t_);
     }
 
     std::complex<Real> FFTVanillaEngine::complexFourierTransform(std::complex<Real> u) const
