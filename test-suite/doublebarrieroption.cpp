@@ -1649,14 +1649,11 @@ BOOST_AUTO_TEST_CASE(testBinomialEuropeanKeepsANegativePayoff)
             owing.setPricingEngine(plain);
             BOOST_CHECK_GT(paying.NPV(), 0.0);
             BOOST_CHECK_SMALL(owing.NPV() + paying.NPV(), 1.0e-12);
-            // the Derman-Kani class takes knock-ins and knock-outs only
-            if (type == DoubleBarrier::KnockIn || type == DoubleBarrier::KnockOut)
-            {
-                paying.setPricingEngine(dermanKani);
-                owing.setPricingEngine(dermanKani);
-                BOOST_CHECK_GT(paying.NPV(), 0.0);
-                BOOST_CHECK_SMALL(owing.NPV() + paying.NPV(), 1.0e-12);
-            }
+            // the Derman-Kani class took knock-ins and knock-outs only until #506
+            paying.setPricingEngine(dermanKani);
+            owing.setPricingEngine(dermanKani);
+            BOOST_CHECK_GT(paying.NPV(), 0.0);
+            BOOST_CHECK_SMALL(owing.NPV() + paying.NPV(), 1.0e-12);
         }
     }
 
@@ -1906,6 +1903,309 @@ BOOST_AUTO_TEST_CASE(testBinomialEvenStepsOnTreesBuiltAroundTheStrike)
     check(std::type_identity<Joshi4>(), "Joshi");
     check(std::type_identity<ExtendedLeisenReimer>(), "extended Leisen-Reimer");
     check(std::type_identity<ExtendedJoshi4>(), "extended Joshi");
+}
+
+BOOST_AUTO_TEST_CASE(testBinomialEngineDefaultsToTheDermanKaniLattice)
+{
+    BOOST_TEST_MESSAGE("Testing that the binomial double-barrier engine takes Derman and Kani's lattice by default...");
+
+    // Until #506 BinomialDoubleBarrierEngine took the plain lattice by default, which knocks out, or in, at the first
+    // node at or past a barrier: on a Cox-Ross-Rubinstein tree at 950 to 1,050 steps, a double knock-out call struck at
+    // 100 inside 80 and 120 came out up to 0.1355 above its value of 1.1147, where Derman and Kani's lattice is within
+    // 0.0057.  The default now prices as Derman and Kani's lattice, to the bit, on every barrier type.
+    const Date today(12, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.0, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+    const auto european = ext::make_shared<EuropeanExercise>(today + 365);
+    const auto byDefault = ext::make_shared<BinomialDoubleBarrierEngine<CoxRossRubinstein>>(process, 1000);
+    const auto dermanKani =
+        ext::make_shared<BinomialDoubleBarrierEngine<CoxRossRubinstein, DiscretizedDermanKaniDoubleBarrierOption>>(
+            process, 1000);
+    const std::pair<std::string, ext::shared_ptr<StrikedTypePayoff>> payoffs[] = {
+        {"call struck at 100", ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0)},
+        {"put struck at 100", ext::make_shared<PlainVanillaPayoff>(Option::Put, 100.0)},
+        {"cash-or-nothing call paying 10", ext::make_shared<CashOrNothingPayoff>(Option::Call, 100.0, 10.0)}};
+    for (const auto type : {DoubleBarrier::KnockIn, DoubleBarrier::KnockOut, DoubleBarrier::KIKO, DoubleBarrier::KOKI})
+    {
+        for (const auto& [name, payoff] : payoffs)
+        {
+            BOOST_TEST_CONTEXT(type << ", " << name)
+            {
+                try
+                {
+                    DoubleBarrierOption option(type, 80.0, 120.0, 0.0, payoff, european);
+                    option.setPricingEngine(byDefault);
+                    const Real npv = option.NPV();
+                    option.setPricingEngine(dermanKani);
+                    BOOST_CHECK_EQUAL(npv, option.NPV());
+                }
+                catch (std::exception& e)
+                {
+                    BOOST_ERROR("refused with \"" << e.what() << "\"");
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testDermanKaniLatticeOnEveryBarrierType)
+{
+    BOOST_TEST_MESSAGE("Testing Derman and Kani's double-barrier lattice on knock-in, knock-out, KIKO and KOKI "
+                       "options...");
+
+    // Derman and Kani's lattice interpolates the value next to a barrier toward the value on it: the vanilla's at a
+    // knock-in barrier and the rebate at a knock-out one.  Until #506 it refused KIKO and KOKI options, which take the
+    // knock-in's rule at one barrier and the knock-out's at the other.  Spot 100, r 5 %, q 0 and a volatility of 20 %
+    // over a year, barriers at 80 and 120, no rebate; the engine's default lattice on a Cox-Ross-Rubinstein tree at
+    // 1,000 and 1,001 steps.  The knock-ins and knock-outs are checked against AnalyticDoubleBarrierEngine, the
+    // cash-or-nothing call's from its calls by central differences, extrapolated, and as the European one less the
+    // knock-out.  The KIKO and KOKI values are a Crank-Nicolson solution in ln S between the barriers on 8,000 nodes
+    // and 8,000 steps, started by implicit half-steps from each cell's average payoff, which takes the vanilla's
+    // Black-Scholes value at a knock-in barrier and 0 at a knock-out one.  It is within 1.3e-7 of one on 4,000 nodes
+    // and 4,000 steps, and within 4.1e-8 of the analytic engine on the knock-in and knock-out calls and puts here.
+    // The lattice is within 0.0042 of every value, where the plain lattice is from 0.0052 to 0.085 off.  Without a
+    // rebate a KIKO and a KOKI option add up to a knock-in, as the first barrier touched knocks one in and the other
+    // out, and the lattice keeps that to rounding.
+    const Date today(12, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.0, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+    const auto european = ext::make_shared<EuropeanExercise>(today + 365);
+    const auto analytic = ext::make_shared<AnalyticDoubleBarrierEngine>(process);
+    const auto analyticValue = [&](DoubleBarrier::Type type, Option::Type optionType, Real strike)
+    {
+        DoubleBarrierOption option(type, 80.0, 120.0, 0.0, ext::make_shared<PlainVanillaPayoff>(optionType, strike),
+                                   european);
+        option.setPricingEngine(analytic);
+        return option.NPV();
+    };
+    const auto digital = [&](Real h)
+    {
+        return (analyticValue(DoubleBarrier::KnockOut, Option::Call, 100.0 - h) -
+                analyticValue(DoubleBarrier::KnockOut, Option::Call, 100.0 + h)) /
+               (2.0 * h);
+    };
+    const Real cashKnockOut = 10.0 * (4.0 * digital(0.01) - digital(0.02)) / 3.0;
+    const auto cash = ext::make_shared<CashOrNothingPayoff>(Option::Call, 100.0, 10.0);
+    VanillaOption cashEuropean(cash, european);
+    cashEuropean.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+
+    const struct
+    {
+        DoubleBarrier::Type type;
+        Real call, put, cash;
+    } expected[] = {{DoubleBarrier::KnockOut, analyticValue(DoubleBarrier::KnockOut, Option::Call, 100.0),
+                     analyticValue(DoubleBarrier::KnockOut, Option::Put, 100.0), cashKnockOut},
+                    {DoubleBarrier::KnockIn, analyticValue(DoubleBarrier::KnockIn, Option::Call, 100.0),
+                     analyticValue(DoubleBarrier::KnockIn, Option::Put, 100.0), cashEuropean.NPV() - cashKnockOut},
+                    {DoubleBarrier::KIKO, 0.09912076, 3.90153807, 0.12701600},
+                    {DoubleBarrier::KOKI, 9.23678095, 0.21330322, 3.60496696}};
+    const ext::shared_ptr<StrikedTypePayoff> payoffs[] = {ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                                                          ext::make_shared<PlainVanillaPayoff>(Option::Put, 100.0),
+                                                          cash};
+    const std::string names[] = {"call struck at 100", "put struck at 100", "cash-or-nothing call paying 10"};
+    const Real tolerance = 0.005;
+    for (Size steps : {1000, 1001})
+    {
+        const auto engine = ext::make_shared<BinomialDoubleBarrierEngine<CoxRossRubinstein>>(process, steps);
+        const auto price = [&](DoubleBarrier::Type type, const ext::shared_ptr<StrikedTypePayoff>& payoff)
+        {
+            DoubleBarrierOption option(type, 80.0, 120.0, 0.0, payoff, european);
+            option.setPricingEngine(engine);
+            return option.NPV();
+        };
+        for (const auto& row : expected)
+        {
+            const Real values[] = {row.call, row.put, row.cash};
+            for (Size k = 0; k < 3; ++k)
+            {
+                BOOST_TEST_CONTEXT(steps << " steps, " << row.type << ", " << names[k])
+                {
+                    try
+                    {
+                        const Real npv = price(row.type, payoffs[k]);
+                        BOOST_TEST_MESSAGE("    " << steps << " steps, " << row.type << ", " << names[k] << ": " << npv
+                                                  << " against " << values[k] << ", " << npv - values[k]);
+                        BOOST_CHECK_SMALL(npv - values[k], tolerance);
+                    }
+                    catch (std::exception& e)
+                    {
+                        BOOST_ERROR("refused with \"" << e.what() << "\"");
+                    }
+                }
+            }
+        }
+        for (Size k = 0; k < 3; ++k)
+        {
+            BOOST_TEST_CONTEXT(steps << " steps, KIKO and KOKI against the knock-in, " << names[k])
+            {
+                try
+                {
+                    BOOST_CHECK_SMALL(price(DoubleBarrier::KIKO, payoffs[k]) + price(DoubleBarrier::KOKI, payoffs[k]) -
+                                          price(DoubleBarrier::KnockIn, payoffs[k]),
+                                      1.0e-10);
+                }
+                catch (std::exception& e)
+                {
+                    BOOST_ERROR("refused with \"" << e.what() << "\"");
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testBinomialAmericanKnockOutExercisedOnItsBarriers)
+{
+    BOOST_TEST_MESSAGE("Testing that the binomial double barrier engine lets an American knock-out be exercised as a "
+                       "barrier is reached...");
+
+    // The holder of an American knock-out exercises on reaching a barrier where that pays more than the rebate, so the
+    // value just inside a barrier tends to the better of the two.  Until #511 both lattices took the rebate there: on a
+    // Cox-Ross-Rubinstein tree at 1,000 and 1,001 steps the plain lattice was 0.017 to 0.020 below a call struck at 90
+    // inside 80 and 120, and Derman and Kani's was 0.31 below a call struck at 100 inside 80 and 120 and 0.47 below
+    // one inside 90 and 110.  They are within 0.0022 and 0.0032.  The expected values solve the obstacle problem in
+    // ln S between the barriers by implicit steps, with the exercise value projected after each and the better of the
+    // rebate and exercising there on each barrier, on 8,000 nodes at 32,000 and 64,000 steps, extrapolated; on 16,000
+    // nodes they move by 5e-8, and solved with the rebate on the barriers they agree within 5e-5.  The last two rows
+    // are first exercisable half a year in, and before then a barrier pays the rebate: solved so on 8,000 nodes at
+    // 32,120 and 64,240 steps, extrapolated, the value moves by 5.4e-8 on 16,000 nodes.  The plain lattice is up to
+    // 0.038 above it, since its barriers are in effect at the next nodes out until then, and Derman and Kani's within
+    // 0.0047.  Each tolerance is about three times the largest error measured.
+    const Date today(12, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.0, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+    const auto american = ext::make_shared<AmericanExercise>(today, today + 365);
+    const auto later = ext::make_shared<AmericanExercise>(today + 182, today + 365);
+    const auto engine = [&](bool dermanKani, Size steps) -> ext::shared_ptr<PricingEngine>
+    {
+        if (dermanKani)
+            return ext::make_shared<
+                BinomialDoubleBarrierEngine<CoxRossRubinstein, DiscretizedDermanKaniDoubleBarrierOption>>(process,
+                                                                                                          steps);
+        return ext::make_shared<BinomialDoubleBarrierEngine<CoxRossRubinstein, DiscretizedDoubleBarrierOption>>(process,
+                                                                                                                steps);
+    };
+    const struct
+    {
+        bool dermanKani, fromHalfAYear;
+        Real strike, lower, upper, expected, tolerance;
+    } cases[] = {{false, false, 90.0, 80.0, 120.0, 15.40913192, 0.007},
+                 {true, false, 100.0, 80.0, 120.0, 9.13156972, 0.01},
+                 {true, false, 100.0, 90.0, 110.0, 5.52443377, 0.01},
+                 {false, true, 100.0, 80.0, 120.0, 4.70408363, 0.12},
+                 {true, true, 100.0, 80.0, 120.0, 4.70408363, 0.015}};
+    for (const auto& c : cases)
+    {
+        for (Size steps : {1000, 1001})
+        {
+            BOOST_TEST_CONTEXT((c.dermanKani ? "Derman-Kani" : "plain")
+                               << " lattice, call struck at " << c.strike << " inside " << c.lower << " and " << c.upper
+                               << (c.fromHalfAYear ? " exercisable from half a year in, " : ", ") << steps << " steps")
+            {
+                DoubleBarrierOption option(DoubleBarrier::KnockOut, c.lower, c.upper, 0.0,
+                                           ext::make_shared<PlainVanillaPayoff>(Option::Call, c.strike),
+                                           c.fromHalfAYear ? later : american);
+                option.setPricingEngine(engine(c.dermanKani, steps));
+                BOOST_CHECK_SMALL(option.NPV() - c.expected, c.tolerance);
+            }
+        }
+    }
+
+    // At the first exercise time, where that is after today, a knocked-out node holds the mean of the rebate and
+    // exercising on the barrier, so that the window opens on the barriers with the exercise inside them.  At 1,050
+    // steps a node lies just past the upper barrier, at 120.34, at every even step, and a first exercise date on day
+    // 181, 182 or 184 falls on step 521, 524 or 529: only day 182's step has one there, and on the lower barrier the
+    // call pays the rebate whatever the rule.  With no rebate and with a rebate of 10, its price lies on the line
+    // through the other two, in steps, within 1.3e-4; with the rebate alone or exercising alone there, the window would
+    // open on the barrier a step late or early, and with no rebate the price would be up to 0.0096 below the line or
+    // 0.0094 above it.
+    for (bool dermanKani : {false, true})
+    {
+        for (Real rebate : {0.0, 10.0})
+        {
+            BOOST_TEST_CONTEXT((dermanKani ? "Derman-Kani" : "plain")
+                               << " lattice, call struck at 100 inside 80 and 120 with a rebate of " << rebate
+                               << ", first exercisable on day 182")
+            {
+                const auto price = [&](Integer day)
+                {
+                    DoubleBarrierOption option(DoubleBarrier::KnockOut, 80.0, 120.0, rebate,
+                                               ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                                               ext::make_shared<AmericanExercise>(today + day, today + 365));
+                    option.setPricingEngine(engine(dermanKani, 1050));
+                    return option.NPV();
+                };
+                const Real before = price(181), on = price(182), after = price(184);
+                BOOST_CHECK_SMALL(on - (before + (524.0 - 521.0) / (529.0 - 521.0) * (after - before)), 4e-4);
+            }
+        }
+    }
+
+    // With the spot on a barrier the engine takes the barrier as reached at once, so an American knock-out there is
+    // exercised on it where it can be, and pays the rebate where it can't yet: a call struck at 90 inside 100 and 120
+    // with a rebate of 3 is worth 10 exercisable from today, and 3 from half a year in.
+    for (bool dermanKani : {false, true})
+    {
+        for (bool fromHalfAYear : {false, true})
+        {
+            BOOST_TEST_CONTEXT((dermanKani ? "Derman-Kani" : "plain")
+                               << " lattice, call struck at 90 inside 100 and 120 with the spot on the lower barrier"
+                               << (fromHalfAYear ? ", exercisable from half a year in" : ""))
+            {
+                DoubleBarrierOption option(DoubleBarrier::KnockOut, 100.0, 120.0, 3.0,
+                                           ext::make_shared<PlainVanillaPayoff>(Option::Call, 90.0),
+                                           fromHalfAYear ? later : american);
+                option.setPricingEngine(engine(dermanKani, 1000));
+                BOOST_CHECK_SMALL(option.NPV() - (fromHalfAYear ? 3.0 : 10.0), 1e-12);
+            }
+        }
+    }
+
+    // Only an American knock-out is exercised on its barriers: knockOutExerciseShare() is 0 for every other barrier
+    // type and exercise.  A knock-in, KIKO or KOKI option can't be exercised before it knocks in, and once it has, a
+    // call on a stock paying no dividends isn't exercised early, so the American call is worth the European one.  So is
+    // a Bermudan knock-out call struck at the spot and exercisable today and at expiry, since exercising today pays
+    // nothing.  On both lattices, with no rebate and with a rebate of 3, each prices as the European one to the bit;
+    // the checks allow 1e-12.
+    const auto european = ext::make_shared<EuropeanExercise>(today + 365);
+    const auto todayAndExpiry = ext::make_shared<BermudanExercise>(std::vector<Date>{today, today + 365});
+    for (bool dermanKani : {false, true})
+    {
+        for (Real rebate : {0.0, 3.0})
+        {
+            const auto price = [&](DoubleBarrier::Type type, const ext::shared_ptr<Exercise>& exercise)
+            {
+                DoubleBarrierOption option(type, 80.0, 120.0, rebate,
+                                           ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), exercise);
+                option.setPricingEngine(engine(dermanKani, 1000));
+                return option.NPV();
+            };
+            for (DoubleBarrier::Type type : {DoubleBarrier::KnockIn, DoubleBarrier::KIKO, DoubleBarrier::KOKI})
+            {
+                BOOST_TEST_CONTEXT((dermanKani ? "Derman-Kani" : "plain")
+                                   << " lattice, " << type << " call struck at 100 inside 80 and 120 with a rebate of "
+                                   << rebate)
+                {
+                    BOOST_CHECK_SMALL(price(type, american) - price(type, european), 1e-12);
+                }
+            }
+            BOOST_TEST_CONTEXT((dermanKani ? "Derman-Kani" : "plain")
+                               << " lattice, Bermudan knock-out call struck at 100 inside 80 and 120 with a rebate of "
+                               << rebate)
+            {
+                BOOST_CHECK_SMALL(
+                    price(DoubleBarrier::KnockOut, todayAndExpiry) - price(DoubleBarrier::KnockOut, european), 1e-12);
+            }
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -405,24 +405,31 @@ BOOST_AUTO_TEST_CASE(testHaugValues)
         {Barrier::UpIn, 105.0, 3.0, Option::Put, european, 100, 100.0, 0.04, 0.08, 0.50, 0.30, 4.4226, 1.0e-4},
         {Barrier::UpIn, 105.0, 3.0, Option::Put, european, 110, 100.0, 0.04, 0.08, 0.50, 0.30, 8.3686, 1.0e-4},
 
-        // Options with american exercise: values computed with 400 steps of Haug's VBA code (handles only out options)
+        // Options with american exercise: values computed with 400 steps of Haug's VBA code (handles only out options),
+        // which the plain lattice matched to 5e-5 while it took the rebate on a knock-out's barrier.  Where exercising
+        // on the barrier pays more than the rebate, the holder exercises as the barrier is reached (#511): five rows
+        // hold the obstacle problem's values instead, from implicit steps in ln S between the barrier and a far
+        // boundary, with the exercise value projected after each, on 12,000 nodes at 16,000 and 32,000 steps,
+        // extrapolated, and the two whose spot is on the barrier are worth exercising at once, since the option is
+        // alive there, as triggered() has it.  Haug's figures for those seven were 10.4655, 3.0000, 11.8076, 3.3993,
+        // 3.3512, 11.5773 and 3.0000; at 400 steps the lattices are within 0.0031 and 0.0014 of the new values.
         //     barrierType, barrier, rebate,         type, exercise, strk,     s,    q,    r,    t,    v,  result, tol
-        {Barrier::DownOut, 95.0, 0.0, Option::Call, american, 90, 100.0, 0.04, 0.08, 0.50, 0.25, 10.4655, 1.0e-4},
+        {Barrier::DownOut, 95.0, 0.0, Option::Call, american, 90, 100.0, 0.04, 0.08, 0.50, 0.25, 10.5445, 1.0e-4},
         {Barrier::DownOut, 95.0, 0.0, Option::Call, american, 100, 100.0, 0.04, 0.08, 0.50, 0.25, 4.5159, 1.0e-4},
         {Barrier::DownOut, 95.0, 0.0, Option::Call, american, 110, 100.0, 0.04, 0.08, 0.50, 0.25, 2.5971, 1.0e-4},
-        {Barrier::DownOut, 100.0, 3.0, Option::Call, american, 90, 100.0, 0.04, 0.08, 0.50, 0.25, 3.0000, 1.0e-4},
+        {Barrier::DownOut, 100.0, 3.0, Option::Call, american, 90, 100.0, 0.04, 0.08, 0.50, 0.25, 10.0000, 1.0e-4},
         {Barrier::DownOut, 100.0, 3.0, Option::Call, american, 100, 100.0, 0.04, 0.08, 0.50, 0.25, 3.0000, 1.0e-4},
         {Barrier::DownOut, 100.0, 3.0, Option::Call, american, 110, 100.0, 0.04, 0.08, 0.50, 0.25, 3.0000, 1.0e-4},
-        {Barrier::UpOut, 105.0, 0.0, Option::Call, american, 90, 100.0, 0.04, 0.08, 0.50, 0.25, 11.8076, 1.0e-4},
-        {Barrier::UpOut, 105.0, 0.0, Option::Call, american, 100, 100.0, 0.04, 0.08, 0.50, 0.25, 3.3993, 1.0e-4},
+        {Barrier::UpOut, 105.0, 0.0, Option::Call, american, 90, 100.0, 0.04, 0.08, 0.50, 0.25, 12.0603, 1.0e-4},
+        {Barrier::UpOut, 105.0, 0.0, Option::Call, american, 100, 100.0, 0.04, 0.08, 0.50, 0.25, 3.9216, 1.0e-4},
         {Barrier::UpOut, 105.0, 3.0, Option::Call, american, 110, 100.0, 0.04, 0.08, 0.50, 0.25, 2.3457, 1.0e-4},
 
         {Barrier::DownOut, 95.0, 3.0, Option::Put, american, 90, 100.0, 0.04, 0.08, 0.50, 0.25, 2.2795, 1.0e-4},
-        {Barrier::DownOut, 95.0, 0.0, Option::Put, american, 100, 100.0, 0.04, 0.08, 0.50, 0.25, 3.3512, 1.0e-4},
-        {Barrier::DownOut, 95.0, 0.0, Option::Put, american, 110, 100.0, 0.04, 0.08, 0.50, 0.25, 11.5773, 1.0e-4},
+        {Barrier::DownOut, 95.0, 0.0, Option::Put, american, 100, 100.0, 0.04, 0.08, 0.50, 0.25, 3.8147, 1.0e-4},
+        {Barrier::DownOut, 95.0, 0.0, Option::Put, american, 110, 100.0, 0.04, 0.08, 0.50, 0.25, 11.7492, 1.0e-4},
         {Barrier::DownOut, 100.0, 3.0, Option::Put, american, 90, 100.0, 0.04, 0.08, 0.50, 0.25, 3.0000, 1.0e-4},
         {Barrier::DownOut, 100.0, 3.0, Option::Put, american, 100, 100.0, 0.04, 0.08, 0.50, 0.25, 3.0000, 1.0e-4},
-        {Barrier::DownOut, 100.0, 3.0, Option::Put, american, 110, 100.0, 0.04, 0.08, 0.50, 0.25, 3.0000, 1.0e-4},
+        {Barrier::DownOut, 100.0, 3.0, Option::Put, american, 110, 100.0, 0.04, 0.08, 0.50, 0.25, 10.0000, 1.0e-4},
         {Barrier::UpOut, 105.0, 0.0, Option::Put, american, 90, 100.0, 0.04, 0.08, 0.50, 0.25, 1.4763, 1.0e-4},
         {Barrier::UpOut, 105.0, 0.0, Option::Put, american, 100, 100.0, 0.04, 0.08, 0.50, 0.25, 3.3001, 1.0e-4},
         {Barrier::UpOut, 105.0, 0.0, Option::Put, american, 110, 100.0, 0.04, 0.08, 0.50, 0.25, 10.0000, 1.0e-4},
@@ -3175,6 +3182,135 @@ BOOST_AUTO_TEST_CASE(testBinomialEvenStepsOnTreesBuiltAroundTheStrike)
     check(std::type_identity<Joshi4>(), "Joshi");
     check(std::type_identity<ExtendedLeisenReimer>(), "extended Leisen-Reimer");
     check(std::type_identity<ExtendedJoshi4>(), "extended Joshi");
+}
+
+BOOST_AUTO_TEST_CASE(testBinomialAmericanKnockOutExercisedOnItsBarrier)
+{
+    BOOST_TEST_MESSAGE("Testing that the binomial barrier engine lets an American knock-out be exercised as the "
+                       "barrier is reached...");
+
+    // As in DoubleBarrierOptionTests' case of the same name: the value just inside the barrier tends to the better of
+    // the rebate and exercising there, where both lattices took the rebate until #511.  On a Cox-Ross-Rubinstein tree,
+    // which the engine takes at Boyle and Lau's numbers of steps, the plain lattice was 0.098 below an up-and-out call
+    // struck at 100 at 120 and 0.27 below one at 110, and Derman and Kani's 0.15 and 0.28; they are within 0.0020.
+    // The expected values solve the obstacle problem in ln S between 20 and the barrier by implicit steps, with the
+    // exercise value projected after each, on 12,000 nodes at 16,000 and 32,000 steps, extrapolated; on 24,000 nodes
+    // they move by 1.3e-7.  The last row is first exercisable half a year in, and before then the barrier pays the
+    // rebate: solved so at 32,120 and 64,240 steps, extrapolated, the value moves by 3.6e-7 on 24,000 nodes, and the
+    // lattices are within 0.0062 of it.  Each tolerance is about three times the largest error measured.
+    const Date today(12, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.0, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+    const auto american = ext::make_shared<AmericanExercise>(today, today + 365);
+    const auto later = ext::make_shared<AmericanExercise>(today + 182, today + 365);
+    const std::vector<std::pair<std::string, ext::shared_ptr<PricingEngine>>> engines = {
+        {"plain", ext::make_shared<BinomialBarrierEngine<CoxRossRubinstein, DiscretizedBarrierOption>>(process, 1000)},
+        {"Derman-Kani", ext::make_shared<BinomialBarrierEngine<CoxRossRubinstein, DiscretizedDermanKaniBarrierOption>>(
+                            process, 1000)}};
+    const struct
+    {
+        Real barrier;
+        bool fromHalfAYear;
+        Real expected, tolerance;
+    } cases[] = {{120.0, false, 9.22931429, 0.006}, {110.0, false, 6.79832188, 0.006}, {120.0, true, 4.80163738, 0.02}};
+    for (const auto& [lattice, engine] : engines)
+    {
+        for (const auto& c : cases)
+        {
+            BOOST_TEST_CONTEXT(lattice << " lattice, up-and-out call struck at 100 at " << c.barrier
+                                       << (c.fromHalfAYear ? ", exercisable from half a year in" : ""))
+            {
+                BarrierOption option(Barrier::UpOut, c.barrier, 0.0,
+                                     ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                                     c.fromHalfAYear ? later : american);
+                option.setPricingEngine(engine);
+                BOOST_CHECK_SMALL(option.NPV() - c.expected, c.tolerance);
+            }
+        }
+    }
+
+    // Derman and Kani's interpolation runs toward the plain lattice, whose barrier is in effect at the next node out,
+    // and there a knocked-out node holds the better of the rebate and exercising at that node.  Boyle and Lau's numbers
+    // of steps put that node within 0.01 of the barrier on a Cox-Ross-Rubinstein tree, so that it hardly matters there.
+    // On a Jarrow-Rudd tree at 1,000 steps the lattice is within 0.0041 of both calls, and with that node at exercising
+    // on the barrier it came out 0.057 and 0.13 below them.
+    const auto jarrowRudd =
+        ext::make_shared<BinomialBarrierEngine<JarrowRudd, DiscretizedDermanKaniBarrierOption>>(process, 1000);
+    for (const auto& [barrier, expected] : {std::pair{120.0, 9.22931429}, std::pair{110.0, 6.79832188}})
+    {
+        BOOST_TEST_CONTEXT("Derman-Kani lattice on a Jarrow-Rudd tree, up-and-out call struck at 100 at " << barrier)
+        {
+            BarrierOption option(Barrier::UpOut, barrier, 0.0,
+                                 ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), american);
+            option.setPricingEngine(jarrowRudd);
+            BOOST_CHECK_SMALL(option.NPV() - expected, 0.012);
+        }
+    }
+
+    // At the first exercise time, where that is after today, a knocked-out node holds the mean of the rebate and
+    // exercising on the barrier, so that the window opens on the barrier with the exercise inside it.  At 1,050 steps
+    // the engine takes Boyle and Lau's 1,082, which put a node just past the barrier, at 120.01, at every even step,
+    // and a first exercise date on day 181, 182 or 184 falls on step 537, 540 or 545: only day 182's step has one
+    // there.  With no rebate and with a rebate of 10, its price lies on the line through the other two, in steps,
+    // within 8.4e-5; with the rebate alone or exercising alone there, the window would open on the barrier a step late
+    // or early, and with no rebate the price would be 0.0093 below the line or 0.0091 above it.
+    const std::vector<std::pair<std::string, ext::shared_ptr<PricingEngine>>> finerEngines = {
+        {"plain", ext::make_shared<BinomialBarrierEngine<CoxRossRubinstein, DiscretizedBarrierOption>>(process, 1050)},
+        {"Derman-Kani", ext::make_shared<BinomialBarrierEngine<CoxRossRubinstein, DiscretizedDermanKaniBarrierOption>>(
+                            process, 1050)}};
+    for (const auto& [lattice, engine] : finerEngines)
+    {
+        for (Real rebate : {0.0, 10.0})
+        {
+            BOOST_TEST_CONTEXT(lattice << " lattice, up-and-out call struck at 100 at 120 with a rebate of " << rebate
+                                       << ", first exercisable on day 182")
+            {
+                const auto price = [&](Integer day)
+                {
+                    BarrierOption option(Barrier::UpOut, 120.0, rebate,
+                                         ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                                         ext::make_shared<AmericanExercise>(today + day, today + 365));
+                    option.setPricingEngine(engine);
+                    return option.NPV();
+                };
+                const Real before = price(181), on = price(182), after = price(184);
+                BOOST_CHECK_SMALL(on - (before + (540.0 - 537.0) / (545.0 - 537.0) * (after - before)), 3e-4);
+            }
+        }
+    }
+
+    // Only an American knock-out is exercised on its barrier: knockOutExerciseShare() is 0 for every other barrier type
+    // and exercise.  A knock-in can't be exercised before it knocks in, and once it has, a call on a stock paying no
+    // dividends isn't exercised early, so an American down-and-in or up-and-in call is worth the European one.  So is a
+    // Bermudan up-and-out call struck at the spot and exercisable today and at expiry, since exercising today pays
+    // nothing.  On both lattices, with no rebate and with a rebate of 3, each prices as the European one to the bit;
+    // the checks allow 1e-12.
+    const auto european = ext::make_shared<EuropeanExercise>(today + 365);
+    const auto todayAndExpiry = ext::make_shared<BermudanExercise>(std::vector<Date>{today, today + 365});
+    for (const auto& [lattice, engine] : engines)
+    {
+        for (Real rebate : {0.0, 3.0})
+        {
+            BOOST_TEST_CONTEXT(lattice << " lattice, calls struck at 100 with a rebate of " << rebate)
+            {
+                const auto price = [&](Barrier::Type type, Real barrier, const ext::shared_ptr<Exercise>& exercise)
+                {
+                    BarrierOption option(type, barrier, rebate,
+                                         ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), exercise);
+                    option.setPricingEngine(engine);
+                    return option.NPV();
+                };
+                BOOST_CHECK_SMALL(price(Barrier::DownIn, 80.0, american) - price(Barrier::DownIn, 80.0, european),
+                                  1e-12);
+                BOOST_CHECK_SMALL(price(Barrier::UpIn, 120.0, american) - price(Barrier::UpIn, 120.0, european), 1e-12);
+                BOOST_CHECK_SMALL(price(Barrier::UpOut, 120.0, todayAndExpiry) - price(Barrier::UpOut, 120.0, european),
+                                  1e-12);
+            }
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
