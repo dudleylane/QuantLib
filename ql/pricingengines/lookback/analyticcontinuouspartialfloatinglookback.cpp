@@ -60,17 +60,20 @@ namespace QuantLib
         return process_->x0();
     }
 
+    // The engine runs on the volatility's clock (#526): its times are where the volatility's day counter puts each
+    // date, from the risk-free curve's reference date, and its rates are per year of that day counter. It takes one
+    // volatility for both spans, so where the volatility's day counter isn't proportional to the risk-free curve's,
+    // only its own clock gives the variance to the end of the lookback period. On one day counter the times are the
+    // risk-free curve's to the bit.
     Time AnalyticContinuousPartialFloatingLookbackEngine::residualTime() const
     {
-        return process_->time(arguments_.exercise->lastDate());
+        return process_->blackVolatility()->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(),
+                                                                      arguments_.exercise->lastDate());
     }
 
-    // The volatility and the dividend curve are read where their own day counters put the exercise date, and per
-    // year of residualTime()'s, the risk-free curve's (#468).
     Volatility AnalyticContinuousPartialFloatingLookbackEngine::volatility() const
     {
-        return detail::blackVolOnClock(process_->blackVolatility(), process_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate(), minmax(), residualTime());
+        return process_->blackVolatility()->blackVol(residualTime(), minmax());
     }
 
     Real AnalyticContinuousPartialFloatingLookbackEngine::stdDeviation() const
@@ -78,14 +81,17 @@ namespace QuantLib
         return volatility() * std::sqrt(residualTime());
     }
 
+    // Each curve where its own day counter puts the exercise date, and its rate per year of residualTime()'s (#468,
+    // #526).
     Rate AnalyticContinuousPartialFloatingLookbackEngine::riskFreeRate() const
     {
-        return process_->riskFreeRate()->zeroRate(residualTime(), Continuous, NoFrequency);
+        return detail::zeroRateOnClock(process_->riskFreeRate(), process_->riskFreeRate()->referenceDate(),
+                                       arguments_.exercise->lastDate(), residualTime());
     }
 
     DiscountFactor AnalyticContinuousPartialFloatingLookbackEngine::riskFreeDiscount() const
     {
-        return process_->riskFreeRate()->discount(residualTime());
+        return process_->riskFreeRate()->discount(arguments_.exercise->lastDate());
     }
 
     Rate AnalyticContinuousPartialFloatingLookbackEngine::dividendYield() const
@@ -112,7 +118,8 @@ namespace QuantLib
 
     Time AnalyticContinuousPartialFloatingLookbackEngine::lookbackPeriodEndTime() const
     {
-        return process_->time(arguments_.lookbackPeriodEnd);
+        return process_->blackVolatility()->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(),
+                                                                      arguments_.lookbackPeriodEnd);
     }
 
 

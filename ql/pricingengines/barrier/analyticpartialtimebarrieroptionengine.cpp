@@ -42,8 +42,9 @@ namespace QuantLib
     {
         Barrier::Type barrierType = arguments.barrierType;
         PartialBarrier::Range barrierRange = arguments.barrierRange;
-        // Each curve where its own day counter puts the exercise date, and per year of residualTime()'s, the risk-free
-        // curve's (#468).  A put's process has the two curves exchanged, so either may be on another day counter.
+        // Each curve where its own day counter puts the exercise date, and per year of residualTime()'s, the
+        // volatility's (#468, #526).  A put's process has the two curves exchanged, so either may be on another day
+        // counter.
         const Date& from = process_->riskFreeRate()->referenceDate();
         Rate r = detail::zeroRateOnClock(process->riskFreeRate(), from, arguments.exercise->lastDate(), residualTime());
         Rate q =
@@ -347,31 +348,32 @@ namespace QuantLib
         return process_->x0();
     }
 
+    // The engine runs on the volatility's clock (#526): its times are where the volatility's day counter puts each
+    // date, from the risk-free curve's reference date, and its rates are per year of that day counter. So the
+    // variances to both dates and the forward to the exercise date are the market's, and at a flat volatility, which
+    // the formulas assume, so is the correlation between the two dates (#529). Where the curves count days otherwise,
+    // the forward to the cover date is the rate to the exercise date over the volatility's year fraction to it. On
+    // one day counter the times are the risk-free curve's to the bit.
     Time AnalyticPartialTimeBarrierOptionEngine::residualTime() const
     {
-        return process_->time(arguments_.exercise->lastDate());
+        return volatilityTime(arguments_.exercise->lastDate());
     }
 
     Time AnalyticPartialTimeBarrierOptionEngine::coverEventTime() const
     {
-        return process_->time(arguments_.coverEventDate);
+        return volatilityTime(arguments_.coverEventDate);
     }
 
-    // The volatility where its own day counter puts d, and per year of the risk-free curve's (#468).  At a cover date
-    // of today no span gives it per year, and only mu() reads it, beside b: it is then per year of the span to the
-    // exercise date.
+    // Where the volatility's own day counter puts d, from the risk-free curve's reference date (#526).
+    Time AnalyticPartialTimeBarrierOptionEngine::volatilityTime(const Date& d) const
+    {
+        return process_->blackVolatility()->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(), d);
+    }
+
+    // The volatility where its own day counter puts d (#468, #526).
     Volatility AnalyticPartialTimeBarrierOptionEngine::volatility(const Date& d, Real strike) const
     {
-        const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
-        const Date& from = process_->riskFreeRate()->referenceDate();
-        const Time t = process_->time(d);
-        if (t == 0.0)
-        {
-            const DayCounter dc = vol->dayCounter();
-            return vol->blackVol(dc.yearFraction(from, d), strike) *
-                   std::sqrt(detail::perYearOf(dc.yearFraction(from, arguments_.exercise->lastDate()), residualTime()));
-        }
-        return detail::blackVolOnClock(vol, from, d, strike, t);
+        return process_->blackVolatility()->blackVol(volatilityTime(d), strike);
     }
 
     Real AnalyticPartialTimeBarrierOptionEngine::f1(Real barrier, Real strike, Rate b) const

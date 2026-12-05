@@ -63,6 +63,7 @@
 #include <ql/processes/blackscholesprocess.hpp>
 #include <ql/quotes/simplequote.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
+#include <ql/termstructures/volatility/equityfx/blackvariancecurve.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
 #include <ql/time/calendars/nullcalendar.hpp>
 #include <ql/time/daycounters/actual360.hpp>
@@ -203,6 +204,54 @@ namespace
     Real strikeInTheMoney(Option::Type type)
     {
         return type == Option::Call ? 90.0 : 110.0;
+    }
+
+    // No rates, so every curve discounts every date alike, and a volatility on Thirty360, which isn't proportional to
+    // Actual365Fixed or Actual360.  The curves are on the given day counter.
+    ClockProcess noRatesProcess(const DayCounter& curves, const Handle<BlackVolTermStructure>& vol)
+    {
+        const Date today = Settings::instance().evaluationDate();
+        const Handle<YieldTermStructure> noRates(ext::make_shared<FlatForward>(today, 0.0, curves, Continuous));
+        return ext::make_shared<GeneralizedBlackScholesProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
+                                                                noRates, noRates, vol);
+    }
+
+    // The same with a flat volatility on Thirty360.
+    ClockProcess noRatesProcess(const DayCounter& curves, Volatility vol)
+    {
+        return noRatesProcess(
+            curves, Handle<BlackVolTermStructure>(ext::make_shared<BlackConstantVol>(
+                        Settings::instance().evaluationDate(), NullCalendar(), vol, Thirty360(Thirty360::BondBasis))));
+    }
+
+    // The result with the curves on Actual365Fixed or on Actual360 is the one with them on Thirty360, where the
+    // risk-free curve's clock is the volatility's.
+    void
+    checkOnEveryCurveClock(const std::string& name, const ClockPricer& price, const Handle<BlackVolTermStructure>& vol)
+    {
+        BOOST_TEST_CONTEXT(name)
+        {
+            const Real expected = price(noRatesProcess(Thirty360(Thirty360::BondBasis), vol));
+            for (const DayCounter& curves : {DayCounter(Actual365Fixed()), DayCounter(Actual360())})
+            {
+                BOOST_TEST_CONTEXT("the curves on " << curves.name())
+                {
+                    checkClockClose(price(noRatesProcess(curves, vol)), expected);
+                }
+            }
+        }
+    }
+
+    // The same with a flat volatility on Thirty360.
+    void checkOnEveryCurveClock(const std::string& name, const ClockPricer& price, Volatility vol)
+    {
+        BOOST_TEST_CONTEXT("at a volatility of " << vol * 100 << " %")
+        {
+            checkOnEveryCurveClock(
+                name, price,
+                Handle<BlackVolTermStructure>(ext::make_shared<BlackConstantVol>(
+                    Settings::instance().evaluationDate(), NullCalendar(), vol, Thirty360(Thirty360::BondBasis))));
+        }
     }
 
 }
@@ -701,29 +750,6 @@ BOOST_AUTO_TEST_CASE(testCompoundAndSimpleChooserEnginesOnDayCountersThatArentPr
     // Actual365Fixed.
     Settings::instance().evaluationDate() = Date(10, November, 2026);
     const Date today = Settings::instance().evaluationDate();
-    const DayCounter thirty360 = Thirty360(Thirty360::BondBasis);
-
-    const auto noRatesProcess = [=](const DayCounter& curves, Volatility vol) -> ClockProcess
-    {
-        const Handle<YieldTermStructure> noRates(ext::make_shared<FlatForward>(today, 0.0, curves, Continuous));
-        return ext::make_shared<GeneralizedBlackScholesProcess>(
-            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), noRates, noRates,
-            Handle<BlackVolTermStructure>(ext::make_shared<BlackConstantVol>(today, NullCalendar(), vol, thirty360)));
-    };
-    const auto checkOnEveryCurveClock = [=](const std::string& name, const ClockPricer& price, Volatility vol)
-    {
-        BOOST_TEST_CONTEXT(name << ", at a volatility of " << vol * 100 << " %")
-        {
-            const Real expected = price(noRatesProcess(thirty360, vol));
-            for (const DayCounter& curves : {DayCounter(Actual365Fixed()), DayCounter(Actual360())})
-            {
-                BOOST_TEST_CONTEXT("the curves on " << curves.name())
-                {
-                    checkClockClose(price(noRatesProcess(curves, vol)), expected);
-                }
-            }
-        }
-    };
 
     for (Option::Type motherType : {Option::Call, Option::Put})
     {
@@ -762,6 +788,197 @@ BOOST_AUTO_TEST_CASE(testCompoundAndSimpleChooserEnginesOnDayCountersThatArentPr
                 return option.NPV();
             },
             vol);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testPartialTimeBarrierAndPartialLookbackEnginesOnDayCountersThatArentProportional)
+{
+    BOOST_TEST_MESSAGE("Testing the analytic partial-time barrier and partial lookback engines on day counters that "
+                       "aren't proportional...");
+
+    // AnalyticPartialTimeBarrierOptionEngine reads the volatility at the cover date and at the exercise date, but took
+    // the correlation between the underlying at the two on the risk-free curve's clock; both partial lookback engines
+    // took one volatility per year of the risk-free curve's day counter over the span to the exercise date for the span
+    // to the start or the end of the lookback period too.  Now the three engines run on the volatility's clock (#526).
+    // On the markets of the case above, the partial-time barrier had been up to 5.9e-2 apart, relatively, and the
+    // lookbacks 1.9e-3.  The cover date, or the lookback period's start or end, is 91 or 182 days away, and the
+    // exercise 365.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const Date today = Settings::instance().evaluationDate();
+
+    const std::pair<PartialBarrier::Range, std::string> ranges[] = {
+        {PartialBarrier::Start, "start"}, {PartialBarrier::EndB1, "end B1"}, {PartialBarrier::EndB2, "end B2"}};
+    for (Integer days : {91, 182})
+    {
+        BOOST_TEST_CONTEXT(days << " days to the cover date or the lookback's start or end")
+        {
+            for (Barrier::Type barrierType : {Barrier::DownOut, Barrier::UpOut, Barrier::DownIn, Barrier::UpIn})
+            {
+                const bool in = barrierType == Barrier::DownIn || barrierType == Barrier::UpIn;
+                const Real barrier = barrierType == Barrier::DownOut || barrierType == Barrier::DownIn ? 90.0 : 110.0;
+                for (const auto& [range, rangeName] : ranges)
+                {
+                    for (Option::Type type : {Option::Call, Option::Put})
+                    {
+                        for (Real strike : {100.0, 85.0})
+                        {
+                            // The engine prices no knock-in end window, and an end window B2 only where a call's
+                            // strike is below the barrier, as a put's is above it.
+                            if ((in && range != PartialBarrier::Start) ||
+                                (range == PartialBarrier::EndB2 &&
+                                 (type == Option::Call ? strike >= barrier : strike <= barrier)))
+                                continue;
+                            checkOnEveryCurveClock(
+                                "partial-time " + rangeName + " window",
+                                [=, range = range](const ClockProcess& process)
+                                {
+                                    PartialTimeBarrierOption option(barrierType, range, barrier, 0.0, today + days,
+                                                                    clockPayoff(type, strike), clockExercise(365));
+                                    option.setPricingEngine(
+                                        ext::make_shared<AnalyticPartialTimeBarrierOptionEngine>(process));
+                                    return option.NPV();
+                                },
+                                0.20);
+                        }
+                    }
+                }
+            }
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                checkOnEveryCurveClock(
+                    "partial fixed lookback",
+                    [=](const ClockProcess& process)
+                    {
+                        ContinuousPartialFixedLookbackOption option(today + days, clockPayoff(type, 100.0),
+                                                                    clockExercise(365));
+                        option.setPricingEngine(
+                            ext::make_shared<AnalyticContinuousPartialFixedLookbackEngine>(process));
+                        return option.NPV();
+                    },
+                    0.20);
+                checkOnEveryCurveClock(
+                    "partial floating lookback",
+                    [=](const ClockProcess& process)
+                    {
+                        ContinuousPartialFloatingLookbackOption option(
+                            100.0, 1.0, today + days, ext::make_shared<FloatingTypePayoff>(type), clockExercise(365));
+                        option.setPricingEngine(
+                            ext::make_shared<AnalyticContinuousPartialFloatingLookbackEngine>(process));
+                        return option.NPV();
+                    },
+                    0.20);
+            }
+        }
+    }
+
+    // A volatility that rises from 15 % at 91 days to 25 % at 365, on Thirty360: the partial-time barrier reads it
+    // where its own day counter puts the cover date and the exercise, so each window still has one price.  Its
+    // formulas take the volatility as flat (#529), so what this checks is that one price, not its value.
+    const Handle<BlackVolTermStructure> rising(ext::make_shared<BlackVarianceCurve>(
+        today, std::vector<Date>{today + 91, today + 182, today + 365}, std::vector<Volatility>{0.15, 0.20, 0.25},
+        Thirty360(Thirty360::BondBasis)));
+    for (Integer days : {91, 182})
+    {
+        for (const auto& [range, rangeName] : ranges)
+        {
+            for (Barrier::Type barrierType : {Barrier::DownOut, Barrier::UpOut})
+            {
+                const Real barrier = barrierType == Barrier::DownOut ? 90.0 : 110.0;
+                const Real strike = barrierType == Barrier::DownOut ? 85.0 : 100.0;
+                BOOST_TEST_CONTEXT("a rising volatility, " << days << " days to the cover date")
+                {
+                    checkOnEveryCurveClock(
+                        "partial-time " + rangeName + " window",
+                        [=, range = range](const ClockProcess& process)
+                        {
+                            PartialTimeBarrierOption option(barrierType, range, barrier, 0.0, today + days,
+                                                            clockPayoff(Option::Call, strike), clockExercise(365));
+                            option.setPricingEngine(ext::make_shared<AnalyticPartialTimeBarrierOptionEngine>(process));
+                            return option.NPV();
+                        },
+                        rising);
+                }
+            }
+        }
+    }
+
+    // From 2026-10-31 Thirty360 counts the same 60 days to 2026-12-30 and to 2026-12-31.  With the cover date, or the
+    // lookback period's start or end, on the 30th and the exercise on the 31st, no variance accrues between them, and
+    // with no rates each of these options is one to the 30th that other engines price; the correlation is 1.  With the
+    // curves on Actual365Fixed the end windows had been up to 0.39 off, the fixed lookbacks 0.43 and the floating ones
+    // 0.028.
+    Settings::instance().evaluationDate() = Date(31, October, 2026);
+    const Date cover(30, December, 2026);
+    const auto toCover = ext::make_shared<EuropeanExercise>(cover);
+    const auto toExercise = ext::make_shared<EuropeanExercise>(Date(31, December, 2026));
+    for (const DayCounter& curves : {DayCounter(Actual365Fixed()), DayCounter(Thirty360(Thirty360::BondBasis))})
+    {
+        BOOST_TEST_CONTEXT("the curves on " << curves.name() << ", with no variance after the 30th")
+        {
+            const ClockProcess process = noRatesProcess(curves, 0.20);
+            const auto european = [&](const ext::shared_ptr<StrikedTypePayoff>& payoff)
+            {
+                EuropeanOption option(payoff, toCover);
+                option.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+                return option.NPV();
+            };
+            const auto vanilla = [&](Option::Type type, Real strike) { return european(clockPayoff(type, strike)); };
+            const auto digital = [&](Option::Type type, Real strike, Real cash)
+            { return european(ext::make_shared<CashOrNothingPayoff>(type, strike, cash)); };
+            const auto window = [&](Barrier::Type barrierType, PartialBarrier::Range range, Real barrier,
+                                    Option::Type type, Real strike)
+            {
+                PartialTimeBarrierOption option(barrierType, range, barrier, 0.0, cover, clockPayoff(type, strike),
+                                                toExercise);
+                option.setPricingEngine(ext::make_shared<AnalyticPartialTimeBarrierOptionEngine>(process));
+                return option.NPV();
+            };
+            const auto barrierToCover = [&](Barrier::Type barrierType, Real barrier, Option::Type type, Real strike)
+            {
+                BarrierOption option(barrierType, barrier, 0.0, clockPayoff(type, strike), toCover);
+                option.setPricingEngine(ext::make_shared<AnalyticBarrierEngine>(process));
+                return option.NPV();
+            };
+
+            // a start window: the barrier option to the 30th
+            checkClockClose(window(Barrier::DownOut, PartialBarrier::Start, 90.0, Option::Call, 100.0),
+                            barrierToCover(Barrier::DownOut, 90.0, Option::Call, 100.0));
+            checkClockClose(window(Barrier::UpIn, PartialBarrier::Start, 110.0, Option::Put, 100.0),
+                            barrierToCover(Barrier::UpIn, 110.0, Option::Put, 100.0));
+            // an end window B1, knocked out only by a spot on the barrier on the 30th: the vanilla option
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                checkClockClose(window(Barrier::DownOut, PartialBarrier::EndB1, 90.0, type, 100.0),
+                                vanilla(type, 100.0));
+                checkClockClose(window(Barrier::UpOut, PartialBarrier::EndB1, 110.0, type, 100.0),
+                                vanilla(type, 100.0));
+            }
+            // an end window B2, knocked out by a spot past the barrier on the 30th: (S - 85)+ 1{S > 90} is
+            // (S - 90)+ + 5 1{S > 90}, (S - 100)+ 1{S < 110} is (S - 100)+ - (S - 110)+ - 10 1{S > 110}, and so on
+            checkClockClose(window(Barrier::DownOut, PartialBarrier::EndB2, 90.0, Option::Call, 85.0),
+                            vanilla(Option::Call, 90.0) + digital(Option::Call, 90.0, 5.0));
+            checkClockClose(window(Barrier::UpOut, PartialBarrier::EndB2, 110.0, Option::Call, 100.0),
+                            vanilla(Option::Call, 100.0) - vanilla(Option::Call, 110.0) -
+                                digital(Option::Call, 110.0, 10.0));
+            checkClockClose(window(Barrier::DownOut, PartialBarrier::EndB2, 90.0, Option::Put, 100.0),
+                            vanilla(Option::Put, 100.0) - vanilla(Option::Put, 90.0) -
+                                digital(Option::Put, 90.0, 10.0));
+            checkClockClose(window(Barrier::UpOut, PartialBarrier::EndB2, 110.0, Option::Put, 115.0),
+                            vanilla(Option::Put, 110.0) + digital(Option::Put, 110.0, 5.0));
+            // a fixed lookback from the 30th: the vanilla option; a floating one to the 30th: the lookback to the 30th
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                ContinuousPartialFixedLookbackOption fixed(cover, clockPayoff(type, 100.0), toExercise);
+                fixed.setPricingEngine(ext::make_shared<AnalyticContinuousPartialFixedLookbackEngine>(process));
+                checkClockClose(fixed.NPV(), vanilla(type, 100.0));
+                ContinuousPartialFloatingLookbackOption partial(100.0, 1.0, cover,
+                                                                ext::make_shared<FloatingTypePayoff>(type), toExercise);
+                partial.setPricingEngine(ext::make_shared<AnalyticContinuousPartialFloatingLookbackEngine>(process));
+                ContinuousFloatingLookbackOption full(100.0, ext::make_shared<FloatingTypePayoff>(type), toCover);
+                full.setPricingEngine(ext::make_shared<AnalyticContinuousFloatingLookbackEngine>(process));
+                checkClockClose(partial.NPV(), full.NPV());
+            }
+        }
     }
 }
 
