@@ -44,6 +44,17 @@ namespace QuantLib
               See Journal of Derivatives, 1/1994,
               "Bumping up against the barrier with the binomial method"
 
+        \note The plain lattice, DiscretizedBarrierOption, knocks a path out, or in, at the first node at or past the
+              barrier, so a barrier between two levels of nodes is in effect up to a level further out, and which
+              level moves with the number of steps.  On Cox-Ross-Rubinstein trees, unless maxTimeSteps equals
+              timeSteps, the engine prices on Boyle and Lau's number of steps, which puts a level of nodes on the
+              barrier or just past it; no other tree takes it (#506).  With a spot of 100, r 5 %, q 0 and a volatility
+              of 20 % over a year, at 950 to 1,050 steps, an up-and-out call at 120 struck at 100, worth 1.1761, comes
+              out on the plain lattice within 0.0040 of its value on a Cox-Ross-Rubinstein tree, and up to between
+              0.0683 (Tian) and 0.1332 (Leisen-Reimer and Joshi) above it on Jarrow-Rudd, additive equal-probabilities,
+              Trigeorgis, Tian, Leisen-Reimer and Joshi trees; on DiscretizedDermanKaniBarrierOption, Derman and
+              Kani's lattice, it is within 0.0055 on a Cox-Ross-Rubinstein tree and within 0.0163 on the others.
+
         \note Leisen-Reimer and Joshi trees, and their extended versions, take an odd number of steps: given an even
               number, the engine prices on one step more, as the tree is built (#472).
 

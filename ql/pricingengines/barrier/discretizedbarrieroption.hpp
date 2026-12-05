@@ -51,6 +51,13 @@ namespace QuantLib
         0.0037 and 0.056.  Exercisable only from half a year in, it is within 0.0062 on Cox-Ross-Rubinstein trees,
         against 0.040 until then, and on the other trees up to 0.23 off, much as it was: before the exercise window the
         lattice's barrier is in effect at the next node out, and the rebate on the barrier no longer offsets that.
+
+        \note It knocks a path out, or in, at the first node at or past the barrier, so a barrier between two levels of
+              nodes is in effect up to a level further out, and which level moves with the number of steps: at 950 to
+              1,050 steps a European up-and-out call comes out up to about 11 % above its value on the trees other than
+              Cox-Ross-Rubinstein's, which BinomialBarrierEngine prices on Boyle and Lau's numbers of steps (#506; the
+              engine gives the figures).  DiscretizedDermanKaniBarrierOption interpolates the value next to the
+              barrier.
     */
     class DiscretizedBarrierOption : public DiscretizedAsset
     {

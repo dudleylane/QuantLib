@@ -262,69 +262,37 @@ namespace QuantLib
 
     void DiscretizedDermanKaniDoubleBarrierOption::adjustBarrier(Array& optvalues, const Array& grid)
     {
-        Real barrier_lo = unenhanced_.arguments().barrier_lo;
-        Real barrier_hi = unenhanced_.arguments().barrier_hi;
-        const Payoff& payoff = *unenhanced_.arguments().payoff;
-        // The value next to the barrier is interpolated between the value on it, the rebate for a knock-out and the
-        // vanilla for a knock-in, and the value the plain lattice gives there.  It isn't floored at 0, so that a
-        // negative rebate is paid (#241).  The value on a barrier is the one the node would take if the barrier lay
-        // at it, where an American knock-out's holder may exercise (#511).
+        const DoubleBarrierOption::arguments& args = unenhanced_.arguments();
+        const Real barrier_lo = args.barrier_lo, barrier_hi = args.barrier_hi;
+        const Payoff& payoff = *args.payoff;
+        // The value next to a barrier is interpolated between the value on it, the vanilla's at a knock-in barrier
+        // and the rebate at a knock-out one, and the value the plain lattice gives there.  So a KIKO or KOKI option
+        // takes the knock-in's rule at one barrier and the knock-out's at the other, where the lattice refused both
+        // (#506).  It isn't floored at 0, so that a negative rebate is paid (#241).  The value on a knock-out barrier
+        // is the one the node would take if the barrier lay at it, where an American knock-out's holder may exercise
+        // (#511); for KIKO and KOKI options that is the rebate.
         const auto knockedOut = [&](Real node) { return unenhanced_.knockedOutValue(payoff(node)); };
-        switch (unenhanced_.arguments().barrierType)
+        const DoubleBarrier::Type type = args.barrierType;
+        const bool knockInAtLo = type == DoubleBarrier::KnockIn || type == DoubleBarrier::KIKO;
+        const bool knockInAtHi = type == DoubleBarrier::KnockIn || type == DoubleBarrier::KOKI;
+        for (Size j = 0; j < optvalues.size() - 1; ++j)
         {
-            case DoubleBarrier::KnockIn:
-                for (Size j = 0; j < optvalues.size() - 1; ++j)
-                {
-                    if (grid[j] <= barrier_lo && grid[j + 1] > barrier_lo)
-                    {
-                        // grid[j+1] above barrier_lo, grid[j] under (in),
-                        // interpolate optvalues[j+1]
-                        Real ltob = (barrier_lo - grid[j]);
-                        Real htob = (grid[j + 1] - barrier_lo);
-                        Real htol = (grid[j + 1] - grid[j]);
-                        Real u1 = unenhanced_.values()[j + 1];
-                        Real t1 = unenhanced_.vanilla()[j + 1];
-                        optvalues[j + 1] = (ltob * t1 + htob * u1) / htol; // derman std
-                    }
-                    else if (grid[j] < barrier_hi && grid[j + 1] >= barrier_hi)
-                    {
-                        // grid[j+1] above barrier_hi (in), grid[j] under,
-                        // interpolate optvalues[j]
-                        Real ltob = (barrier_hi - grid[j]);
-                        Real htob = (grid[j + 1] - barrier_hi);
-                        Real htol = (grid[j + 1] - grid[j]);
-                        Real u = unenhanced_.values()[j];
-                        Real t = unenhanced_.vanilla()[j];
-                        optvalues[j] = (ltob * u + htob * t) / htol; // derman std
-                    }
-                }
-                break;
-            case DoubleBarrier::KnockOut:
-                for (Size j = 0; j < optvalues.size() - 1; ++j)
-                {
-                    if (grid[j] <= barrier_lo && grid[j + 1] > barrier_lo)
-                    {
-                        // grid[j+1] above barrier_lo, grid[j] under (out),
-                        // interpolate optvalues[j+1]
-                        Real a = (barrier_lo - grid[j]) * knockedOut(grid[j + 1]);
-                        Real b = (grid[j + 1] - barrier_lo) * unenhanced_.values()[j + 1];
-                        Real c = (grid[j + 1] - grid[j]);
-                        optvalues[j + 1] = (a + b) / c;
-                    }
-                    else if (grid[j] < barrier_hi && grid[j + 1] >= barrier_hi)
-                    {
-                        // grid[j+1] above barrier_hi (out), grid[j] under,
-                        // interpolate optvalues[j]
-                        Real a = (barrier_hi - grid[j]) * unenhanced_.values()[j];
-                        Real b = (grid[j + 1] - barrier_hi) * knockedOut(grid[j]);
-                        Real c = (grid[j + 1] - grid[j]);
-                        optvalues[j] = (a + b) / c;
-                    }
-                }
-                break;
-            default:
-                QL_FAIL("unsupported barrier type");
-                break;
+            if (grid[j] <= barrier_lo && grid[j + 1] > barrier_lo)
+            {
+                // grid[j+1] is the first node above barrier_lo: interpolate optvalues[j+1]
+                const Real onBarrier = knockInAtLo ? unenhanced_.vanilla()[j + 1] : knockedOut(grid[j + 1]);
+                optvalues[j + 1] =
+                    ((barrier_lo - grid[j]) * onBarrier + (grid[j + 1] - barrier_lo) * unenhanced_.values()[j + 1]) /
+                    (grid[j + 1] - grid[j]);
+            }
+            else if (grid[j] < barrier_hi && grid[j + 1] >= barrier_hi)
+            {
+                // grid[j] is the last node below barrier_hi: interpolate optvalues[j]
+                const Real onBarrier = knockInAtHi ? unenhanced_.vanilla()[j] : knockedOut(grid[j]);
+                optvalues[j] =
+                    ((barrier_hi - grid[j]) * unenhanced_.values()[j] + (grid[j + 1] - barrier_hi) * onBarrier) /
+                    (grid[j + 1] - grid[j]);
+            }
         }
     }
 

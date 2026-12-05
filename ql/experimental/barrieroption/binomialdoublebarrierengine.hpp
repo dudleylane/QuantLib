@@ -39,10 +39,20 @@ namespace QuantLib
     //! Pricing engine for double barrier options using binomial trees
     /*! \ingroup barrierengines
 
-        \note This engine requires a the discretized option classes.
-        By default uses a standard binomial implementation, but it can
-        also work with DiscretizedDermanKaniDoubleBarrierOption to
-        implement a Derman-Kani optimization.
+        \note This engine requires the discretized option classes.  By default it takes
+              DiscretizedDermanKaniDoubleBarrierOption, Derman and Kani's lattice, which interpolates the value next to
+              each barrier.  Until #506 it took the plain lattice, DiscretizedDoubleBarrierOption, which knocks a path
+              out, or in, at the first node at or past a barrier, so a barrier between two levels of nodes is in effect
+              up to a level further out, and which level moves with the number of steps.  With a spot of 100, r 5 %,
+              q 0 and a volatility of 20 % over a year, at 950 to 1,050 steps, a double knock-out call struck at 100
+              inside barriers at 80 and 120, worth 1.1147, comes out on the plain lattice up to 0.1355 above its value
+              on a Cox-Ross-Rubinstein tree, and up to between 0.0718 (Tian) and 0.1356 (Leisen-Reimer and Joshi) above
+              it on Jarrow-Rudd, additive equal-probabilities, Trigeorgis, Tian, Leisen-Reimer and Joshi trees; on
+              Derman and Kani's lattice it is within 0.0057 on a Cox-Ross-Rubinstein tree and within 0.0173 on the
+              others.  In the same setting, against a finite-difference solution, Derman and Kani's lattice prices a
+              call, a put and a cash-or-nothing call struck at 100, each as a knock-in, a knock-out, a KIKO and a KOKI
+              option, within 0.0103 on Cox-Ross-Rubinstein, Jarrow-Rudd and Tian trees, where the plain lattice is up to
+              0.1355 off.
 
         \note Leisen-Reimer and Joshi trees, and their extended versions, take an odd number of steps: given an even
               number, the engine prices on one step more, as the tree is built (#472).
@@ -69,7 +79,7 @@ namespace QuantLib
         \test the correctness of the returned values is tested by
               checking it against analytic results.
     */
-    template <class T, class D = DiscretizedDoubleBarrierOption>
+    template <class T, class D = DiscretizedDermanKaniDoubleBarrierOption>
     class BinomialDoubleBarrierEngine : public DoubleBarrierOption::engine
     {
       public:
