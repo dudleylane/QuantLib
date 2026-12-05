@@ -3595,6 +3595,40 @@ BOOST_AUTO_TEST_CASE(testRunningProductOutsideTheNormalRange)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testHestonBuilderTakesTheControlVariateWithoutAnArgument)
+{
+    BOOST_TEST_MESSAGE("Testing that the Heston arithmetic-average builder's withControlVariate() takes it...");
+
+    // MakeMCDiscreteArithmeticAPHestonEngine::withControlVariate defaulted its argument to false, the flag's own
+    // starting value, so withControlVariate() left the engine without the control variate (#458), where every other
+    // builder's boolean setter defaults to true.  A call at 100 on the arithmetic average of 12 monthly fixings.
+    const Date today(22, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const auto process = ext::make_shared<HestonProcess>(
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<YieldTermStructure>(flatRate(today, 0.01, dc)),
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), 0.04, 1.15, 0.04, 0.39, -0.64);
+    std::vector<Date> fixings;
+    for (Integer i = 1; i <= 12; ++i)
+        fixings.push_back(today + i * Months);
+    DiscreteAveragingAsianOption option(Average::Arithmetic, 0.0, 0, fixings,
+                                        ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                                        ext::make_shared<EuropeanExercise>(fixings.back()));
+    const auto priced = [&](const ext::shared_ptr<PricingEngine>& engine)
+    {
+        option.setPricingEngine(engine);
+        return std::make_pair(option.NPV(), option.errorEstimate());
+    };
+    const auto builder = [&]()
+    { return MakeMCDiscreteArithmeticAPHestonEngine<PseudoRandom>(process).withSamples(1023).withSeed(42); };
+    const auto withoutArgument = priced(builder().withControlVariate());
+    const auto withTrue = priced(builder().withControlVariate(true));
+    const auto withFalse = priced(builder().withControlVariate(false));
+    BOOST_CHECK_EQUAL(withoutArgument.first, withTrue.first);
+    BOOST_CHECK_EQUAL(withoutArgument.second, withTrue.second);
+    BOOST_CHECK(withoutArgument.first != withFalse.first);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()

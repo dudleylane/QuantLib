@@ -64,7 +64,7 @@ namespace QuantLib
         // named parameters
         MakeMCForwardEuropeanBSEngine& withSteps(Size steps);
         MakeMCForwardEuropeanBSEngine& withStepsPerYear(Size steps);
-        MakeMCForwardEuropeanBSEngine& withBrownianBridge(bool b = false);
+        MakeMCForwardEuropeanBSEngine& withBrownianBridge(bool b = true);
         MakeMCForwardEuropeanBSEngine& withSamples(Size samples);
         MakeMCForwardEuropeanBSEngine& withAbsoluteTolerance(Real tolerance);
         MakeMCForwardEuropeanBSEngine& withMaxSamples(Size samples);

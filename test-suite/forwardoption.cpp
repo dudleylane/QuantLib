@@ -1241,6 +1241,68 @@ BOOST_AUTO_TEST_CASE(testHestonAnalyticResetsNearToday)
     BOOST_CHECK_CLOSE_FRACTION(npv(0.0, 1e-4), at1e8 + (at2e3Zero - at1e8) * (1e-4 - 1e-8) / (2e-3 - 1e-8), 1e-6);
 }
 
+BOOST_AUTO_TEST_CASE(testHestonMCBuilderTakesTheControlVariateWithoutAnArgument)
+{
+    BOOST_TEST_MESSAGE("Testing that the Heston forward-start builder's withControlVariate() takes it...");
+
+    // MakeMCForwardEuropeanHestonEngine::withControlVariate defaulted its argument to false, the flag's own starting
+    // value, so withControlVariate() left the engine without the control variate (#458), where every other builder's
+    // boolean setter defaults to true.  A call struck at the money on its reset date, six months from today, expiring
+    // in a year.
+    const Date today(22, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const auto process = ext::make_shared<HestonProcess>(
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<YieldTermStructure>(flatRate(today, 0.01, dc)),
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), 0.04, 1.15, 0.04, 0.39, -0.64);
+    ForwardVanillaOption option(1.0, today + 6 * Months, ext::make_shared<PlainVanillaPayoff>(Option::Call, 0.0),
+                                ext::make_shared<EuropeanExercise>(today + 12 * Months));
+    const auto priced = [&](const ext::shared_ptr<PricingEngine>& engine)
+    {
+        option.setPricingEngine(engine);
+        return std::make_pair(option.NPV(), option.errorEstimate());
+    };
+    const auto builder = [&]()
+    { return MakeMCForwardEuropeanHestonEngine<PseudoRandom>(process).withSteps(50).withSamples(1023).withSeed(42); };
+    const auto withoutArgument = priced(builder().withControlVariate());
+    const auto withTrue = priced(builder().withControlVariate(true));
+    const auto withFalse = priced(builder().withControlVariate(false));
+    BOOST_CHECK_EQUAL(withoutArgument.first, withTrue.first);
+    BOOST_CHECK_EQUAL(withoutArgument.second, withTrue.second);
+    BOOST_CHECK(withoutArgument.first != withFalse.first);
+}
+
+BOOST_AUTO_TEST_CASE(testBSMCBuilderTakesTheBrownianBridgeWithoutAnArgument)
+{
+    BOOST_TEST_MESSAGE("Testing that the Black-Scholes forward-start builder's withBrownianBridge() takes it...");
+
+    // MakeMCForwardEuropeanBSEngine::withBrownianBridge defaulted its argument to false, the flag's own starting value,
+    // so withBrownianBridge() left the paths without the bridge (#458), where every other builder's boolean setter
+    // defaults to true.  The bridge orders the draws differently, so with the same seed the price moves.  A call struck
+    // at the money on its reset date, six months from today, expiring in a year.
+    const Date today(22, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.01, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+    ForwardVanillaOption option(1.0, today + 6 * Months, ext::make_shared<PlainVanillaPayoff>(Option::Call, 0.0),
+                                ext::make_shared<EuropeanExercise>(today + 12 * Months));
+    const auto priced = [&](const ext::shared_ptr<PricingEngine>& engine)
+    {
+        option.setPricingEngine(engine);
+        return std::make_pair(option.NPV(), option.errorEstimate());
+    };
+    const auto builder = [&]()
+    { return MakeMCForwardEuropeanBSEngine<PseudoRandom>(process).withSteps(50).withSamples(1023).withSeed(42); };
+    const auto withoutArgument = priced(builder().withBrownianBridge());
+    const auto withTrue = priced(builder().withBrownianBridge(true));
+    const auto withFalse = priced(builder().withBrownianBridge(false));
+    BOOST_CHECK_EQUAL(withoutArgument.first, withTrue.first);
+    BOOST_CHECK_EQUAL(withoutArgument.second, withTrue.second);
+    BOOST_CHECK(withoutArgument.first != withFalse.first);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()
