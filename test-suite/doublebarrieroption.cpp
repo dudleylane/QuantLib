@@ -440,36 +440,40 @@ BOOST_AUTO_TEST_CASE(testVannaVolgaDoubleBarrierValues)
         // vanilla given to it were timed to the exercise date rather than to t on these Actual360 curves,
         // 5 or 10 days short of it (#211), all but the two at 0 moved, by up to 8.2e-6, and three past
         // their fifth decimal: the one-year call at 1.31179 and put at 1.22687, and the two-year put at
-        // 1.56345, which were 0.02710, 0.00353 and 0.17703.
+        // 1.56345, which were 0.02710, 0.00353 and 0.17703.  When the barrier option's variance came to run
+        // on the volatility's Actual365Fixed rather than over these curves' time to the exercise date,
+        // 365/360 of it, with the foreign rate per year of the latter (#468), all but the two at 0 moved,
+        // by up to 1.1e-3, fourteen past their fifth decimal, to the values the engine gave and gives on
+        // Actual365Fixed curves that discount alike.
 
         {DoubleBarrier::KnockOut, 1.1, 1.5, 0.0, Option::Call, 1.13321, 1.30265, 0.0003541, 0.0033871, 1.0, 0.10087,
-         0.08925, 0.08463, 0.11638, 0.14417, 1.0e-4},
+         0.08925, 0.08463, 0.11638, 0.14496, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.1, 1.5, 0.0, Option::Call, 1.22687, 1.30265, 0.0003541, 0.0033871, 1.0, 0.10087,
-         0.08925, 0.08463, 0.10088, 0.07456, 1.0e-4},
+         0.08925, 0.08463, 0.10088, 0.07497, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.1, 1.5, 0.0, Option::Call, 1.31179, 1.30265, 0.0003541, 0.0033871, 1.0, 0.10087,
-         0.08925, 0.08463, 0.08925, 0.02709, 1.0e-4},
+         0.08925, 0.08463, 0.08925, 0.02722, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.1, 1.5, 0.0, Option::Call, 1.38843, 1.30265, 0.0003541, 0.0033871, 1.0, 0.10087,
-         0.08925, 0.08463, 0.08463, 0.00569, 1.0e-4},
+         0.08925, 0.08463, 0.08463, 0.00570, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.1, 1.5, 0.0, Option::Call, 1.46047, 1.30265, 0.0003541, 0.0033871, 1.0, 0.10087,
          0.08925, 0.08463, 0.08412, 0.00013, 1.0e-4},
 
         {DoubleBarrier::KnockOut, 1.1, 1.5, 0.0, Option::Put, 1.13321, 1.30265, 0.0003541, 0.0033871, 1.0, 0.10087,
          0.08925, 0.08463, 0.11638, 0.00021, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.1, 1.5, 0.0, Option::Put, 1.22687, 1.30265, 0.0003541, 0.0033871, 1.0, 0.10087,
-         0.08925, 0.08463, 0.10088, 0.00354, 1.0e-4},
+         0.08925, 0.08463, 0.10088, 0.00352, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.1, 1.5, 0.0, Option::Put, 1.31179, 1.30265, 0.0003541, 0.0033871, 1.0, 0.10087,
          0.08925, 0.08463, 0.08925, 0.02221, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.1, 1.5, 0.0, Option::Put, 1.38843, 1.30265, 0.0003541, 0.0033871, 1.0, 0.10087,
-         0.08925, 0.08463, 0.08463, 0.06049, 1.0e-4},
+         0.08925, 0.08463, 0.08463, 0.06067, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.1, 1.5, 0.0, Option::Put, 1.46047, 1.30265, 0.0003541, 0.0033871, 1.0, 0.10087,
-         0.08925, 0.08463, 0.08412, 0.11102, 1.0e-4},
+         0.08925, 0.08463, 0.08412, 0.11147, 1.0e-4},
 
         {DoubleBarrier::KnockOut, 1.0, 1.6, 0.0, Option::Call, 1.06145, 1.30265, 0.0009418, 0.0039788, 2.0, 0.10891,
-         0.09525, 0.09197, 0.12511, 0.19992, 1.0e-4},
+         0.09525, 0.09197, 0.12511, 0.20098, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.0, 1.6, 0.0, Option::Call, 1.19545, 1.30265, 0.0009418, 0.0039788, 2.0, 0.10891,
-         0.09525, 0.09197, 0.10890, 0.10389, 1.0e-4},
+         0.09525, 0.09197, 0.10890, 0.10444, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.0, 1.6, 0.0, Option::Call, 1.32238, 1.30265, 0.0009418, 0.0039788, 2.0, 0.10891,
-         0.09525, 0.09197, 0.09444, 0.03555, 1.0e-4},
+         0.09525, 0.09197, 0.09444, 0.03568, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.0, 1.6, 0.0, Option::Call, 1.44298, 1.30265, 0.0009418, 0.0039788, 2.0, 0.10891,
          0.09525, 0.09197, 0.09197, 0.00634, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.0, 1.6, 0.0, Option::Call, 1.56345, 1.30265, 0.0009418, 0.0039788, 2.0, 0.10891,
@@ -478,13 +482,13 @@ BOOST_AUTO_TEST_CASE(testVannaVolgaDoubleBarrierValues)
         {DoubleBarrier::KnockOut, 1.0, 1.6, 0.0, Option::Put, 1.06145, 1.30265, 0.0009418, 0.0039788, 2.0, 0.10891,
          0.09525, 0.09197, 0.12511, 0.00000, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.0, 1.6, 0.0, Option::Put, 1.19545, 1.30265, 0.0009418, 0.0039788, 2.0, 0.10891,
-         0.09525, 0.09197, 0.10890, 0.00436, 1.0e-4},
+         0.09525, 0.09197, 0.10890, 0.00433, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.0, 1.6, 0.0, Option::Put, 1.32238, 1.30265, 0.0009418, 0.0039788, 2.0, 0.10891,
-         0.09525, 0.09197, 0.09444, 0.03173, 1.0e-4},
+         0.09525, 0.09197, 0.09444, 0.03175, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.0, 1.6, 0.0, Option::Put, 1.44298, 1.30265, 0.0009418, 0.0039788, 2.0, 0.10891,
-         0.09525, 0.09197, 0.09197, 0.09346, 1.0e-4},
+         0.09525, 0.09197, 0.09197, 0.09379, 1.0e-4},
         {DoubleBarrier::KnockOut, 1.0, 1.6, 0.0, Option::Put, 1.56345, 1.30265, 0.0009418, 0.0039788, 2.0, 0.10891,
-         0.09525, 0.09197, 0.09261, 0.17704, 1.0e-4}
+         0.09525, 0.09197, 0.09261, 0.17779, 1.0e-4}
 
     };
 
@@ -1382,8 +1386,10 @@ BOOST_AUTO_TEST_CASE(testVannaVolgaRebate)
     // without it, so that its caps and its knock-in as vanilla less knock-out still hold, and adds the rebate's value
     // at the ATM volatility, as AnalyticDoubleBarrierEngine gives it.  The market is
     // testVannaVolgaDoubleBarrierValues', with its curves on Actual360: the exercise date, 365 days on, is then at
-    // 365/360 on them, and at 1, the quotes' maturity, on the volatility's Actual365Fixed.  The rebate is timed to the
-    // exercise date as AnalyticDoubleBarrierEngine times it, over the domestic curve's time (#468).
+    // 365/360 on them, and at 1, the quotes' maturity, on the volatility's Actual365Fixed.  The rebate's variance runs
+    // over the latter, and its foreign rate is per year of the former, as AnalyticDoubleBarrierEngine takes them
+    // (#468); so it is again with the foreign curve on Actual365Fixed, where its rate per year of its own day counter
+    // would be another.
     const Date today(10, November, 2026);
     Settings::instance().evaluationDate() = today;
     const DayCounter dc = Actual365Fixed();
@@ -1397,37 +1403,42 @@ BOOST_AUTO_TEST_CASE(testVannaVolgaRebate)
         -0.25, Handle<Quote>(ext::make_shared<SimpleQuote>(0.10087)), t, DeltaVolQuote::Fwd));
     const Handle<DeltaVolQuote> call25(ext::make_shared<DeltaVolQuote>(
         0.25, Handle<Quote>(ext::make_shared<SimpleQuote>(0.08463)), t, DeltaVolQuote::Fwd));
-    const Handle<YieldTermStructure> rTS(flatRate(today, 0.0033871, Actual360())),
-        qTS(flatRate(today, 0.0003541, Actual360()));
-    const auto analytic = ext::make_shared<AnalyticDoubleBarrierEngine>(ext::make_shared<BlackScholesMertonProcess>(
-        spot, qTS, rTS, Handle<BlackVolTermStructure>(flatVol(today, atmVol, dc))));
-    const std::pair<std::string, ext::shared_ptr<PricingEngine>> engines[] = {
-        {"Ikeda-Kunitomo", ext::make_shared<VannaVolgaDoubleBarrierEngine<AnalyticDoubleBarrierEngine>>(
-                               atm, put25, call25, spot, rTS, qTS)},
-        {"Suo-Wang", ext::make_shared<VannaVolgaDoubleBarrierEngine<SuoWangDoubleBarrierEngine>>(atm, put25, call25,
-                                                                                                 spot, rTS, qTS)}};
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.0033871, Actual360()));
 
     const Real rebate = 0.01;
-    for (DoubleBarrier::Type type : {DoubleBarrier::KnockOut, DoubleBarrier::KnockIn})
+    for (const DayCounter& foreignDc : {DayCounter(Actual360()), DayCounter(Actual365Fixed())})
     {
-        for (Real strike : {1.13321, 1.31179, 1.46047})
+        const Handle<YieldTermStructure> qTS(flatRate(today, 0.0003541, foreignDc));
+        const auto analytic = ext::make_shared<AnalyticDoubleBarrierEngine>(ext::make_shared<BlackScholesMertonProcess>(
+            spot, qTS, rTS, Handle<BlackVolTermStructure>(flatVol(today, atmVol, dc))));
+        const std::pair<std::string, ext::shared_ptr<PricingEngine>> engines[] = {
+            {"Ikeda-Kunitomo", ext::make_shared<VannaVolgaDoubleBarrierEngine<AnalyticDoubleBarrierEngine>>(
+                                   atm, put25, call25, spot, rTS, qTS)},
+            {"Suo-Wang", ext::make_shared<VannaVolgaDoubleBarrierEngine<SuoWangDoubleBarrierEngine>>(atm, put25, call25,
+                                                                                                     spot, rTS, qTS)}};
+
+        for (DoubleBarrier::Type type : {DoubleBarrier::KnockOut, DoubleBarrier::KnockIn})
         {
-            BOOST_TEST_CONTEXT(type << " call struck at " << strike)
+            for (Real strike : {1.13321, 1.31179, 1.46047})
             {
-                const auto payoff = ext::make_shared<PlainVanillaPayoff>(Option::Call, strike);
-                DoubleBarrierOption with(type, 1.1, 1.5, rebate, payoff, exercise);
-                DoubleBarrierOption without(type, 1.1, 1.5, 0.0, payoff, exercise);
-                with.setPricingEngine(analytic);
-                without.setPricingEngine(analytic);
-                const Real expected = with.NPV() - without.NPV();
-                for (const auto& [name, e] : engines)
+                BOOST_TEST_CONTEXT(type << " call struck at " << strike << ", the foreign curve on "
+                                        << foreignDc.name())
                 {
-                    BOOST_TEST_CONTEXT(name)
+                    const auto payoff = ext::make_shared<PlainVanillaPayoff>(Option::Call, strike);
+                    DoubleBarrierOption with(type, 1.1, 1.5, rebate, payoff, exercise);
+                    DoubleBarrierOption without(type, 1.1, 1.5, 0.0, payoff, exercise);
+                    with.setPricingEngine(analytic);
+                    without.setPricingEngine(analytic);
+                    const Real expected = with.NPV() - without.NPV();
+                    for (const auto& [name, e] : engines)
                     {
-                        with.setPricingEngine(e);
-                        without.setPricingEngine(e);
-                        BOOST_CHECK_CLOSE_FRACTION(with.result<Real>("RebatePrice"), expected, 1.0e-12);
-                        BOOST_CHECK_CLOSE_FRACTION(with.NPV() - without.NPV(), expected, 1.0e-12);
+                        BOOST_TEST_CONTEXT(name)
+                        {
+                            with.setPricingEngine(e);
+                            without.setPricingEngine(e);
+                            BOOST_CHECK_CLOSE_FRACTION(with.result<Real>("RebatePrice"), expected, 1.0e-12);
+                            BOOST_CHECK_CLOSE_FRACTION(with.NPV() - without.NPV(), expected, 1.0e-12);
+                        }
                     }
                 }
             }
@@ -1509,7 +1520,9 @@ BOOST_AUTO_TEST_CASE(testVannaVolgaTimedToTheExerciseDate)
     // AnalyticDoubleBarrierBinaryEngine gives, where the two curves count alike: it reads the foreign curve over the
     // domestic curve's time (#468).  The parent's vanilla was up to 9.7e-4 off across the markets, relatively, its
     // price up to 1.4e-3 off across the quotes' maturities, and its lambda 3.1e-5 off the binary engine's on Actual360
-    // curves.
+    // curves.  Since SuoWangDoubleBarrierEngine reads the volatility and the foreign curve where their own day counters
+    // put the exercise date (#468), the markets give the same price too: to 1.1e-10, relatively, about what moving the
+    // discount factors by a few ulps does to it.  It was up to 1.4e-2 off across them.
     const Date today(10, November, 2026);
     Settings::instance().evaluationDate() = today;
     const Handle<Quote> spot(ext::make_shared<SimpleQuote>(1.30265));
@@ -1544,7 +1557,8 @@ BOOST_AUTO_TEST_CASE(testVannaVolgaTimedToTheExerciseDate)
         const Time t = days / 365.0; // the exercise date on the volatility's Actual365Fixed
         DoubleBarrierOption option(DoubleBarrier::KnockOut, 1.1, 1.5, 0.0, payoff, exercise);
         option.setPricingEngine(engine(t, curve(r, Actual365Fixed()), curve(q, Actual365Fixed())));
-        const Real vanilla = option.result<Real>("VanillaPrice"), lambda = option.result<Real>("lambda");
+        const Real vanilla = option.result<Real>("VanillaPrice"), lambda = option.result<Real>("lambda"),
+                   price = option.NPV();
         for (const auto& [domestic, foreign] : markets)
         {
             BOOST_TEST_CONTEXT(days << " days, the domestic curve on " << domestic.name() << " and the foreign on "
@@ -1553,6 +1567,7 @@ BOOST_AUTO_TEST_CASE(testVannaVolgaTimedToTheExerciseDate)
                 const Handle<YieldTermStructure> rTS = curve(r, domestic), qTS = curve(q, foreign);
                 option.setPricingEngine(engine(t, rTS, qTS));
                 const Real npv = option.NPV();
+                BOOST_CHECK_CLOSE_FRACTION(npv, price, 1.0e-8);
                 BOOST_CHECK_CLOSE_FRACTION(option.result<Real>("VanillaPrice"), vanilla, 1.0e-12);
                 BOOST_CHECK_CLOSE_FRACTION(option.result<Real>("lambda"), lambda, 1.0e-12);
                 if (domestic == foreign)

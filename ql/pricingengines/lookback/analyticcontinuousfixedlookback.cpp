@@ -20,6 +20,7 @@
 
 #include <ql/exercise.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuousfixedlookback.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <utility>
 
 namespace QuantLib
@@ -81,9 +82,12 @@ namespace QuantLib
         return process_->time(arguments_.exercise->lastDate());
     }
 
+    // The volatility and the dividend curve are read where their own day counters put the exercise date, and per
+    // year of residualTime()'s, the risk-free curve's (#468).
     Volatility AnalyticContinuousFixedLookbackEngine::volatility() const
     {
-        return process_->blackVolatility()->blackVol(residualTime(), strike());
+        return detail::blackVolOnClock(process_->blackVolatility(), process_->riskFreeRate()->referenceDate(),
+                                       arguments_.exercise->lastDate(), strike(), residualTime());
     }
 
     Real AnalyticContinuousFixedLookbackEngine::stdDeviation() const
@@ -103,12 +107,14 @@ namespace QuantLib
 
     Rate AnalyticContinuousFixedLookbackEngine::dividendYield() const
     {
-        return process_->dividendYield()->zeroRate(residualTime(), Continuous, NoFrequency);
+        return detail::zeroRateOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
+                                       arguments_.exercise->lastDate(), residualTime());
     }
 
     DiscountFactor AnalyticContinuousFixedLookbackEngine::dividendDiscount() const
     {
-        return process_->dividendYield()->discount(residualTime());
+        return detail::discountOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
+                                       arguments_.exercise->lastDate());
     }
 
     Real AnalyticContinuousFixedLookbackEngine::minmax() const

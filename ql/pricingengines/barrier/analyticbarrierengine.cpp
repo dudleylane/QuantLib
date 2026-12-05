@@ -24,6 +24,7 @@
 #include <ql/exercise.hpp>
 #include <ql/pricingengines/americanpayoffathit.hpp>
 #include <ql/pricingengines/barrier/analyticbarrierengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <cmath>
 #include <utility>
 
@@ -170,9 +171,14 @@ namespace QuantLib
         return payoff->strike();
     }
 
+    // The volatility and the dividend yield are per year of the risk-free curve's day counter, as riskFreeRate() is,
+    // so that mu() takes the three on one clock (#469).
     Volatility AnalyticBarrierEngine::volatility() const
     {
-        return process_->blackVolatility()->blackVol(arguments_.exercise->lastDate(), strike());
+        const Date& d = arguments_.exercise->lastDate();
+        const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
+        Time s = vol->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(), d);
+        return vol->blackVol(d, strike()) * std::sqrt(detail::perYearOf(s, process_->time(d)));
     }
 
     Real AnalyticBarrierEngine::stdDeviation() const
@@ -203,8 +209,10 @@ namespace QuantLib
 
     Rate AnalyticBarrierEngine::dividendYield() const
     {
-        return process_->dividendYield()->zeroRate(arguments_.exercise->lastDate(),
-                                                   process_->dividendYield()->dayCounter(), Continuous, NoFrequency);
+        const Date& d = arguments_.exercise->lastDate();
+        const Handle<YieldTermStructure>& q = process_->dividendYield();
+        Time s = q->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(), d);
+        return q->zeroRate(d, q->dayCounter(), Continuous, NoFrequency) * detail::perYearOf(s, process_->time(d));
     }
 
     DiscountFactor AnalyticBarrierEngine::dividendDiscount() const

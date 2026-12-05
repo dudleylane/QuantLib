@@ -38,9 +38,9 @@ namespace QuantLib
         as the smile to that date, and their maturity isn't read, though the three must carry the
         same one.  \p bsPriceWithSmile, taken where \p adaptVanDelta is true, is the vanilla on that
         smile to the exercise date.  An option on its exercise date, priced only where the
-        reference date's events are included, is refused.  Where the curves don't count on
-        Actual365Fixed, AnalyticBarrierEngine's price of the barrier option still depends on their
-        day counters beyond their discount factors (#469).
+        reference date's events are included, is refused.  AnalyticBarrierEngine takes the
+        volatility and the foreign curve per year of the domestic curve's day counter (#469), so
+        the barrier option depends on the curves through their discount factors only.
 
         The smile adjustment is weighted by the probability of no touch at the ATM volatility, and
         covers the option only.  A rebate, of either sign, is valued at the ATM volatility, to the

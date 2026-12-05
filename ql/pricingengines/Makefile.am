@@ -19,7 +19,8 @@ this_include_HEADERS = \
     greeks.hpp \
     latticeshortratemodelengine.hpp \
     mclongstaffschwartzengine.hpp \
-    mcsimulation.hpp
+    mcsimulation.hpp \
+    riskfreeclock.hpp
 
 cpp_files = \
 	americanpayoffatexpiry.cpp \
@@ -29,7 +30,8 @@ cpp_files = \
     bacheliercalculator.cpp \
 	blackformula.cpp \
 	blackscholescalculator.cpp \
-	greeks.cpp
+	greeks.cpp \
+	riskfreeclock.cpp
 
 if UNITY_BUILD
 

@@ -32,6 +32,7 @@
 #include <ql/pricingengines/barrier/analyticdoublebarrierbinaryengine.hpp>
 #include <ql/pricingengines/blackdeltacalculator.hpp>
 #include <ql/pricingengines/blackformula.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/processes/blackscholesprocess.hpp>
 #include <ql/quotes/deltavolquote.hpp>
 #include <ql/quotes/simplequote.hpp>
@@ -54,15 +55,15 @@ namespace QuantLib
         The adjustment is weighted by the probability of no touch at the ATM volatility, which
         AnalyticDoubleBarrierBinaryEngine's sums give at any volatility.  \p series goes to the
         \p DoubleBarrierEngine, which prices the barrier option at the ATM volatility.
-        AnalyticDoubleBarrierEngine and SuoWangDoubleBarrierEngine take its variance, and the
-        foreign curve, over the domestic curve's time to the exercise date (#468), so where the
-        curves don't count on Actual365Fixed the barrier option's Greeks that set the adjustment's
-        weights are on another clock than the vanillas'.
+        AnalyticDoubleBarrierEngine and SuoWangDoubleBarrierEngine read the volatility and the
+        foreign curve where their own day counters put the exercise date (#468), so on any curves
+        the barrier option, and its Greeks that set the adjustment's weights, take the vanillas'
+        variance and discount factors.
 
         The smile adjustment covers the option only.  A rebate is valued at the ATM volatility, to
         the exercise date, and paid at the first touch of either barrier for a knock-out and at
-        expiry if neither is touched for a knock-in, as AnalyticDoubleBarrierEngine values it, on
-        its clock.  The additional result "RebatePrice" is its part of the value.
+        expiry if neither is touched for a knock-in, as AnalyticDoubleBarrierEngine values it.  The
+        additional result "RebatePrice" is its part of the value.
 
         The volatility at the strike comes from VannaVolgaInterpolation, whose documentation says
         where the method holds.
@@ -380,12 +381,19 @@ namespace QuantLib
                 Real rebate = 0.0;
                 if (arguments_.rebate != 0.0)
                 {
-                    const Time t = stochProcess->time(arguments_.exercise->lastDate());
+                    // The foreign rate and the volatility per year of t's day counter, the domestic curve's, as that
+                    // engine takes them (#468).
+                    const Date& from = domesticTS_->referenceDate();
+                    const Time t = stochProcess->time(exerciseDate);
                     const Rate r = domesticTS_->zeroRate(t, Continuous).rate();
-                    const Rate q = foreignTS_->zeroRate(t, Continuous).rate();
+                    const Rate q = detail::zeroRateOnClock(foreignTS_, from, exerciseDate, t);
+                    const Real stdDev =
+                        atmVolatility *
+                        std::sqrt(detail::perYearOf(blackVolTS->dayCounter().yearFraction(from, exerciseDate), t)) *
+                        std::sqrt(t);
                     rebate = detail::doubleBarrierRebate(arguments_.barrierType, arguments_.rebate, x0Quote->value(),
                                                          arguments_.barrier_lo, arguments_.barrier_hi, r, r - q, t,
-                                                         atmVolatility * atmVolatility * t, domesticTS_->discount(t));
+                                                         stdDev * stdDev, domesticTS_->discount(t));
                 }
 
                 if (arguments_.barrierType == DoubleBarrier::KnockOut)

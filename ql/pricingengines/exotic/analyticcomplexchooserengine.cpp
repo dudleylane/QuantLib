@@ -20,6 +20,7 @@
 #include <ql/exercise.hpp>
 #include <ql/math/distributions/bivariatenormaldistribution.hpp>
 #include <ql/pricingengines/exotic/analyticcomplexchooserengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <algorithm>
 #include <utility>
 
@@ -42,58 +43,61 @@ namespace QuantLib
         Real S = process_->x0();
         Real Xc = arguments_.strikeCall;
         Real Xp = arguments_.strikePut;
-        Time T = choosingTime();
-        Time Tc = callMaturity();
-        Time Tp = putMaturity();
+        const Date choosing = arguments_.choosingDate;
+        const Date callExpiry = arguments_.exerciseCall->lastDate();
+        const Date putExpiry = arguments_.exercisePut->lastDate();
 
-        Real varianceT = variance(T);
-        Real varianceTc = variance(Tc);
-        Real varianceTp = variance(Tp);
+        Real varianceT = variance(choosing);
+        Real varianceTc = variance(callExpiry);
+        Real varianceTp = variance(putExpiry);
 
-        const auto forward = [&](Time t) { return S * dividendDiscount(t) / riskFreeDiscount(t); };
+        const auto forward = [&](const Date& d) { return S * dividendDiscount(d) / riskFreeDiscount(d); };
 
         // With no variance to speak of before the choosing date, the spot there is known, and so is the choice.
         if (varianceT < QL_EPSILON * QL_EPSILON)
         {
-            results_.value = riskFreeDiscount(T) * std::max(bsCalculator(forward(T), Option::Call).value(),
-                                                            bsCalculator(forward(T), Option::Put).value());
+            results_.value =
+                riskFreeDiscount(choosing) * std::max(bsCalculator(forward(choosing), Option::Call).value(),
+                                                      bsCalculator(forward(choosing), Option::Put).value());
             return;
         }
 
         Real i = criticalValue();
 
         Real sT = sqrt(varianceT);
-        Real d1 = log(forward(T) / i) / sT + sT / 2;
+        Real d1 = log(forward(choosing) / i) / sT + sT / 2;
         Real d2 = d1 - sT;
 
         Real sc = sqrt(varianceTc);
-        Real y1 = log(forward(Tc) / Xc) / sc + sc / 2;
+        Real y1 = log(forward(callExpiry) / Xc) / sc + sc / 2;
 
         Real sp = sqrt(varianceTp);
-        Real y2 = log(forward(Tp) / Xp) / sp + sp / 2;
+        Real y2 = log(forward(putExpiry) / Xp) / sp + sp / 2;
 
         // In variance rather than in time, since the one needn't grow in proportion to the other.
         Real rho1 = sqrt(varianceT / varianceTc);
         Real rho2 = sqrt(varianceT / varianceTp);
 
         Real ComplexChooser =
-            S * dividendDiscount(Tc) * BivariateCumulativeNormalDistributionWe04DP(rho1)(d1, y1) -
-            Xc * riskFreeDiscount(Tc) * BivariateCumulativeNormalDistributionWe04DP(rho1)(d2, y1 - sc);
-        ComplexChooser -= S * dividendDiscount(Tp) * BivariateCumulativeNormalDistributionWe04DP(rho2)(-d1, -y2);
-        ComplexChooser += Xp * riskFreeDiscount(Tp) * BivariateCumulativeNormalDistributionWe04DP(rho2)(-d2, -y2 + sp);
+            S * dividendDiscount(callExpiry) * BivariateCumulativeNormalDistributionWe04DP(rho1)(d1, y1) -
+            Xc * riskFreeDiscount(callExpiry) * BivariateCumulativeNormalDistributionWe04DP(rho1)(d2, y1 - sc);
+        ComplexChooser -= S * dividendDiscount(putExpiry) * BivariateCumulativeNormalDistributionWe04DP(rho2)(-d1, -y2);
+        ComplexChooser +=
+            Xp * riskFreeDiscount(putExpiry) * BivariateCumulativeNormalDistributionWe04DP(rho2)(-d2, -y2 + sp);
 
         results_.value = ComplexChooser;
     }
 
     BlackScholesCalculator AnalyticComplexChooserEngine::bsCalculator(Real spot, Option::Type optionType) const
     {
-        Time T = choosingTime();
-        Time t = optionType == Option::Call ? callMaturity() : putMaturity();
+        const Date choosing = arguments_.choosingDate;
+        const Date expiry =
+            optionType == Option::Call ? arguments_.exerciseCall->lastDate() : arguments_.exercisePut->lastDate();
 
         // What's left after the choosing date, forward from there.
         return {ext::make_shared<PlainVanillaPayoff>(optionType, strike(optionType)), spot,
-                dividendDiscount(t) / dividendDiscount(T), std::sqrt(variance(t) - variance(T)),
-                riskFreeDiscount(t) / riskFreeDiscount(T)};
+                dividendDiscount(expiry) / dividendDiscount(choosing), std::sqrt(variance(expiry) - variance(choosing)),
+                riskFreeDiscount(expiry) / riskFreeDiscount(choosing)};
     }
 
     Real AnalyticComplexChooserEngine::criticalValue() const
@@ -141,34 +145,22 @@ namespace QuantLib
             return arguments_.strikePut;
     }
 
-    Time AnalyticComplexChooserEngine::choosingTime() const
+    // The volatility and the dividend curve are read where their own day counters put each date, from the risk-free
+    // curve's reference date, as the risk-free curve is (#468).
+    Real AnalyticComplexChooserEngine::variance(const Date& d) const
     {
-        return process_->time(arguments_.choosingDate);
+        return detail::blackVarianceOnClock(process_->blackVolatility(), process_->riskFreeRate()->referenceDate(), d,
+                                            arguments_.strikeCall);
     }
 
-    Time AnalyticComplexChooserEngine::putMaturity() const
+    DiscountFactor AnalyticComplexChooserEngine::dividendDiscount(const Date& d) const
     {
-        return process_->time(arguments_.exercisePut->lastDate());
+        return detail::discountOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(), d);
     }
 
-    Time AnalyticComplexChooserEngine::callMaturity() const
+    DiscountFactor AnalyticComplexChooserEngine::riskFreeDiscount(const Date& d) const
     {
-        return process_->time(arguments_.exerciseCall->lastDate());
-    }
-
-    Real AnalyticComplexChooserEngine::variance(Time t) const
-    {
-        return process_->blackVolatility()->blackVariance(t, arguments_.strikeCall);
-    }
-
-    DiscountFactor AnalyticComplexChooserEngine::dividendDiscount(Time t) const
-    {
-        return process_->dividendYield()->discount(t);
-    }
-
-    DiscountFactor AnalyticComplexChooserEngine::riskFreeDiscount(Time t) const
-    {
-        return process_->riskFreeRate()->discount(t);
+        return process_->riskFreeRate()->discount(process_->time(d));
     }
 
 }

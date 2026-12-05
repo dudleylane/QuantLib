@@ -28,6 +28,7 @@
 #include <ql/pricingengines/mclongstaffschwartzengine.hpp>
 #include <ql/pricingengines/mcsimulation.hpp>
 #include <ql/pricingengines/quanto/all.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/swap/all.hpp>
 #include <ql/pricingengines/swaption/all.hpp>
 #include <ql/pricingengines/vanilla/all.hpp>

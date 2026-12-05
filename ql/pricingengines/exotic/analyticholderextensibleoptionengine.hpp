@@ -42,11 +42,9 @@ namespace QuantLib
       private:
         ext::shared_ptr<GeneralizedBlackScholesProcess> process_;
         Real strike() const;
-        Time firstExpiryTime() const;
-        Time secondExpiryTime() const;
-        Real variance(Time t) const;
-        DiscountFactor dividendDiscount(Time t) const;
-        DiscountFactor riskFreeDiscount(Time t) const;
+        Real variance(const Date& d) const;
+        DiscountFactor dividendDiscount(const Date& d) const;
+        DiscountFactor riskFreeDiscount(const Date& d) const;
         Real criticalPrice(Real start, Option::Type type, Real exerciseWeight) const;
         BlackScholesCalculator bsCalculator(Real spot, Option::Type optionType) const;
         Real M2(Real a, Real b, Real d, Real rho) const;
