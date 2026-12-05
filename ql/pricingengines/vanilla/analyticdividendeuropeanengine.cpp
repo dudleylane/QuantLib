@@ -19,6 +19,7 @@
 
 #include <ql/exercise.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/analyticdividendeuropeanengine.hpp>
 #include <utility>
 
@@ -76,6 +77,8 @@ namespace QuantLib
         Time t = voldc.yearFraction(process_->blackVolatility()->referenceDate(), arguments_.exercise->lastDate());
         results_.vega = black.vega(t);
 
+        // Theta is per year of the volatility's day counter, as AnalyticEuropeanEngine's is, and so are the rates in
+        // its dividends' term; the dividend curve is read where its own day counter puts each dividend (#519).
         Real delta_theta = 0.0, delta_rho = 0.0;
         for (i = 0; i < dividends_.size(); i++)
         {
@@ -83,21 +86,24 @@ namespace QuantLib
 
             if (d >= settlementDate && d <= arguments_.exercise->lastDate())
             {
-
+                const Time volatilityTime = voldc.yearFraction(settlementDate, d);
                 delta_theta -= dividends_[i]->amount() *
-                               (process_->riskFreeRate()->zeroRate(d, rfdc, Continuous, Annual).rate() -
-                                process_->dividendYield()->zeroRate(d, dydc, Continuous, Annual).rate()) *
+                               (process_->riskFreeRate()->zeroRate(d, rfdc, Continuous, Annual).rate() *
+                                    detail::perYearOf(rfdc.yearFraction(settlementDate, d), volatilityTime) -
+                                process_->dividendYield()->zeroRate(d, dydc, Continuous, Annual).rate() *
+                                    detail::perYearOf(dydc.yearFraction(settlementDate, d), volatilityTime)) *
                                process_->riskFreeRate()->discount(d) / process_->dividendYield()->discount(d);
 
                 Time t = process_->time(d);
                 delta_rho += dividends_[i]->amount() * t * process_->riskFreeRate()->discount(t) /
-                             process_->dividendYield()->discount(t);
+                             detail::discountOnClock(process_->dividendYield(), settlementDate, d);
             }
         }
         t = process_->time(arguments_.exercise->lastDate());
         try
         {
-            results_.theta = black.theta(spot, t) + delta_theta * black.delta(spot);
+            results_.theta = black.theta(spot, voldc.yearFraction(settlementDate, arguments_.exercise->lastDate())) +
+                             delta_theta * black.delta(spot);
         }
         catch (Error&)
         {

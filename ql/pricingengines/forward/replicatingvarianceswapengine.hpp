@@ -28,6 +28,7 @@
 #include <ql/exercise.hpp>
 #include <ql/instruments/europeanoption.hpp>
 #include <ql/instruments/varianceswap.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
 #include <utility>
 
@@ -37,6 +38,9 @@ namespace QuantLib
     //! Variance-swap pricing engine using replicating cost,
     /*! as described in Demeterfi, Derman, Kamal & Zou,
         "A Guide to Volatility and Variance Swaps", 1999
+
+        The fair variance, and so the variance strike it is compared with, is per year of the volatility's day
+        counter: the variance the options replicate, over the span to maturity in years of that day counter.
 
         \ingroup forwardengines
 
@@ -62,6 +66,8 @@ namespace QuantLib
         DiscountFactor riskFreeDiscount() const;
         Real underlying() const;
         Time residualTime() const;
+        //! the span to maturity in years of the volatility's day counter, the year the fair variance is per
+        Time varianceTime() const;
 
       private:
         ext::shared_ptr<GeneralizedBlackScholesProcess> process_;
@@ -141,7 +147,7 @@ namespace QuantLib
                                                                 const Real callPutStrikeBoundary) const
     {
         Real f = callPutStrikeBoundary;
-        return (2.0 / residualTime()) * (((strike - f) / f) - std::log(strike / f));
+        return (2.0 / varianceTime()) * (((strike - f) / f) - std::log(strike / f));
     }
 
 
@@ -166,9 +172,10 @@ namespace QuantLib
         // The carry, and the forward in the replication of the log contract, are net of the dividends.
         Real forward = underlying() * dividendDiscount / riskFreeDiscount();
         Real f = optionWeights.front().first->strike();
-        return 2.0 * riskFreeRate() +
-               2.0 / residualTime() *
-                   (std::log(dividendDiscount) - (((forward - f) / f) + std::log(f / underlying()))) +
+        // The risk-free rate is per year of residualTime(), the risk-free curve's (#519).
+        const Time t = varianceTime();
+        return 2.0 * riskFreeRate() * detail::perYearOf(residualTime(), t) +
+               2.0 / t * (std::log(dividendDiscount) - (((forward - f) / f) + std::log(f / underlying()))) +
                optionsValue / riskFreeDiscount();
     }
 
@@ -210,6 +217,14 @@ namespace QuantLib
     inline Time ReplicatingVarianceSwapEngine::residualTime() const
     {
         return process_->time(arguments_.maturityDate);
+    }
+
+
+    inline Time ReplicatingVarianceSwapEngine::varianceTime() const
+    {
+        // from the risk-free curve's reference date, as residualTime() (#519)
+        return process_->blackVolatility()->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(),
+                                                                      arguments_.maturityDate);
     }
 
 

@@ -20,6 +20,7 @@
 #include <ql/math/solvers1d/brent.hpp>
 #include <ql/pricingengines/blackformula.hpp>
 #include <ql/pricingengines/exotic/analyticcompoundoptionengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <utility>
 
 namespace QuantLib
@@ -79,8 +80,8 @@ namespace QuantLib
         Date helpMaturity = helpDate + (maturityDaughter() - maturityMother()) * Days;
         Real vol = process_->blackVolatility()->blackVol(helpMaturity, strikeDaughter());
 
-        Time helpTimeToMat = process_->time(helpMaturity);
-        vol = vol * std::sqrt(helpTimeToMat);
+        // the standard deviation over the span, on the volatility's own clock (#519)
+        vol = vol * std::sqrt(process_->blackVolatility()->dayCounter().yearFraction(helpDate, helpMaturity));
 
         DiscountFactor dividendDiscount = process_->dividendYield()->discount(helpMaturity);
 
@@ -101,7 +102,11 @@ namespace QuantLib
         Real phi = typeDaughter(); // -1 or 1
         Real w = typeMother();     // -1 or 1
 
-        Real rho = std::sqrt(residualTimeMother() / residualTimeDaughter());
+        // The engine runs on the volatility's clock: its times are the volatility's day counter's from the risk-free
+        // curve's reference date, and its rates per year of it, so that the correlation between the maturities and the
+        // variance between them are the ones a volatility flat on its own clock gives, whatever the curves' day
+        // counters (#519).
+        Real rho = std::sqrt(volatilityTimeMother() / volatilityTimeDaughter());
         BivariateCumulativeNormalDistribution N2(w * rho);
 
         DiscountFactor ddD = dividendDiscountDaughter();
@@ -118,8 +123,8 @@ namespace QuantLib
         Real dM = dMinus();
         Real strD = strikeDaughter();
         Real strM = strikeMother();
-        Real rTM = residualTimeMother();
-        Real rTD = residualTimeDaughter();
+        Real rTM = volatilityTimeMother();
+        Real rTD = volatilityTimeDaughter();
 
         Real rD = riskFreeRateDaughter();
         Real dD = dividendRateDaughter();
@@ -141,6 +146,8 @@ namespace QuantLib
         Real tempTheta = phi * w * dD * S * ddD * N2XmSM - phi * w * rD * strD * rdD * N2X - w * rD * strM * rdM * NX;
         tempTheta -= 0.5 * vD * S * ddD * (invMTime * nXm * NT12 + w * invDTime * ndP * NeX);
 
+        // On the volatility's clock, vega is per unit of its volatility and theta per year of its day counter, as
+        // AnalyticEuropeanEngine's are (#519).
         results_.value = tempRes;
         results_.delta = tempDelta;
         results_.gamma = tempGamma;
@@ -184,6 +191,18 @@ namespace QuantLib
         return residualTimeDaughter() - residualTimeMother();
     }
 
+    // Where the volatility's day counter puts each maturity, from the risk-free curve's reference date (#519).
+    Time AnalyticCompoundOptionEngine::volatilityTimeDaughter() const
+    {
+        return process_->blackVolatility()->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(),
+                                                                      maturityDaughter());
+    }
+
+    Time AnalyticCompoundOptionEngine::volatilityTimeMother() const
+    {
+        return process_->blackVolatility()->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(),
+                                                                      maturityMother());
+    }
 
     Real AnalyticCompoundOptionEngine::volatilityDaughter() const
     {
@@ -198,12 +217,12 @@ namespace QuantLib
 
     Real AnalyticCompoundOptionEngine::stdDeviationDaughter() const
     {
-        return volatilityDaughter() * std::sqrt(residualTimeDaughter());
+        return volatilityDaughter() * std::sqrt(volatilityTimeDaughter());
     }
 
     Real AnalyticCompoundOptionEngine::stdDeviationMother() const
     {
-        return volatilityMother() * std::sqrt(residualTimeMother());
+        return volatilityMother() * std::sqrt(volatilityTimeMother());
     }
 
 
@@ -247,19 +266,26 @@ namespace QuantLib
         return process_->riskFreeRate()->discount(residualTimeMotherDaughter());
     }
 
+    // The dividend discounts, and the rates, where each curve's own day counter puts each maturity (#519).
     DiscountFactor AnalyticCompoundOptionEngine::dividendDiscountDaughter() const
     {
-        return process_->dividendYield()->discount(residualTimeDaughter());
+        return detail::discountOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
+                                       maturityDaughter());
     }
 
     DiscountFactor AnalyticCompoundOptionEngine::dividendDiscountMother() const
     {
-        return process_->dividendYield()->discount(residualTimeMother());
+        return detail::discountOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
+                                       maturityMother());
     }
 
     DiscountFactor AnalyticCompoundOptionEngine::dividendDiscountMotherDaughter() const
     {
-        return process_->dividendYield()->discount(residualTimeMotherDaughter());
+        // over a span from today as long as the one between the maturities, on the dividend curve's own clock
+        const DayCounter dc = process_->dividendYield()->dayCounter();
+        const Date& from = process_->riskFreeRate()->referenceDate();
+        return process_->dividendYield()->discount(dc.yearFraction(from, maturityDaughter()) -
+                                                   dc.yearFraction(from, maturityMother()));
     }
 
     Real AnalyticCompoundOptionEngine::dPlus() const
@@ -277,7 +303,7 @@ namespace QuantLib
     Real AnalyticCompoundOptionEngine::dPlusTau12(Real S) const
     {
         Real forward = S * dividendDiscountMotherDaughter() / riskFreeDiscountMotherDaughter();
-        Real sd = volatilityDaughter() * std::sqrt(residualTimeMotherDaughter());
+        Real sd = volatilityDaughter() * std::sqrt(volatilityTimeDaughter() - volatilityTimeMother());
         return std::log(forward / strikeDaughter()) / sd + 0.5 * sd;
     }
 
@@ -286,14 +312,17 @@ namespace QuantLib
         return process_->x0();
     }
 
+    // per year of the volatility's day counter
     Real AnalyticCompoundOptionEngine::riskFreeRateDaughter() const
     {
-        return process_->riskFreeRate()->zeroRate(residualTimeDaughter(), Continuous, NoFrequency);
+        return process_->riskFreeRate()->zeroRate(residualTimeDaughter(), Continuous, NoFrequency).rate() *
+               detail::perYearOf(residualTimeDaughter(), volatilityTimeDaughter());
     }
 
     Real AnalyticCompoundOptionEngine::dividendRateDaughter() const
     {
-        return process_->dividendYield()->zeroRate(residualTimeDaughter(), Continuous, NoFrequency);
+        return detail::zeroRateOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
+                                       maturityDaughter(), volatilityTimeDaughter());
     }
 
     Real AnalyticCompoundOptionEngine::transformX(Real X) const
@@ -309,8 +338,8 @@ namespace QuantLib
 
     Real AnalyticCompoundOptionEngine::e(Real X) const
     {
-        Real rtM = residualTimeMother();
-        Real rtD = residualTimeDaughter();
+        Real rtM = volatilityTimeMother();
+        Real rtD = volatilityTimeDaughter();
 
         return (X * std::sqrt(rtD) + std::sqrt(rtM) * dMinus()) / std::sqrt(rtD - rtM);
     }

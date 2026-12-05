@@ -24,6 +24,7 @@
 #include <ql/math/rounding.hpp>
 #include <ql/methods/finitedifferences/tridiagonaloperator.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
 #include <utility>
 
@@ -78,6 +79,9 @@ namespace QuantLib
 
         // Expiry in Years
         Time T = rfdc.yearFraction(today, arguments_.exercise->lastDate());
+        // The volatility and the dividend yield per year of T's day counter, the risk-free curve's (#519).
+        sigma *= std::sqrt(detail::perYearOf(voldc.yearFraction(today, maturity), T));
+        q *= detail::perYearOf(divdc.yearFraction(today, maturity), T);
         Time T1 = rfdc.yearFraction(today,
                                     startDate_); // Average Begin
         Time T2 = T;                             // Average End (In this version only Maturity...)

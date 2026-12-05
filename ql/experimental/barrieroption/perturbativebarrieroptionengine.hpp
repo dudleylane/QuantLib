@@ -40,6 +40,11 @@ namespace QuantLib
     /*! This engine implements the approach described in
         <http://www.econ.univpm.it/recchioni/finance/w3/>.
 
+        It integrates over the risk-free curve's times, and reads the dividend curve and the volatility at their own
+        times of the same dates, taken as proportional to the risk-free curve's with the ratio at the expiry. That is
+        exact where their day counters are proportional, as Actual360 and Actual365Fixed are, and otherwise an
+        approximation at the dates between today and the expiry.
+
         \warning This was reported to fail tests on Mac OS X 10.8.4.
 
         \ingroup barrierengines

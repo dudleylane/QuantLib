@@ -14,29 +14,48 @@
 
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
+#include <ql/cashflows/dividend.hpp>
 #include <ql/exercise.hpp>
+#include <ql/experimental/barrieroption/perturbativebarrieroptionengine.hpp>
 #include <ql/experimental/barrieroption/suowangdoublebarrierengine.hpp>
+#include <ql/experimental/exoticoptions/continuousarithmeticasianvecerengine.hpp>
+#include <ql/experimental/variancegamma/fftvanillaengine.hpp>
 #include <ql/instruments/asianoption.hpp>
 #include <ql/instruments/barrieroption.hpp>
 #include <ql/instruments/complexchooseroption.hpp>
+#include <ql/instruments/compoundoption.hpp>
 #include <ql/instruments/doublebarrieroption.hpp>
 #include <ql/instruments/europeanoption.hpp>
 #include <ql/instruments/holderextensibleoption.hpp>
 #include <ql/instruments/lookbackoption.hpp>
 #include <ql/instruments/partialtimebarrieroption.hpp>
+#include <ql/instruments/payoffs.hpp>
+#include <ql/instruments/simplechooseroption.hpp>
 #include <ql/instruments/softbarrieroption.hpp>
+#include <ql/instruments/twoassetbarrieroption.hpp>
+#include <ql/instruments/twoassetcorrelationoption.hpp>
 #include <ql/instruments/vanillaoption.hpp>
+#include <ql/instruments/varianceswap.hpp>
+#include <ql/pricingengines/asian/analytic_cont_geom_av_price.hpp>
+#include <ql/pricingengines/asian/analytic_discr_geom_av_price.hpp>
 #include <ql/pricingengines/asian/continuousarithmeticasianlevyengine.hpp>
 #include <ql/pricingengines/barrier/analyticbarrierengine.hpp>
+#include <ql/pricingengines/barrier/analyticdoublebarrierbinaryengine.hpp>
 #include <ql/pricingengines/barrier/analyticdoublebarrierengine.hpp>
 #include <ql/pricingengines/barrier/analyticpartialtimebarrieroptionengine.hpp>
 #include <ql/pricingengines/barrier/analyticsoftbarrierengine.hpp>
+#include <ql/pricingengines/barrier/analytictwoassetbarrierengine.hpp>
 #include <ql/pricingengines/exotic/analyticcomplexchooserengine.hpp>
+#include <ql/pricingengines/exotic/analyticcompoundoptionengine.hpp>
 #include <ql/pricingengines/exotic/analyticholderextensibleoptionengine.hpp>
+#include <ql/pricingengines/exotic/analyticsimplechooserengine.hpp>
+#include <ql/pricingengines/exotic/analytictwoassetcorrelationengine.hpp>
+#include <ql/pricingengines/forward/replicatingvarianceswapengine.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuousfixedlookback.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuousfloatinglookback.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuouspartialfixedlookback.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuouspartialfloatinglookback.hpp>
+#include <ql/pricingengines/vanilla/analyticdividendeuropeanengine.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
 #include <ql/pricingengines/vanilla/cashdividendeuropeanengine.hpp>
 #include <ql/pricingengines/vanilla/qdfpamericanengine.hpp>
@@ -48,6 +67,7 @@
 #include <ql/time/calendars/nullcalendar.hpp>
 #include <ql/time/daycounters/actual360.hpp>
 #include <ql/time/daycounters/actual365fixed.hpp>
+#include <ql/time/daycounters/thirty360.hpp>
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -99,15 +119,36 @@ namespace
                 {Actual365Fixed(), Actual360()}};
     }
 
-    // Within 1e-12 of the expected value, relatively, or absolutely where that is below 1.
-    void checkClockClose(Real calculated, Real expected)
+    // Within the tolerance of the expected value, relatively, or absolutely where that is below 1.
+    void checkClockClose(Real calculated, Real expected, Real tolerance = 1.0e-12)
     {
         BOOST_REQUIRE(std::isfinite(expected));
-        BOOST_CHECK_SMALL(calculated - expected, 1.0e-12 * std::max(std::fabs(expected), 1.0));
+        BOOST_CHECK_SMALL(calculated - expected, tolerance * std::max(std::fabs(expected), 1.0));
     }
 
-    // The price on each market is the price on Actual365Fixed's.
-    void checkOnEveryClock(const std::string& name, const ClockPricer& price, Volatility vol)
+    // What a result is per: a price, or a sensitivity to a curve's rate, which is per year of that curve's day counter.
+    // A curve on Actual360 counts the year to come as 365/360 years, so such a sensitivity to it is 365/360 of the one
+    // to the same curve on Actual365Fixed.  The volatility is on Actual365Fixed on every market, so a vega and a theta,
+    // per year of its day counter, are prices here (#519).
+    enum class ClockUnit
+    {
+        Price,
+        PerRiskFreeYear,
+        PerDividendYear
+    };
+
+    Real clockYear(const DayCounter& dc)
+    {
+        const Date today = Settings::instance().evaluationDate();
+        return dc.yearFraction(today, today + 365);
+    }
+
+    // The result on each market is the one on Actual365Fixed's, per its own curve's year.
+    void checkOnEveryClock(const std::string& name,
+                           const ClockPricer& price,
+                           Volatility vol,
+                           ClockUnit unit = ClockUnit::Price,
+                           Real tolerance = 1.0e-12)
     {
         BOOST_TEST_CONTEXT(name << ", at a volatility of " << vol * 100 << " %")
         {
@@ -118,7 +159,11 @@ namespace
                 BOOST_TEST_CONTEXT("the risk-free curve on " << markets[i].first.name() << " and the dividend curve on "
                                                              << markets[i].second.name())
                 {
-                    checkClockClose(price(clockProcess(markets[i].first, markets[i].second, vol)), expected);
+                    const Real perYear = unit == ClockUnit::PerRiskFreeYear ? clockYear(markets[i].first) :
+                                         unit == ClockUnit::PerDividendYear ? clockYear(markets[i].second) :
+                                                                              1.0;
+                    checkClockClose(price(clockProcess(markets[i].first, markets[i].second, vol)), expected * perYear,
+                                    tolerance);
                 }
             }
         }
@@ -511,6 +556,416 @@ BOOST_AUTO_TEST_CASE(testOtherAnalyticEnginesOnEveryClock)
                 },
                 vol);
         }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testTwoAssetEnginesOnEveryClock)
+{
+    BOOST_TEST_MESSAGE("Testing the analytic two-asset barrier and correlation engines on curves that count days "
+                       "otherwise...");
+
+    // AnalyticTwoAssetBarrierEngine read both volatilities and both dividend curves at the first process's risk-free
+    // time, and AnalyticTwoAssetCorrelationEngine read each process's at its own, with the first process's rate at the
+    // second's time (#519).  Both now time the two processes on the first one's risk-free curve.  With the same process
+    // for both assets, on these markets their prices were up to 1.5e-2 and 1.1e-2 apart, relatively, and the barrier
+    // engine's 9.4e-3 at zero volatility.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const Handle<Quote> correlation(ext::make_shared<SimpleQuote>(0.5));
+
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        BOOST_TEST_CONTEXT(type)
+        {
+            // the barrier on the second asset, at 90 or at 110
+            for (Barrier::Type barrierType : {Barrier::DownOut, Barrier::UpOut, Barrier::DownIn, Barrier::UpIn})
+            {
+                const Real barrier = barrierType == Barrier::DownOut || barrierType == Barrier::DownIn ? 90.0 : 110.0;
+                BOOST_TEST_CONTEXT(barrierType << " at " << barrier)
+                {
+                    for (Volatility vol : {0.20, 0.0})
+                    {
+                        checkOnEveryClock(
+                            "two-asset barrier",
+                            [=](const ClockProcess& process)
+                            {
+                                TwoAssetBarrierOption option(barrierType, barrier, clockPayoff(type, 100.0),
+                                                             clockExercise(365));
+                                option.setPricingEngine(
+                                    ext::make_shared<AnalyticTwoAssetBarrierEngine>(process, process, correlation));
+                                return option.NPV();
+                            },
+                            vol);
+                    }
+                }
+            }
+
+            // the second asset struck at 100 or at 105
+            for (int strike2 : {100, 105})
+            {
+                checkOnEveryClock(
+                    "two-asset correlation, the second asset struck at " + std::to_string(strike2),
+                    [=](const ClockProcess& process)
+                    {
+                        TwoAssetCorrelationOption option(type, 100.0, strike2, clockExercise(365));
+                        option.setPricingEngine(
+                            ext::make_shared<AnalyticTwoAssetCorrelationEngine>(process, process, correlation));
+                        return option.NPV();
+                    },
+                    0.20);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testCompoundAndSimpleChooserEnginesOnEveryClock)
+{
+    BOOST_TEST_MESSAGE("Testing the analytic compound and simple chooser engines on curves that count days "
+                       "otherwise...");
+
+    // AnalyticCompoundOptionEngine read the volatility and the dividend curve at the risk-free curve's times, and took
+    // the volatility per year of its own day counter (#519).  On these markets its prices were up to 1.7e-2 apart,
+    // relatively, and 1.4e-2 at zero volatility.  Its vega is now per unit of the volatility's own, and its theta per
+    // year of the volatility's day counter, as AnalyticEuropeanEngine's are.  AnalyticSimpleChooserEngine refused
+    // curves and a volatility that count days otherwise, and a zero volatility (#523).
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const Date today = Settings::instance().evaluationDate();
+
+    // a call or a put at 5, exercised in 182 days, on a call or a put at 100 to 365 days
+    for (Option::Type motherType : {Option::Call, Option::Put})
+    {
+        for (Option::Type daughterType : {Option::Call, Option::Put})
+        {
+            BOOST_TEST_CONTEXT("a " << motherType << " on a " << daughterType)
+            {
+                const auto compound = [=](Real (OneAssetOption::*result)() const) -> ClockPricer
+                {
+                    return [=](const ClockProcess& process)
+                    {
+                        CompoundOption option(clockPayoff(motherType, 5.0), clockExercise(182),
+                                              clockPayoff(daughterType, 100.0), clockExercise(365));
+                        option.setPricingEngine(ext::make_shared<AnalyticCompoundOptionEngine>(process));
+                        return (option.*result)();
+                    };
+                };
+                for (Volatility vol : {0.20, 0.0})
+                    checkOnEveryClock("compound option", compound(&OneAssetOption::NPV), vol);
+                checkOnEveryClock("compound option's delta", compound(&OneAssetOption::delta), 0.20);
+                checkOnEveryClock("compound option's gamma", compound(&OneAssetOption::gamma), 0.20);
+                checkOnEveryClock("compound option's vega", compound(&OneAssetOption::vega), 0.20);
+                checkOnEveryClock("compound option's theta", compound(&OneAssetOption::theta), 0.20);
+            }
+        }
+    }
+
+    // a simple chooser between a call and a put at 100 to 365 days, chosen in 182
+    for (Volatility vol : {0.20, 0.0})
+    {
+        checkOnEveryClock(
+            "simple chooser",
+            [=](const ClockProcess& process)
+            {
+                SimpleChooserOption option(today + 182, 100.0, clockExercise(365));
+                option.setPricingEngine(ext::make_shared<AnalyticSimpleChooserEngine>(process));
+                return option.NPV();
+            },
+            vol);
+    }
+    // at zero volatility the holder chooses whichever option is in the money: D(T) |F(T) - K|
+    for (const auto& [riskFree, dividend] : clockMarkets())
+    {
+        BOOST_TEST_CONTEXT("simple chooser at zero volatility, the risk-free curve on "
+                           << riskFree.name() << " and the dividend curve on " << dividend.name())
+        {
+            const ClockProcess process = clockProcess(riskFree, dividend, 0.0);
+            SimpleChooserOption option(today + 182, 100.0, clockExercise(365));
+            option.setPricingEngine(ext::make_shared<AnalyticSimpleChooserEngine>(process));
+            const Date expiry = today + 365;
+            checkClockClose(option.NPV(), std::fabs(100.0 * process->dividendYield()->discount(expiry) -
+                                                    100.0 * process->riskFreeRate()->discount(expiry)));
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testCompoundAndSimpleChooserEnginesOnDayCountersThatArentProportional)
+{
+    BOOST_TEST_MESSAGE("Testing the analytic compound and simple chooser engines on day counters that aren't "
+                       "proportional...");
+
+    // Where the volatility's day counter isn't proportional to the risk-free curve's, as Thirty360 isn't to
+    // Actual365Fixed, a volatility per year of the one over the span to the expiry isn't one per year of it over an
+    // earlier span.  AnalyticCompoundOptionEngine now runs on the volatility's clock, the correlation between the
+    // maturities and the variance between them included, and AnalyticSimpleChooserEngine takes the volatility to the
+    // choosing date per year of that span (#519).  With no rates, every curve discounts every date alike, so each
+    // option has one price whatever the curves' day counters.  The volatility is on Thirty360 on each market, and so
+    // are the curves on the first.  The mother's expiry and the choice are 181 days of Thirty360 away, and 182 of
+    // Actual365Fixed.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const Date today = Settings::instance().evaluationDate();
+    const DayCounter thirty360 = Thirty360(Thirty360::BondBasis);
+
+    const auto noRatesProcess = [=](const DayCounter& curves, Volatility vol) -> ClockProcess
+    {
+        const Handle<YieldTermStructure> noRates(ext::make_shared<FlatForward>(today, 0.0, curves, Continuous));
+        return ext::make_shared<GeneralizedBlackScholesProcess>(
+            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), noRates, noRates,
+            Handle<BlackVolTermStructure>(ext::make_shared<BlackConstantVol>(today, NullCalendar(), vol, thirty360)));
+    };
+    const auto checkOnEveryCurveClock = [=](const std::string& name, const ClockPricer& price, Volatility vol)
+    {
+        BOOST_TEST_CONTEXT(name << ", at a volatility of " << vol * 100 << " %")
+        {
+            const Real expected = price(noRatesProcess(thirty360, vol));
+            for (const DayCounter& curves : {DayCounter(Actual365Fixed()), DayCounter(Actual360())})
+            {
+                BOOST_TEST_CONTEXT("the curves on " << curves.name())
+                {
+                    checkClockClose(price(noRatesProcess(curves, vol)), expected);
+                }
+            }
+        }
+    };
+
+    for (Option::Type motherType : {Option::Call, Option::Put})
+    {
+        for (Option::Type daughterType : {Option::Call, Option::Put})
+        {
+            BOOST_TEST_CONTEXT("a " << motherType << " on a " << daughterType)
+            {
+                const auto compound = [=](Real (OneAssetOption::*result)() const) -> ClockPricer
+                {
+                    return [=](const ClockProcess& process)
+                    {
+                        CompoundOption option(clockPayoff(motherType, 5.0), clockExercise(182),
+                                              clockPayoff(daughterType, 100.0), clockExercise(365));
+                        option.setPricingEngine(ext::make_shared<AnalyticCompoundOptionEngine>(process));
+                        return (option.*result)();
+                    };
+                };
+                checkOnEveryCurveClock("compound option", compound(&OneAssetOption::NPV), 0.20);
+                checkOnEveryCurveClock("compound option's delta", compound(&OneAssetOption::delta), 0.20);
+                checkOnEveryCurveClock("compound option's gamma", compound(&OneAssetOption::gamma), 0.20);
+                checkOnEveryCurveClock("compound option's vega", compound(&OneAssetOption::vega), 0.20);
+                checkOnEveryCurveClock("compound option's theta", compound(&OneAssetOption::theta), 0.20);
+            }
+        }
+    }
+
+    // at zero volatility, struck at the forward, where the formula's limit is 0 / 0 and the value is 0
+    for (Volatility vol : {0.20, 0.0})
+    {
+        checkOnEveryCurveClock(
+            "simple chooser",
+            [=](const ClockProcess& process)
+            {
+                SimpleChooserOption option(today + 182, 100.0, clockExercise(365));
+                option.setPricingEngine(ext::make_shared<AnalyticSimpleChooserEngine>(process));
+                return option.NPV();
+            },
+            vol);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAsianEnginesOnEveryClock)
+{
+    BOOST_TEST_MESSAGE("Testing the analytic geometric Asian engines and Vecer's engine on curves that count days "
+                       "otherwise...");
+
+    // AnalyticContinuousGeometricAveragePriceAsianEngine added up the risk-free rate, the dividend yield and the
+    // variance each per year of its own day counter; AnalyticDiscreteGeometricAveragePriceAsianEngine took the rates
+    // per year of theirs at fixing times on the volatility's; and ContinuousArithmeticAsianVecerEngine took the
+    // volatility and the dividend yield per year of theirs over the risk-free curve's time (#519).  On these markets
+    // their prices were up to 4.3e-3, 3.8e-3 and 9.6e-3 apart, relatively, 2.3e-2, 2.3e-2 and 9.4e-3 at zero
+    // volatility, and their sensitivities up to 1.9e-2.  The discrete engine's theta comes from blackScholesTheta,
+    // which takes each rate per year of its own day counter (#524), and isn't checked here.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const Date today = Settings::instance().evaluationDate();
+    std::vector<Date> fixings;
+    for (Integer month = 1; month <= 12; ++month)
+        fixings.push_back(today + Period(month, Months));
+
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        BOOST_TEST_CONTEXT(type)
+        {
+            const auto continuous = [=](Real (OneAssetOption::*result)() const) -> ClockPricer
+            {
+                return [=](const ClockProcess& process)
+                {
+                    ContinuousAveragingAsianOption option(Average::Geometric, clockPayoff(type, 100.0),
+                                                          clockExercise(365));
+                    option.setPricingEngine(
+                        ext::make_shared<AnalyticContinuousGeometricAveragePriceAsianEngine>(process));
+                    return (option.*result)();
+                };
+            };
+            const auto discrete = [=](Real (OneAssetOption::*result)() const) -> ClockPricer
+            {
+                return [=](const ClockProcess& process)
+                {
+                    DiscreteAveragingAsianOption option(Average::Geometric, 1.0, 0, fixings, clockPayoff(type, 100.0),
+                                                        ext::make_shared<EuropeanExercise>(fixings.back()));
+                    option.setPricingEngine(
+                        ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianEngine>(process));
+                    return (option.*result)();
+                };
+            };
+            for (Volatility vol : {0.20, 0.0})
+            {
+                checkOnEveryClock("continuous geometric average", continuous(&OneAssetOption::NPV), vol);
+                checkOnEveryClock("discrete geometric average", discrete(&OneAssetOption::NPV), vol);
+                checkOnEveryClock(
+                    "Vecer's continuous arithmetic average, 200 by 200",
+                    [=](const ClockProcess& process)
+                    {
+                        ContinuousAveragingAsianOption option(Average::Arithmetic, today, clockPayoff(type, 100.0),
+                                                              clockExercise(365));
+                        option.setPricingEngine(ext::make_shared<ContinuousArithmeticAsianVecerEngine>(
+                            process, Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), today, 200, 200));
+                        return option.NPV();
+                    },
+                    vol);
+            }
+
+            const std::tuple<std::string, Real (OneAssetOption::*)() const, ClockUnit> sensitivities[] = {
+                {"delta", &OneAssetOption::delta, ClockUnit::Price},
+                {"gamma", &OneAssetOption::gamma, ClockUnit::Price},
+                {"rho", &OneAssetOption::rho, ClockUnit::PerRiskFreeYear},
+                {"dividend rho", &OneAssetOption::dividendRho, ClockUnit::PerDividendYear},
+                {"vega", &OneAssetOption::vega, ClockUnit::Price},
+                {"theta", &OneAssetOption::theta, ClockUnit::Price}};
+            for (const auto& [what, result, unit] : sensitivities)
+            {
+                checkOnEveryClock("continuous geometric average's " + what, continuous(result), 0.20, unit);
+                if (what != "theta")
+                    checkOnEveryClock("discrete geometric average's " + what, discrete(result), 0.20, unit);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testDividendEuropeanVarianceSwapAndFftEnginesOnEveryClock)
+{
+    BOOST_TEST_MESSAGE("Testing the analytic dividend European, replicating variance swap and FFT engines on curves "
+                       "that count days otherwise...");
+
+    // AnalyticDividendEuropeanEngine gave its theta per year of the risk-free curve's day counter, with its dividends'
+    // term per year of each curve's, and read the dividend curve at the risk-free curve's time for its rho (#519).  On
+    // these markets its theta was up to 1.4e-2 apart, relatively, and its rho 1.6e-6; the theta is now per year of the
+    // volatility's day counter, as AnalyticEuropeanEngine's is.  ReplicatingVarianceSwapEngine gave the fair variance
+    // per year of the risk-free curve's day counter, 1.4e-2 apart; it is now per year of the volatility's.
+    // FFTVanillaEngine took the variance per year of the volatility's day counter over the risk-free curve's time: up
+    // to 8.3e-3 apart.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const Date today = Settings::instance().evaluationDate();
+
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        BOOST_TEST_CONTEXT(type)
+        {
+            // with a dividend of 2 in 182 days, and with none
+            for (bool withDividend : {true, false})
+            {
+                BOOST_TEST_CONTEXT((withDividend ? "with a dividend" : "without dividends"))
+                {
+                    const auto european = [=](Real (OneAssetOption::*result)() const) -> ClockPricer
+                    {
+                        return [=](const ClockProcess& process)
+                        {
+                            VanillaOption option(clockPayoff(type, 100.0), clockExercise(365));
+                            option.setPricingEngine(ext::make_shared<AnalyticDividendEuropeanEngine>(
+                                process, withDividend ? DividendVector({today + 182}, {2.0}) : DividendSchedule()));
+                            return (option.*result)();
+                        };
+                    };
+                    for (Volatility vol : {0.20, 0.0})
+                    {
+                        checkOnEveryClock("dividend European", european(&OneAssetOption::NPV), vol);
+                        checkOnEveryClock("dividend European's rho", european(&OneAssetOption::rho), vol,
+                                          ClockUnit::PerRiskFreeYear);
+                        checkOnEveryClock("dividend European's theta", european(&OneAssetOption::theta), vol);
+                    }
+                    checkOnEveryClock("dividend European's delta", european(&OneAssetOption::delta), 0.20);
+                    checkOnEveryClock("dividend European's gamma", european(&OneAssetOption::gamma), 0.20);
+                    checkOnEveryClock("dividend European's vega", european(&OneAssetOption::vega), 0.20);
+                }
+            }
+
+            checkOnEveryClock(
+                "FFT",
+                [=](const ClockProcess& process)
+                {
+                    VanillaOption option(clockPayoff(type, 100.0), clockExercise(365));
+                    option.setPricingEngine(ext::make_shared<FFTVanillaEngine>(process));
+                    return option.NPV();
+                },
+                0.20);
+        }
+    }
+
+    // puts from 20 to 100 and calls from 100 to 200, by 5
+    for (Volatility vol : {0.20, 0.0})
+    {
+        checkOnEveryClock(
+            "replicated fair variance",
+            [=](const ClockProcess& process)
+            {
+                std::vector<Real> callStrikes, putStrikes;
+                for (Real strike = 100.0; strike <= 200.0; strike += 5.0)
+                    callStrikes.push_back(strike);
+                for (Real strike = 20.0; strike <= 100.0; strike += 5.0)
+                    putStrikes.push_back(strike);
+                VarianceSwap varianceSwap(Position::Long, 0.04, 50000.0, today, today + 365);
+                varianceSwap.setPricingEngine(
+                    ext::make_shared<ReplicatingVarianceSwapEngine>(process, 5.0, callStrikes, putStrikes));
+                return varianceSwap.variance();
+            },
+            vol);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testBinaryAndPerturbativeBarrierEnginesOnEveryClock)
+{
+    BOOST_TEST_MESSAGE("Testing the analytic double-barrier binary and the perturbative barrier engines on curves that "
+                       "count days otherwise...");
+
+    // AnalyticDoubleBarrierBinaryEngine read the dividend curve at the risk-free curve's time (#519): up to 8.4e-5
+    // apart on these markets, relatively.  PerturbativeBarrierOptionEngine integrates in the risk-free curve's time,
+    // and read the dividend curve and the volatility at those times on their own day counters: up to 8.8e-3 apart.  Its
+    // own rounding moves its prices of order 1 by up to 5.0e-13 from one market to another, so they are checked to
+    // 1e-11.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+
+    for (DoubleBarrier::Type barrierType : {DoubleBarrier::KnockOut, DoubleBarrier::KnockIn})
+    {
+        for (Volatility vol : {0.20, 0.0})
+        {
+            checkOnEveryClock(
+                barrierType == DoubleBarrier::KnockOut ? "double no-touch at 80 and 130" :
+                                                         "double one-touch at 80 and 130",
+                [=](const ClockProcess& process)
+                {
+                    DoubleBarrierOption option(barrierType, 80.0, 130.0, 0.0,
+                                               ext::make_shared<CashOrNothingPayoff>(Option::Call, 0.0, 1.0),
+                                               clockExercise(365));
+                    option.setPricingEngine(ext::make_shared<AnalyticDoubleBarrierBinaryEngine>(process));
+                    return option.NPV();
+                },
+                vol);
+        }
+    }
+
+    // an up-and-out put at 100 with its barrier at 120, to orders 0 and 1; order 2 takes seconds a price
+    for (Natural order : {0U, 1U})
+    {
+        checkOnEveryClock(
+            "perturbative up-and-out put, order " + std::to_string(order),
+            [=](const ClockProcess& process)
+            {
+                BarrierOption option(Barrier::UpOut, 120.0, 0.0, clockPayoff(Option::Put, 100.0), clockExercise(365));
+                option.setPricingEngine(ext::make_shared<PerturbativeBarrierOptionEngine>(process, order));
+                return option.NPV();
+            },
+            0.20, ClockUnit::Price, 1.0e-11);
     }
 }
 

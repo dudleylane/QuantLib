@@ -23,6 +23,7 @@
 #include <ql/errors.hpp>
 #include <ql/exercise.hpp>
 #include <ql/experimental/barrieroption/perturbativebarrieroptionengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/types.hpp>
 #include <algorithm>
 #include <cmath>
@@ -1541,17 +1542,23 @@ namespace QuantLib
             Real operator()(Real t1, Real t2) const { return r->forwardRate(t1, t2, Continuous) * (t2 - t1); }
         };
 
+        // The adapters below take times on the risk-free curve's clock. The dividend curve and the volatility are read
+        // at k t, their own time of the risk-free time t, and their rates and variances per year of it are taken times
+        // k, so per risk-free year (#519).
+
         struct integalpha_adapter
         {
             ext::shared_ptr<YieldTermStructure> r;
             ext::shared_ptr<YieldTermStructure> q;
-            explicit integalpha_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process)
-            : r(*(process->riskFreeRate())), q(*(process->dividendYield()))
+            Real k;
+            integalpha_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process, Real dividendScale)
+            : r(*(process->riskFreeRate())), q(*(process->dividendYield())), k(dividendScale)
             {
             }
             Real operator()(Real t1, Real t2) const
             {
-                Real alpha = r->forwardRate(t1, t2, Continuous).rate() - q->forwardRate(t1, t2, Continuous).rate();
+                Real alpha =
+                    r->forwardRate(t1, t2, Continuous).rate() - q->forwardRate(k * t1, k * t2, Continuous).rate() * k;
                 return alpha * (t2 - t1);
             }
         };
@@ -1560,13 +1567,14 @@ namespace QuantLib
         {
             ext::shared_ptr<YieldTermStructure> r;
             ext::shared_ptr<YieldTermStructure> q;
-            explicit alpha_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process)
-            : r(*(process->riskFreeRate())), q(*(process->dividendYield()))
+            Real k;
+            alpha_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process, Real dividendScale)
+            : r(*(process->riskFreeRate())), q(*(process->dividendYield())), k(dividendScale)
             {
             }
             Real operator()(Real t) const
             {
-                return r->forwardRate(t, t, Continuous).rate() - q->forwardRate(t, t, Continuous).rate();
+                return r->forwardRate(t, t, Continuous).rate() - q->forwardRate(k * t, k * t, Continuous).rate() * k;
             }
         };
 
@@ -1574,14 +1582,15 @@ namespace QuantLib
         {
             ext::shared_ptr<BlackVolTermStructure> v;
             Real s;
-            explicit sigmaq_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process)
-            : v(*(process->blackVolatility())), s(process->x0())
+            Real k;
+            sigmaq_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process, Real volatilityScale)
+            : v(*(process->blackVolatility())), s(process->x0()), k(volatilityScale)
             {
             }
             Real operator()(Real t) const
             {
-                Real sigma = v->blackForwardVol(t, t, s, true);
-                return sigma * sigma;
+                Real sigma = v->blackForwardVol(k * t, k * t, s, true);
+                return sigma * sigma * k;
             }
         };
 
@@ -1589,11 +1598,12 @@ namespace QuantLib
         {
             ext::shared_ptr<BlackVolTermStructure> v;
             Real s;
-            explicit integs_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process)
-            : v(*(process->blackVolatility())), s(process->x0())
+            Real k;
+            integs_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process, Real volatilityScale)
+            : v(*(process->blackVolatility())), s(process->x0()), k(volatilityScale)
             {
             }
-            Real operator()(Real t1, Real t2) const { return v->blackForwardVariance(t1, t2, s, true); }
+            Real operator()(Real t1, Real t2) const { return v->blackForwardVariance(k * t1, k * t2, s, true); }
         };
 
     }
@@ -1635,9 +1645,20 @@ namespace QuantLib
 
         int igm = zeroGamma_ ? 0 : 1;
 
-        results_.value = BarrierUPD(kprice, stock, hbarr, tauMin, tauMax, order_, igm, integr_adapter(process_),
-                                    integalpha_adapter(process_), integs_adapter(process_), alpha_adapter(process_),
-                                    sigmaq_adapter(process_));
+        // Each structure's own time of a risk-free time t is k t, with k its own year fraction to the expiry per the
+        // risk-free curve's: exact at every date where the two day counters are proportional, such as Actual360 and
+        // Actual365Fixed, and 1 where they agree (#519).
+        const Date& from = process_->riskFreeRate()->referenceDate();
+        const Date& expiry = arguments_.exercise->lastDate();
+        const Real dividendScale =
+            detail::perYearOf(process_->dividendYield()->dayCounter().yearFraction(from, expiry), tauMax);
+        const Real volatilityScale =
+            detail::perYearOf(process_->blackVolatility()->dayCounter().yearFraction(from, expiry), tauMax);
+
+        results_.value =
+            BarrierUPD(kprice, stock, hbarr, tauMin, tauMax, order_, igm, integr_adapter(process_),
+                       integalpha_adapter(process_, dividendScale), integs_adapter(process_, volatilityScale),
+                       alpha_adapter(process_, dividendScale), sigmaq_adapter(process_, volatilityScale));
     }
 
 }

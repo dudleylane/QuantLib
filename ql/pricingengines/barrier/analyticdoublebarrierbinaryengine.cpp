@@ -20,6 +20,7 @@
 #include <ql/exercise.hpp>
 #include <ql/pricingengines/americanpayoffathit.hpp>
 #include <ql/pricingengines/barrier/analyticdoublebarrierbinaryengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <cmath>
 #include <utility>
 
@@ -433,7 +434,9 @@ namespace QuantLib
         QL_REQUIRE(variance >= 0.0, "negative variance not allowed");
         Real cash = payoff->cashPayoff();
         Rate r = process_->riskFreeRate()->zeroRate(residualTime, Continuous, NoFrequency);
-        Rate q = process_->dividendYield()->zeroRate(residualTime, Continuous, NoFrequency);
+        // The dividend yield where the dividend curve's day counter puts the expiry, per year of residualTime (#519).
+        Rate q = detail::zeroRateOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
+                                         arguments_.exercise->lastDate(), residualTime);
         Real x = std::log(spot / barrier_lo);
         Real Z = std::log(barrier_hi / barrier_lo);
         Real mu = r - q - 0.5 * variance / residualTime;
