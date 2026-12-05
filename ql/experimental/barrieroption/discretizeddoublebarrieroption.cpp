@@ -117,6 +117,9 @@ namespace QuantLib
         const Array europeanPayoff =
             european && stoppingTime ? europeanPayoffInsideBarriers(arguments_, *method(), grid) : Array();
         const auto exerciseValue = [&](Size j) { return european ? europeanPayoff[j] : (*arguments_.payoff)(grid[j]); };
+        // An American knock-out's holder exercises on reaching a barrier where that pays more than the rebate (#511).
+        const Real knockedOutLo = knockedOutValue((*arguments_.payoff)(arguments_.barrier_lo));
+        const Real knockedOutHi = knockedOutValue((*arguments_.payoff)(arguments_.barrier_hi));
         for (Size j = 0; j < optvalues.size(); j++)
         {
             switch (arguments_.barrierType)
@@ -147,9 +150,9 @@ namespace QuantLib
                     break;
                 case DoubleBarrier::KnockOut:
                     if (grid[j] <= arguments_.barrier_lo)
-                        optvalues[j] = arguments_.rebate; // knocked out lo
+                        optvalues[j] = knockedOutLo;
                     else if (grid[j] >= arguments_.barrier_hi)
-                        optvalues[j] = arguments_.rebate; // knocked out hi
+                        optvalues[j] = knockedOutHi;
                     else if (stoppingTime)
                         optvalues[j] = std::max(optvalues[j], exerciseValue(j));
                     break;
@@ -194,6 +197,31 @@ namespace QuantLib
     }
 
 
+    Real DiscretizedDoubleBarrierOption::knockOutExerciseShare() const
+    {
+        if (arguments_.barrierType != DoubleBarrier::KnockOut || arguments_.exercise->type() != Exercise::American)
+            return 0.0;
+        const Time now = time();
+        if (!((now <= stoppingTimes_[1] || isOnTime(stoppingTimes_[1])) &&
+              (now >= stoppingTimes_[0] || isOnTime(stoppingTimes_[0]))))
+            return 0.0;
+        // At the window's first time, where that is after today, a node on a barrier stands for paths half of which met
+        // it before exercise was allowed, and half of which are still alive there.  With the mean of the two values,
+        // the window opens on the barriers with the exercise inside them, whether or not a node lies on a barrier at
+        // that time; with either value alone it opens a step early or late wherever one does.
+        return stoppingTimes_[0] > 0.0 && isOnTime(stoppingTimes_[0]) ? 0.5 : 1.0;
+    }
+
+    Real DiscretizedDoubleBarrierOption::knockedOutValue(Real exercise) const
+    {
+        const Real share = knockOutExerciseShare();
+        if (share == 0.0)
+            return arguments_.rebate;
+        const Real exercised = std::max(arguments_.rebate, exercise);
+        return share == 1.0 ? exercised : arguments_.rebate + share * (exercised - arguments_.rebate);
+    }
+
+
     DiscretizedDermanKaniDoubleBarrierOption::DiscretizedDermanKaniDoubleBarrierOption(
         const DoubleBarrierOption::arguments& args, const StochasticProcess& process, const TimeGrid& grid)
     : unenhanced_(args, process, grid)
@@ -213,6 +241,21 @@ namespace QuantLib
         unenhanced_.rollback(time());
 
         Array grid = method()->grid(time());
+        if (unenhanced_.knockOutExerciseShare() > 0.0)
+        {
+            // The interpolation below is linear in where a barrier lies between the node next to it and the next node
+            // out: from the lattice whose barrier is at the node to the plain one, whose barrier is in effect at the
+            // next node out.  An American knock-out pays on a barrier the better of the rebate and exercising there
+            // (#511), so the plain lattice's knocked-out nodes take their value from exercising at each node, where its
+            // barrier is in effect, rather than on the barrier (knockedOutValue()).
+            const DoubleBarrierOption::arguments& args = unenhanced_.arguments();
+            Array& plain = unenhanced_.values();
+            for (Size j = 0; j < plain.size(); ++j)
+            {
+                if (grid[j] <= args.barrier_lo || grid[j] >= args.barrier_hi)
+                    plain[j] = unenhanced_.knockedOutValue((*args.payoff)(grid[j]));
+            }
+        }
         unenhanced_.checkBarrier(values_, grid); // compute payoffs
         adjustBarrier(values_, grid);
     }
@@ -221,10 +264,12 @@ namespace QuantLib
     {
         Real barrier_lo = unenhanced_.arguments().barrier_lo;
         Real barrier_hi = unenhanced_.arguments().barrier_hi;
-        Real rebate = unenhanced_.arguments().rebate;
+        const Payoff& payoff = *unenhanced_.arguments().payoff;
         // The value next to the barrier is interpolated between the value on it, the rebate for a knock-out and the
         // vanilla for a knock-in, and the value the plain lattice gives there.  It isn't floored at 0, so that a
-        // negative rebate is paid (#241).
+        // negative rebate is paid (#241).  The value on a barrier is the one the node would take if the barrier lay
+        // at it, where an American knock-out's holder may exercise (#511).
+        const auto knockedOut = [&](Real node) { return unenhanced_.knockedOutValue(payoff(node)); };
         switch (unenhanced_.arguments().barrierType)
         {
             case DoubleBarrier::KnockIn:
@@ -261,7 +306,7 @@ namespace QuantLib
                     {
                         // grid[j+1] above barrier_lo, grid[j] under (out),
                         // interpolate optvalues[j+1]
-                        Real a = (barrier_lo - grid[j]) * rebate;
+                        Real a = (barrier_lo - grid[j]) * knockedOut(grid[j + 1]);
                         Real b = (grid[j + 1] - barrier_lo) * unenhanced_.values()[j + 1];
                         Real c = (grid[j + 1] - grid[j]);
                         optvalues[j + 1] = (a + b) / c;
@@ -271,7 +316,7 @@ namespace QuantLib
                         // grid[j+1] above barrier_hi (out), grid[j] under,
                         // interpolate optvalues[j]
                         Real a = (barrier_hi - grid[j]) * unenhanced_.values()[j];
-                        Real b = (grid[j + 1] - barrier_hi) * rebate;
+                        Real b = (grid[j + 1] - barrier_hi) * knockedOut(grid[j]);
                         Real c = (grid[j + 1] - grid[j]);
                         optvalues[j] = (a + b) / c;
                     }
