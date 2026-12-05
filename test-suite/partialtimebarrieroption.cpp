@@ -21,15 +21,21 @@
 #include "utilities.hpp"
 #include <ql/instruments/partialtimebarrieroption.hpp>
 #include <ql/instruments/vanillaoption.hpp>
+#include <ql/math/matrix.hpp>
 #include <ql/pricingengines/barrier/analyticpartialtimebarrieroptionengine.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
 #include <ql/quotes/simplequote.hpp>
 #include <ql/termstructures/volatility/equityfx/blackvariancecurve.hpp>
+#include <ql/termstructures/volatility/equityfx/blackvariancesurface.hpp>
 #include <ql/termstructures/yield/forwardcurve.hpp>
+#include <ql/time/calendars/nullcalendar.hpp>
 #include <ql/time/calendars/target.hpp>
 #include <ql/time/daycounters/actual360.hpp>
 #include <ql/time/daycounters/actual365fixed.hpp>
 #include <ql/utilities/dataformatters.hpp>
+#include <iterator>
+#include <utility>
+#include <vector>
 
 using namespace QuantLib;
 using namespace boost::unit_test_framework;
@@ -735,6 +741,302 @@ BOOST_AUTO_TEST_CASE(testAnalyticEngineWithCoverDateToday)
                           ExpectedErrorMessage("barrier touched"));
     BOOST_CHECK_EXCEPTION(price(Option::Put, Barrier::UpOut, PartialBarrier::EndB2, 110, 80), Error,
                           ExpectedErrorMessage("barrier touched"));
+}
+
+namespace
+{
+    // The contracts priced on each market below: every formula, both strikes against the barrier for EndB1, and the
+    // puts, which the engine prices as calls on the exchanged curves.
+    struct PartialTimeBarrierContract
+    {
+        Option::Type type;
+        Barrier::Type barrierType;
+        PartialBarrier::Range range;
+        Real strike, barrier;
+    };
+
+    const PartialTimeBarrierContract partialTimeBarrierContracts[] = {
+        {Option::Call, Barrier::DownOut, PartialBarrier::Start, 100, 90},
+        {Option::Call, Barrier::UpOut, PartialBarrier::Start, 100, 110},
+        {Option::Put, Barrier::DownOut, PartialBarrier::Start, 100, 90},
+        {Option::Put, Barrier::UpOut, PartialBarrier::Start, 100, 110},
+        {Option::Call, Barrier::DownIn, PartialBarrier::Start, 100, 90},
+        {Option::Put, Barrier::UpIn, PartialBarrier::Start, 100, 110},
+        {Option::Call, Barrier::UpOut, PartialBarrier::EndB1, 100, 110},
+        {Option::Call, Barrier::DownOut, PartialBarrier::EndB1, 100, 90},
+        {Option::Put, Barrier::DownOut, PartialBarrier::EndB1, 100, 90},
+        {Option::Put, Barrier::UpOut, PartialBarrier::EndB1, 100, 110},
+        {Option::Call, Barrier::DownOut, PartialBarrier::EndB2, 85, 90},
+        {Option::Call, Barrier::UpOut, PartialBarrier::EndB2, 100, 110},
+        {Option::Put, Barrier::DownOut, PartialBarrier::EndB2, 100, 90},
+        {Option::Put, Barrier::UpOut, PartialBarrier::EndB2, 120, 110}};
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticEngineOnTermStructures)
+{
+    BOOST_TEST_MESSAGE("Testing partial-time barrier options on curves and volatilities that aren't flat...");
+
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date cover = today + 182, exercise = today + 365;
+
+    // Each market's forward rates and forward variance are flat from today to the cover date and from there to the
+    // exercise, but not over both: the volatility rises or falls at the cover date, the risk-free or the dividend rate
+    // rises there, or all of them move. The drift per unit of variance is then constant over each span, where the
+    // formulas are exact. Values from the definition, integrated in mpmath at 40 digits by conditioning on the spot at
+    // the cover date, as in testAnalyticEngineAgainstDefinition, with each span's own drift and variance. The engine
+    // took flat rates and a flat volatility to the exercise, and missed them by up to 1.7.
+    const struct
+    {
+        Rate r1, r2, q1, q2;
+        Volatility vol1, vol2; // the Black volatilities to the cover date and to the exercise
+    } markets[] = {{0.05, 0.05, 0.02, 0.02, 0.15, 0.25},
+                   {0.05, 0.05, 0.02, 0.02, 0.22, 0.18},
+                   {0.01, 0.09, 0.02, 0.02, 0.20, 0.20},
+                   {0.03, 0.03, 0.00, 0.10, 0.20, 0.20},
+                   {0.08, 0.02, 0.10, 0.00, 0.15, 0.25}};
+    const Real values[][14] = {{9.552372192171, 4.479149753051, 4.435543565109, 6.321459776649, 1.571389735887,
+                                1.905377270805, 1.950551936728, 8.996476879203, 0.9259713656828, 5.911854049272,
+                                14.15067673296, 0.06582001130122, 0.1034219029819, 11.94606834062},
+                               {7.227822576529, 0.8414130612875, 0.6771581026264, 4.545307812120, 1.241740619936,
+                                1.027330503741, 5.225418256979, 8.364741068370, 3.144026658529, 5.486171584474,
+                                16.61644060298, 0.3005100956756, 0.3226203211272, 15.39932452050},
+                               {7.437823602387, 2.060430625950, 1.232513031495, 5.153694726577, 1.794602813405,
+                                1.171382947743, 3.566896399360, 8.513934514330, 2.513929132632, 5.917936900109,
+                                15.21552184528, 0.1926771027507, 0.1807585947400, 14.70313531895},
+                               {5.781219155194, 1.023146421266, 2.393019448405, 6.513457336144, 0.9431854502918,
+                                2.145587821721, 2.966170928240, 6.402999855444, 2.993815732745, 7.781440407975,
+                                12.62905100812, 0.1267141607913, 0.2691696931437, 17.41982472793},
+                               {7.701640051854, 4.540087354729, 4.360382438136, 7.753692192011, 1.764496209935,
+                                1.707231282520, 1.258863102029, 7.177207470570, 1.397187211450, 7.319928511165,
+                                11.45088270809, 0.07459324160109, 0.09084958314958, 14.58040071509}};
+
+    // forward rates of f1 to the cover date and f2 from there
+    auto curve = [&](Rate f1, Rate f2)
+    {
+        return Handle<YieldTermStructure>(ext::make_shared<ForwardCurve>(std::vector<Date>{today, cover, exercise},
+                                                                         std::vector<Rate>{f1, f1, f2}, dc));
+    };
+    for (Size i = 0; i < std::size(markets); ++i)
+    {
+        const auto& m = markets[i];
+        const auto process = ext::make_shared<BlackScholesMertonProcess>(
+            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), curve(m.q1, m.q2), curve(m.r1, m.r2),
+            Handle<BlackVolTermStructure>(ext::make_shared<BlackVarianceCurve>(
+                today, std::vector<Date>{cover, exercise}, std::vector<Volatility>{m.vol1, m.vol2}, dc)));
+        const auto engine = ext::make_shared<AnalyticPartialTimeBarrierOptionEngine>(process);
+        for (Size j = 0; j < std::size(partialTimeBarrierContracts); ++j)
+        {
+            const auto& c = partialTimeBarrierContracts[j];
+            PartialTimeBarrierOption option(c.barrierType, c.range, c.barrier, 0.0, cover,
+                                            ext::make_shared<PlainVanillaPayoff>(c.type, c.strike),
+                                            ext::make_shared<EuropeanExercise>(exercise));
+            option.setPricingEngine(engine);
+            BOOST_TEST_CONTEXT("market " << i << ": " << c.type << " " << c.barrierType << " at " << c.barrier
+                                         << ", range " << Integer(c.range) << ", strike " << c.strike)
+            {
+                BOOST_CHECK_SMALL(option.NPV() - values[i][j], 1.0e-10);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticEngineOnASmile)
+{
+    BOOST_TEST_MESSAGE("Testing partial-time barrier options on a volatility smile...");
+
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date cover = today + 182, exercise = today + 365;
+
+    // A volatility surface whose variances at the two dates, at each option's own strike, are the ones the definition
+    // takes, as in testAnalyticEngineOnTermStructures. A put is priced as a call struck at S^2 / K, but on its own
+    // strike's variances: the last three rows' strikes are away from the spot, where S^2 / K's volatilities differ.
+    // The engine read the volatility to the exercise, the put's at S^2 / K, and missed them by up to 0.98.
+    const std::vector<Real> strikes = {80, 85, 90, 95, 100, 105, 110, 115, 120, 125};
+    const Volatility vols[][2] = {{0.26, 0.28},   {0.24, 0.265}, {0.22, 0.25}, {0.20, 0.235}, {0.18, 0.22},
+                                  {0.185, 0.222}, {0.19, 0.225}, {0.20, 0.23}, {0.21, 0.235}, {0.22, 0.24}};
+    Matrix volMatrix(strikes.size(), 2);
+    for (Size i = 0; i < strikes.size(); ++i)
+    {
+        volMatrix[i][0] = vols[i][0];
+        volMatrix[i][1] = vols[i][1];
+    }
+    const auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.02, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)),
+        Handle<BlackVolTermStructure>(ext::make_shared<BlackVarianceSurface>(
+            today, NullCalendar(), std::vector<Date>{cover, exercise}, strikes, volMatrix, dc)));
+    const auto engine = ext::make_shared<AnalyticPartialTimeBarrierOptionEngine>(process);
+
+    const Real values[] = {8.353055985982, 2.653583219282,  2.532360086634,  5.419503573136, 1.632356400870,
+                           1.668983933112, 3.052899182672,  8.860855987294,  1.643834517350, 5.910929686992,
+                           15.86041121882, 0.1092568155727, 0.1542869156591, 13.99495304548};
+    std::vector<std::pair<PartialTimeBarrierContract, Real>> cases;
+    for (Size j = 0; j < std::size(partialTimeBarrierContracts); ++j)
+        cases.emplace_back(partialTimeBarrierContracts[j], values[j]);
+    cases.emplace_back(PartialTimeBarrierContract{Option::Put, Barrier::UpOut, PartialBarrier::Start, 90, 110},
+                       3.174501700239);
+    cases.emplace_back(PartialTimeBarrierContract{Option::Put, Barrier::UpOut, PartialBarrier::EndB1, 105, 110},
+                       7.762453682897);
+
+    for (const auto& [c, value] : cases)
+    {
+        PartialTimeBarrierOption option(c.barrierType, c.range, c.barrier, 0.0, cover,
+                                        ext::make_shared<PlainVanillaPayoff>(c.type, c.strike),
+                                        ext::make_shared<EuropeanExercise>(exercise));
+        option.setPricingEngine(engine);
+        BOOST_TEST_CONTEXT(c.type << " " << c.barrierType << " at " << c.barrier << ", range " << Integer(c.range)
+                                  << ", strike " << c.strike)
+        {
+            BOOST_CHECK_SMALL(option.NPV() - value, 1.0e-10);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticEngineWithLittleOrNoVarianceOverASpan)
+{
+    BOOST_TEST_MESSAGE("Testing partial-time barrier options with little or no variance over one of their spans...");
+
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date cover = today + 182, exercise = today + 365;
+    const Time t1 = dc.yearFraction(today, cover), t2 = dc.yearFraction(today, exercise);
+
+    // the variances v1 to the cover date and v2 to the exercise, on flat rates of 5% and dividends of 1%
+    auto price = [&](const PartialTimeBarrierContract& c, Real v1, Real v2, Rate r = 0.05, Rate q = 0.01)
+    {
+        const auto process = ext::make_shared<BlackScholesMertonProcess>(
+            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, q, dc)),
+            Handle<YieldTermStructure>(flatRate(today, r, dc)),
+            Handle<BlackVolTermStructure>(ext::make_shared<BlackVarianceCurve>(
+                today, std::vector<Date>{cover, exercise},
+                std::vector<Volatility>{std::sqrt(v1 / t1), std::sqrt(v2 / t2)}, dc, false)));
+        PartialTimeBarrierOption option(c.barrierType, c.range, c.barrier, 0.0, cover,
+                                        ext::make_shared<PlainVanillaPayoff>(c.type, c.strike),
+                                        ext::make_shared<EuropeanExercise>(exercise));
+        option.setPricingEngine(ext::make_shared<AnalyticPartialTimeBarrierOptionEngine>(process));
+        return option.NPV();
+    };
+    const PartialTimeBarrierContract contracts[] = {{Option::Call, Barrier::UpOut, PartialBarrier::Start, 100, 101},
+                                                    {Option::Call, Barrier::UpOut, PartialBarrier::Start, 100, 103},
+                                                    {Option::Call, Barrier::UpIn, PartialBarrier::Start, 100, 101},
+                                                    {Option::Put, Barrier::DownOut, PartialBarrier::Start, 100, 99},
+                                                    {Option::Call, Barrier::UpOut, PartialBarrier::EndB1, 100, 110},
+                                                    {Option::Call, Barrier::DownOut, PartialBarrier::EndB1, 95, 101},
+                                                    {Option::Put, Barrier::DownOut, PartialBarrier::EndB1, 100, 90},
+                                                    {Option::Call, Barrier::DownOut, PartialBarrier::EndB2, 95, 101},
+                                                    {Option::Call, Barrier::DownOut, PartialBarrier::EndB2, 85, 90},
+                                                    {Option::Put, Barrier::UpOut, PartialBarrier::EndB2, 120, 110},
+                                                    {Option::Call, Barrier::UpOut, PartialBarrier::EndB2, 100, 101}};
+
+    // Values from the definition, integrated in mpmath at 40 digits. With no variance to the cover date the spot there
+    // is its forward, 102.01: a Start window is hit or not by the forward's path, and an End window is a single-barrier
+    // knock-out from the forward over the window, EndB2 only from the barrier's far side.
+    const Real withoutToTheCover[] = {0.0,
+                                      9.826297782739,
+                                      9.826297782739,
+                                      5.944256857894,
+                                      0.09535154930088,
+                                      1.363074698937,
+                                      0.1789244114428,
+                                      1.363074698937,
+                                      15.05741069893,
+                                      9.537446487798,
+                                      0.0};
+    // With none over the window the spot follows its forward there, up 2.0%: an End window is passed where no barrier
+    // lies between the spot at the cover date and its forward at the exercise, from the barrier's far side for EndB2.
+    const Real withoutOverTheWindow[] = {0.001199056537619, 0.01577081963403, 7.621337988564,  0.0,
+                                         7.104135574421,    10.34607797285,   3.410855251974,  9.879189288077,
+                                         18.15454664636,    15.43007634755,   0.01316278620420};
+    for (Size i = 0; i < std::size(contracts); ++i)
+    {
+        const auto& c = contracts[i];
+        BOOST_TEST_CONTEXT(c.type << " " << c.barrierType << " at " << c.barrier << ", range " << Integer(c.range)
+                                  << ", strike " << c.strike)
+        {
+            BOOST_CHECK_SMALL(price(c, 0.0, 0.04 * t2) - withoutToTheCover[i], 1.0e-10);
+            BOOST_CHECK_SMALL(price(c, 0.04 * t1, 0.04 * t1) - withoutOverTheWindow[i], 1.0e-10);
+            // A variance to the exercise 2e-14 below the one to the cover date, as rounding can leave it, is none
+            // over the window.
+            BOOST_CHECK_SMALL(price(c, 0.04 * t1, 0.04 * t1 * (1.0 - 2.0e-14)) - withoutOverTheWindow[i], 1.0e-10);
+        }
+    }
+    // A variance that falls further is refused.
+    BOOST_CHECK_EXCEPTION(price(contracts[4], 0.04 * t1, 0.03 * t1), Error,
+                          ExpectedErrorMessage("is below the one to the cover date"));
+
+    // With no variance to the cover date and no carry, the forward there is the spot: an End window whose barrier is at
+    // the spot is hit at the cover date.
+    const PartialTimeBarrierContract atTheBarrier[] = {{Option::Call, Barrier::DownOut, PartialBarrier::EndB1, 95, 100},
+                                                       {Option::Call, Barrier::DownOut, PartialBarrier::EndB2, 95, 100},
+                                                       {Option::Put, Barrier::UpOut, PartialBarrier::EndB1, 105, 100}};
+    for (const auto& c : atTheBarrier)
+    {
+        BOOST_TEST_CONTEXT(c.type << " " << c.barrierType << " at " << c.barrier << ", range " << Integer(c.range))
+        {
+            BOOST_CHECK_SMALL(price(c, 0.0, 0.04 * t2, 0.03, 0.03), 1.0e-12);
+        }
+    }
+
+    // A little variance dv over an end window. With a carry over the window, the reflected terms are powers times
+    // bivariate normals whose logarithms grow as 1 / dv^2 and cancel. At 5% and 1% they hold at dv = 1e-9, 2.0e-8 off,
+    // where taking the window without its variance would be 1.3e-6 off; at 5e-11 and 1e-11 they would lose their
+    // digits, 4.3e-6 and 8e15 off, and the window is taken without its variance, 6.6e-8 and 1.3e-8 off. With no carry,
+    // at 3% and 3%, the drift per unit of variance is -1/2 however small dv is, and the terms hold: 2.1e-10 off at
+    // 1e-13, where the window without its variance would be 1.1e-5 off. Values from the definition, integrated in
+    // mpmath at 50 digits.
+    const PartialTimeBarrierContract endContracts[] = {
+        {Option::Call, Barrier::UpOut, PartialBarrier::EndB1, 100, 110},
+        {Option::Call, Barrier::DownOut, PartialBarrier::EndB1, 100, 90},
+        {Option::Put, Barrier::DownOut, PartialBarrier::EndB1, 100, 90},
+        {Option::Put, Barrier::UpOut, PartialBarrier::EndB1, 100, 110},
+        {Option::Call, Barrier::DownOut, PartialBarrier::EndB2, 85, 90},
+        {Option::Call, Barrier::UpOut, PartialBarrier::EndB2, 100, 110},
+        {Option::Put, Barrier::DownOut, PartialBarrier::EndB2, 100, 90},
+        {Option::Put, Barrier::UpOut, PartialBarrier::EndB2, 120, 110},
+        {Option::Call, Barrier::DownOut, PartialBarrier::EndB1, 95, 101},
+        {Option::Call, Barrier::DownOut, PartialBarrier::EndB2, 95, 101}};
+    const struct
+    {
+        Real dv;
+        Rate r, q;
+        Real values[10];
+    } littleVariance[] = {{1.0e-9,
+                           0.05,
+                           0.01,
+                           {7.104134260961, 7.622537176451, 3.410854710197, 3.740496251606, 18.15454631887,
+                            1.210039859981, 0.7819384710934, 15.43007585087, 10.34607702573, 9.879188749054}},
+                          {5.0e-11,
+                           0.05,
+                           0.01,
+                           {7.104135508748, 7.622537051669, 3.410855224885, 3.740496126824, 18.15454662999,
+                            1.210040459385, 0.7819387191481, 15.43007632271, 10.34607792550, 9.879189261125}},
+                          {1.0e-11,
+                           0.05,
+                           0.01,
+                           {7.104135561286, 7.622537046415, 3.410855246556, 3.740496121570, 18.15454664309,
+                            1.210040484623, 0.7819387295926, 15.43007634258, 10.34607796338, 9.879189282686}},
+                          {1.0e-13,
+                           0.03,
+                           0.03,
+                           {5.463096290723, 5.463106768119, 5.463095755995, 5.463106768119, 15.05974573549,
+                            1.110946238261, 1.325168041192, 19.33602882360, 8.099466286943, 7.603522143823}}};
+    for (const auto& l : littleVariance)
+    {
+        for (Size i = 0; i < std::size(endContracts); ++i)
+        {
+            const auto& c = endContracts[i];
+            BOOST_TEST_CONTEXT(c.type << " " << c.barrierType << " at " << c.barrier << ", range " << Integer(c.range)
+                                      << ", strike " << c.strike << ", dv " << l.dv << ", r " << l.r << ", q " << l.q)
+            {
+                BOOST_CHECK_SMALL(price(c, 0.04 * t1, 0.04 * t1 + l.dv, l.r, l.q) - l.values[i], 1.0e-7);
+            }
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
