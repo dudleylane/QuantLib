@@ -41,13 +41,10 @@ namespace QuantLib
         ext::shared_ptr<GeneralizedBlackScholesProcess> process_;
 
         Real strike(Option::Type optionType) const;
-        Time choosingTime() const;
-        Time putMaturity() const;
-        Time callMaturity() const;
-        Real variance(Time t) const;
+        Real variance(const Date& d) const;
 
-        DiscountFactor dividendDiscount(Time t) const;
-        DiscountFactor riskFreeDiscount(Time t) const;
+        DiscountFactor dividendDiscount(const Date& d) const;
+        DiscountFactor riskFreeDiscount(const Date& d) const;
 
         BlackScholesCalculator bsCalculator(Real spot, Option::Type optionType) const;
         Real criticalValue() const;

@@ -20,6 +20,7 @@
 #include <ql/exercise.hpp>
 #include <ql/math/distributions/bivariatenormaldistribution.hpp>
 #include <ql/pricingengines/barrier/analyticpartialtimebarrieroptionengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
 #include <cmath>
 #include <utility>
@@ -41,8 +42,12 @@ namespace QuantLib
     {
         Barrier::Type barrierType = arguments.barrierType;
         PartialBarrier::Range barrierRange = arguments.barrierRange;
-        Rate r = process->riskFreeRate()->zeroRate(residualTime(), Continuous, NoFrequency);
-        Rate q = process->dividendYield()->zeroRate(residualTime(), Continuous, NoFrequency);
+        // Each curve where its own day counter puts the exercise date, and per year of residualTime()'s, the risk-free
+        // curve's (#468).  A put's process has the two curves exchanged, so either may be on another day counter.
+        const Date& from = process_->riskFreeRate()->referenceDate();
+        Rate r = detail::zeroRateOnClock(process->riskFreeRate(), from, arguments.exercise->lastDate(), residualTime());
+        Rate q =
+            detail::zeroRateOnClock(process->dividendYield(), from, arguments.exercise->lastDate(), residualTime());
         Real barrier = arguments.barrier;
         Real strike = payoff->strike();
 
@@ -352,16 +357,28 @@ namespace QuantLib
         return process_->time(arguments_.coverEventDate);
     }
 
-    Volatility AnalyticPartialTimeBarrierOptionEngine::volatility(Time t, Real strike) const
+    // The volatility where its own day counter puts d, and per year of the risk-free curve's (#468).  At a cover date
+    // of today no span gives it per year, and only mu() reads it, beside b: it is then per year of the span to the
+    // exercise date.
+    Volatility AnalyticPartialTimeBarrierOptionEngine::volatility(const Date& d, Real strike) const
     {
-        return process_->blackVolatility()->blackVol(t, strike);
+        const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
+        const Date& from = process_->riskFreeRate()->referenceDate();
+        const Time t = process_->time(d);
+        if (t == 0.0)
+        {
+            const DayCounter dc = vol->dayCounter();
+            return vol->blackVol(dc.yearFraction(from, d), strike) *
+                   std::sqrt(detail::perYearOf(dc.yearFraction(from, arguments_.exercise->lastDate()), residualTime()));
+        }
+        return detail::blackVolOnClock(vol, from, d, strike, t);
     }
 
     Real AnalyticPartialTimeBarrierOptionEngine::f1(Real barrier, Real strike, Rate b) const
     {
         Real S = underlying();
         Real T = residualTime();
-        Real sigma = volatility(T, strike);
+        Real sigma = volatility(arguments_.exercise->lastDate(), strike);
         return (std::log(S / strike) + 2 * std::log(barrier / S) + (b + (std::pow(sigma, 2) / 2)) * T) /
                (sigma * std::sqrt(T));
     }
@@ -369,7 +386,7 @@ namespace QuantLib
     Real AnalyticPartialTimeBarrierOptionEngine::f2(Real barrier, Real strike, Rate b) const
     {
         Time T = residualTime();
-        return f1(barrier, strike, b) - volatility(T, strike) * std::sqrt(T);
+        return f1(barrier, strike, b) - volatility(arguments_.exercise->lastDate(), strike) * std::sqrt(T);
     }
 
     Real AnalyticPartialTimeBarrierOptionEngine::M(Real a, Real b, Real rho) const
@@ -397,42 +414,42 @@ namespace QuantLib
 
     Rate AnalyticPartialTimeBarrierOptionEngine::mu(Real strike, Rate b) const
     {
-        Volatility vol = volatility(coverEventTime(), strike);
+        Volatility vol = volatility(arguments_.coverEventDate, strike);
         return (b - (vol * vol) / 2) / (vol * vol);
     }
 
     Real AnalyticPartialTimeBarrierOptionEngine::d1(Real strike, Rate b) const
     {
         Time T2 = residualTime();
-        Volatility vol = volatility(T2, strike);
+        Volatility vol = volatility(arguments_.exercise->lastDate(), strike);
         return (std::log(underlying() / strike) + (b + vol * vol / 2) * T2) / (std::sqrt(T2) * vol);
     }
 
     Real AnalyticPartialTimeBarrierOptionEngine::d2(Real strike, Rate b) const
     {
         Time T2 = residualTime();
-        Volatility vol = volatility(T2, strike);
+        Volatility vol = volatility(arguments_.exercise->lastDate(), strike);
         return d1(strike, b) - vol * std::sqrt(T2);
     }
 
     Real AnalyticPartialTimeBarrierOptionEngine::e1(Real barrier, Real strike, Rate b) const
     {
         Time T1 = coverEventTime();
-        Volatility vol = volatility(T1, strike);
+        Volatility vol = volatility(arguments_.coverEventDate, strike);
         return (std::log(underlying() / barrier) + (b + vol * vol / 2) * T1) / (std::sqrt(T1) * vol);
     }
 
     Real AnalyticPartialTimeBarrierOptionEngine::e2(Real barrier, Real strike, Rate b) const
     {
         Time T1 = coverEventTime();
-        Volatility vol = volatility(T1, strike);
+        Volatility vol = volatility(arguments_.coverEventDate, strike);
         return e1(barrier, strike, b) - vol * std::sqrt(T1);
     }
 
     Real AnalyticPartialTimeBarrierOptionEngine::e3(Real barrier, Real strike, Rate b) const
     {
         Time T1 = coverEventTime();
-        Real vol = volatility(T1, strike);
+        Real vol = volatility(arguments_.coverEventDate, strike);
         // e1 + 2 ln(H/S) / (vol sqrt(T1)), with the logarithms added first: at T1 = 0 both terms are infinite.
         return (std::log(barrier / underlying()) + (b + vol * vol / 2) * T1) / (std::sqrt(T1) * vol);
     }
@@ -440,34 +457,34 @@ namespace QuantLib
     Real AnalyticPartialTimeBarrierOptionEngine::e4(Real barrier, Real strike, Rate b) const
     {
         Time t = coverEventTime();
-        return e3(barrier, strike, b) - volatility(t, strike) * std::sqrt(t);
+        return e3(barrier, strike, b) - volatility(arguments_.coverEventDate, strike) * std::sqrt(t);
     }
 
     Real AnalyticPartialTimeBarrierOptionEngine::g1(Real barrier, Real strike, Rate b) const
     {
         Time T2 = residualTime();
-        Volatility vol = volatility(T2, strike);
+        Volatility vol = volatility(arguments_.exercise->lastDate(), strike);
         return (std::log(underlying() / barrier) + (b + vol * vol / 2) * T2) / (std::sqrt(T2) * vol);
     }
 
     Real AnalyticPartialTimeBarrierOptionEngine::g2(Real barrier, Real strike, Rate b) const
     {
         Time T2 = residualTime();
-        Volatility vol = volatility(T2, strike);
+        Volatility vol = volatility(arguments_.exercise->lastDate(), strike);
         return g1(barrier, strike, b) - vol * std::sqrt(T2);
     }
 
     Real AnalyticPartialTimeBarrierOptionEngine::g3(Real barrier, Real strike, Rate b) const
     {
         Time T2 = residualTime();
-        Real vol = volatility(T2, strike);
+        Real vol = volatility(arguments_.exercise->lastDate(), strike);
         return g1(barrier, strike, b) + (2 * std::log(barrier / underlying()) / (vol * std::sqrt(T2)));
     }
 
     Real AnalyticPartialTimeBarrierOptionEngine::g4(Real barrier, Real strike, Rate b) const
     {
         Time T2 = residualTime();
-        Real vol = volatility(T2, strike);
+        Real vol = volatility(arguments_.exercise->lastDate(), strike);
         return g3(barrier, strike, b) - vol * std::sqrt(T2);
     }
 
@@ -479,7 +496,8 @@ namespace QuantLib
     // The formulas divide by the volatility. Without any, the underlying follows its forward.
     bool AnalyticPartialTimeBarrierOptionEngine::zeroVariance(Real strike) const
     {
-        return process_->blackVolatility()->blackVariance(residualTime(), strike) < QL_EPSILON;
+        return detail::blackVarianceOnClock(process_->blackVolatility(), process_->riskFreeRate()->referenceDate(),
+                                            arguments_.exercise->lastDate(), strike) < QL_EPSILON;
     }
 
     // The forward is monotonic, so over [from, to] it is lowest and highest at the ends.

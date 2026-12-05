@@ -59,7 +59,7 @@ namespace QuantLib
         Real underlying() const;
         Time residualTime() const;
         Time coverEventTime() const;
-        Volatility volatility(Time t, Real strike) const;
+        Volatility volatility(const Date& d, Real strike) const;
         Real M(Real a, Real b, Real rho) const;
         Real powerTimesM(Real power, Real logPower, Real a, Real b, Real rho) const;
         Real d1(Real strike, Rate b) const;

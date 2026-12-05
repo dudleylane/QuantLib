@@ -150,6 +150,7 @@ set(QL_TEST_SOURCES
     quantooption.cpp
     quotes.cpp
     rangeaccrual.cpp
+    riskfreeclock.cpp
     riskneutraldensitycalculator.cpp
     riskstats.cpp
     rngtraits.cpp

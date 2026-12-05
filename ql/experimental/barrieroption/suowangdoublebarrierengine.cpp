@@ -22,6 +22,7 @@
 #include <ql/instruments/europeanoption.hpp>
 #include <ql/pricingengines/barrier/analyticdoublebarrierbinaryengine.hpp>
 #include <ql/pricingengines/barrier/analyticdoublebarrierengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
 #include <cmath>
 #include <utility>
@@ -166,9 +167,12 @@ namespace QuantLib
         return process_->time(arguments_.exercise->lastDate());
     }
 
+    // The volatility and the dividend curve are read where their own day counters put the exercise date, and per
+    // year of residualTime()'s, the risk-free curve's (#468).
     Volatility SuoWangDoubleBarrierEngine::volatility() const
     {
-        return process_->blackVolatility()->blackVol(residualTime(), strike());
+        return detail::blackVolOnClock(process_->blackVolatility(), process_->riskFreeRate()->referenceDate(),
+                                       arguments_.exercise->lastDate(), strike(), residualTime());
     }
 
     Rate SuoWangDoubleBarrierEngine::riskFreeRate() const
@@ -183,12 +187,14 @@ namespace QuantLib
 
     Rate SuoWangDoubleBarrierEngine::dividendYield() const
     {
-        return process_->dividendYield()->zeroRate(residualTime(), Continuous, NoFrequency);
+        return detail::zeroRateOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
+                                       arguments_.exercise->lastDate(), residualTime());
     }
 
     DiscountFactor SuoWangDoubleBarrierEngine::dividendDiscount() const
     {
-        return process_->dividendYield()->discount(residualTime());
+        return detail::discountOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
+                                       arguments_.exercise->lastDate());
     }
 
 }

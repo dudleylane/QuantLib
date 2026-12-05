@@ -2286,8 +2286,8 @@ BOOST_AUTO_TEST_CASE(testVannaVolgaRebate)
 
     // On a flat smile the adjustment is 0, so the engine gives AnalyticBarrierEngine's values, rebate
     // included.  The curves are on Actual365Fixed, the volatility's day counter: on others
-    // AnalyticBarrierEngine's drift depends on their day counters (#469), and until #211 the engine
-    // took the vanilla to the quotes' maturity read on them.  The parent gave 8.0665, 2.3841, 0 and
+    // AnalyticBarrierEngine's drift depended on their day counters until #469, and until #211 the
+    // engine took the vanilla to the quotes' maturity read on them.  The parent gave 8.0665, 2.3841, 0 and
     // 10.4506 here, against 10.9505, 2.3841, 2.3084 and 11.0247.
     {
         const DayCounter dc = Actual365Fixed();
@@ -2398,7 +2398,9 @@ BOOST_AUTO_TEST_CASE(testVannaVolgaTimedToTheExerciseDate)
     // the vanilla is AnalyticEuropeanEngine's at the smile's volatility at the strike, markets whose curves count days
     // differently but discount alike give the same "VanillaPrice" and "lambda", and the price doesn't depend on the
     // quotes' maturity.  The parent's vanilla was up to 9.7e-4 off across the markets and 8.7e-4 off
-    // AnalyticEuropeanEngine, relatively, and its price up to 3.5e-2 off across the quotes' maturities.
+    // AnalyticEuropeanEngine, relatively, and its price up to 3.5e-2 off across the quotes' maturities.  Since
+    // AnalyticBarrierEngine takes the volatility and the foreign curve per year of the domestic curve's day counter
+    // (#469), the markets give the same price too: to 1.3e-10, relatively.  It was up to 1.4e-3 off across them.
     const Date today(10, November, 2026);
     Settings::instance().evaluationDate() = today;
     const Handle<Quote> spot(ext::make_shared<SimpleQuote>(1.30265));
@@ -2434,7 +2436,8 @@ BOOST_AUTO_TEST_CASE(testVannaVolgaTimedToTheExerciseDate)
         {
             BarrierOption option(type, barrier, 0.0, payoff, exercise);
             option.setPricingEngine(engine(t, curve(r, Actual365Fixed()), curve(q, Actual365Fixed())));
-            const Real vanilla = option.result<Real>("VanillaPrice"), lambda = option.result<Real>("lambda");
+            const Real vanilla = option.result<Real>("VanillaPrice"), lambda = option.result<Real>("lambda"),
+                       price = option.NPV();
             for (const auto& [domestic, foreign] : markets)
             {
                 BOOST_TEST_CONTEXT(type << " call, " << days << " days, the domestic curve on " << domestic.name()
@@ -2443,6 +2446,7 @@ BOOST_AUTO_TEST_CASE(testVannaVolgaTimedToTheExerciseDate)
                     const Handle<YieldTermStructure> rTS = curve(r, domestic), qTS = curve(q, foreign);
                     option.setPricingEngine(engine(t, rTS, qTS));
                     const Real npv = option.NPV();
+                    BOOST_CHECK_CLOSE_FRACTION(npv, price, 1.0e-8);
                     BOOST_CHECK_CLOSE_FRACTION(option.result<Real>("VanillaPrice"), vanilla, 1.0e-12);
                     BOOST_CHECK_CLOSE_FRACTION(option.result<Real>("lambda"), lambda, 1.0e-12);
 

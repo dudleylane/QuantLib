@@ -29,6 +29,7 @@
 #include <ql/math/solvers1d/newton.hpp>
 #include <ql/math/solvers1d/ridder.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/qdplusamericanengine.hpp>
 #include <ql/utilities/null.hpp>
 #include <algorithm>
@@ -191,7 +192,9 @@ namespace QuantLib
         const Real K = payoff->strike();
         const Rate r = -std::log(process_->riskFreeRate()->discount(maturity)) / T;
         const Rate q = -std::log(process_->dividendYield()->discount(maturity)) / T;
-        const Volatility vol = process_->blackVolatility()->blackVol(T, K);
+        // per year of T's day counter, the risk-free curve's, as r and q are (#468)
+        const Volatility vol = detail::blackVolOnClock(process_->blackVolatility(),
+                                                       process_->riskFreeRate()->referenceDate(), maturity, K, T);
 
         QL_REQUIRE(S >= 0, "zero or positive underlying value is required");
         QL_REQUIRE(K >= 0, "zero or positive strike is required");

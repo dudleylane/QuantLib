@@ -151,6 +151,7 @@ QL_TEST_SRCS = \
 	quantooption.cpp \
 	quotes.cpp \
 	rangeaccrual.cpp \
+	riskfreeclock.cpp \
 	riskneutraldensitycalculator.cpp \
 	riskstats.cpp \
 	rngtraits.cpp \

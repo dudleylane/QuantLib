@@ -21,6 +21,7 @@
 #include <ql/math/distributions/bivariatenormaldistribution.hpp>
 #include <ql/math/distributions/normaldistribution.hpp>
 #include <ql/pricingengines/exotic/analyticholderextensibleoptionengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -52,18 +53,18 @@ namespace QuantLib
         Real S = process_->x0();
         Real X1 = strike();
         Real X2 = arguments_.secondStrike;
-        Time T2 = secondExpiryTime();
-        Time t1 = firstExpiryTime();
+        const Date secondExpiry = arguments_.secondExpiryDate;
+        const Date firstExpiry = arguments_.exercise->lastDate();
         Real A = arguments_.premium;
-        Real variance1 = variance(t1);
-        Real variance2 = variance(T2);
+        Real variance1 = variance(firstExpiry);
+        Real variance2 = variance(secondExpiry);
 
         // calculate dividend discount factor assuming continuous compounding (e^-rt)
-        DiscountFactor growth = dividendDiscount(t1);
+        DiscountFactor growth = dividendDiscount(firstExpiry);
         // calculate payoff discount factor assuming continuous compounding
-        DiscountFactor discount = riskFreeDiscount(t1);
-        DiscountFactor growth2 = dividendDiscount(T2);
-        DiscountFactor discount2 = riskFreeDiscount(T2);
+        DiscountFactor discount = riskFreeDiscount(firstExpiry);
+        DiscountFactor growth2 = dividendDiscount(secondExpiry);
+        DiscountFactor discount2 = riskFreeDiscount(secondExpiry);
 
         // With no variance to speak of before the first expiry, the spot there is known, and so is the choice.
         if (variance1 < QL_EPSILON * QL_EPSILON)
@@ -160,13 +161,14 @@ namespace QuantLib
 
     BlackScholesCalculator AnalyticHolderExtensibleOptionEngine::bsCalculator(Real spot, Option::Type optionType) const
     {
-        Time T2 = secondExpiryTime();
-        Time t1 = firstExpiryTime();
+        const Date secondExpiry = arguments_.secondExpiryDate;
+        const Date firstExpiry = arguments_.exercise->lastDate();
 
         // What's left after the first expiry, forward from there.
         return {ext::make_shared<PlainVanillaPayoff>(optionType, arguments_.secondStrike), spot,
-                dividendDiscount(T2) / dividendDiscount(t1), std::sqrt(variance(T2) - variance(t1)),
-                riskFreeDiscount(T2) / riskFreeDiscount(t1)};
+                dividendDiscount(secondExpiry) / dividendDiscount(firstExpiry),
+                std::sqrt(variance(secondExpiry) - variance(firstExpiry)),
+                riskFreeDiscount(secondExpiry) / riskFreeDiscount(firstExpiry)};
     }
 
     Real AnalyticHolderExtensibleOptionEngine::M2(Real a, Real b, Real d, Real rho) const
@@ -192,29 +194,22 @@ namespace QuantLib
         return payoff->strike();
     }
 
-    Time AnalyticHolderExtensibleOptionEngine::firstExpiryTime() const
+    // The volatility and the dividend curve are read where their own day counters put each date, from the risk-free
+    // curve's reference date, as the risk-free curve is (#468).
+    Real AnalyticHolderExtensibleOptionEngine::variance(const Date& d) const
     {
-        return process_->time(arguments_.exercise->lastDate());
+        return detail::blackVarianceOnClock(process_->blackVolatility(), process_->riskFreeRate()->referenceDate(), d,
+                                            strike());
     }
 
-    Time AnalyticHolderExtensibleOptionEngine::secondExpiryTime() const
+    DiscountFactor AnalyticHolderExtensibleOptionEngine::dividendDiscount(const Date& d) const
     {
-        return process_->time(arguments_.secondExpiryDate);
+        return detail::discountOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(), d);
     }
 
-    Real AnalyticHolderExtensibleOptionEngine::variance(Time t) const
+    DiscountFactor AnalyticHolderExtensibleOptionEngine::riskFreeDiscount(const Date& d) const
     {
-        return process_->blackVolatility()->blackVariance(t, strike());
-    }
-
-    DiscountFactor AnalyticHolderExtensibleOptionEngine::dividendDiscount(Time t) const
-    {
-        return process_->dividendYield()->discount(t);
-    }
-
-    DiscountFactor AnalyticHolderExtensibleOptionEngine::riskFreeDiscount(Time t) const
-    {
-        return process_->riskFreeRate()->discount(t);
+        return process_->riskFreeRate()->discount(process_->time(d));
     }
 
 }
