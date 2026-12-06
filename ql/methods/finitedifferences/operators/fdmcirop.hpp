@@ -57,6 +57,9 @@ namespace QuantLib
         const ext::shared_ptr<YieldTermStructure> qTS_;
         const Real strike_;
         const ext::shared_ptr<BlackVolTermStructure> sigma1_;
+        // the Black-Scholes process's maps from its risk-free curve's time to the dividend curve's and the
+        // volatility's (#520)
+        const detail::ClockMap dividendClock_, volatilityClock_;
     };
 
     class FdmCIRRatesPart
@@ -91,6 +94,8 @@ namespace QuantLib
         const ext::shared_ptr<FdmMesher> mesher_;
         const ext::shared_ptr<BlackVolTermStructure> sigma1_;
         const Real strike_;
+        // the Black-Scholes process's map from its risk-free curve's time to the volatility's (#520)
+        const detail::ClockMap volatilityClock_;
     };
 
 

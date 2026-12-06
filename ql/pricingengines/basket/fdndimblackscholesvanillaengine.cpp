@@ -53,6 +53,10 @@ namespace QuantLib
               v_(vols * vols), qTS_(std::move(qTS)), rTS_(std::move(rTS)), Q_(std::move(Q)), l_(std::move(l)),
               cachedT_(Null<Real>()), qf_(n_)
             {
+                // the solver's time is the risk-free curve's; each dividend curve is read at its own time of the
+                // same date (#520)
+                for (const auto& q : qTS_)
+                    dividendClocks_.emplace_back(rTS_->dayCounter(), rTS_->referenceDate(), q->dayCounter());
             }
 
             Real innerValue(const FdmLinearOpIterator& iter, Time t) override
@@ -61,7 +65,7 @@ namespace QuantLib
                 {
                     rf_ = rTS_->discount(t);
                     for (Size i = 0; i < n_; ++i)
-                        qf_[i] = qTS_[i]->discount(t);
+                        qf_[i] = qTS_[i]->discount(dividendClocks_[i](t));
                 }
                 Array x(n_);
                 for (Size i = 0; i < n_; ++i)
@@ -85,6 +89,7 @@ namespace QuantLib
             Time cachedT_;
             Array qf_;
             DiscountFactor rf_;
+            std::vector<ClockMap> dividendClocks_;
         };
     }
 

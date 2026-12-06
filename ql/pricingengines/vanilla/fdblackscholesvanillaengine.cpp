@@ -129,9 +129,11 @@ namespace QuantLib
 
                 QL_REQUIRE(quantoHelper_ == nullptr, "Escrowed dividend model is not supported for Quanto-Options");
 
+                // the dividend curve at its own times of the dates of the solver's times (#520)
                 escrowedDivAdj = ext::make_shared<EscrowedDividendAdjustment>(
                     dividends_, process_->riskFreeRate(), process_->dividendYield(),
-                    [&](Date d) { return process_->time(d); }, maturity);
+                    [&](Date d) { return process_->time(d); }, maturity,
+                    [clock = process_->dividendClock()](Time t) { return clock(t); });
 
                 spotAdjustment = escrowedDivAdj->dividendAdjustment(process_->time(settlementDate));
 

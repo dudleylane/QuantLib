@@ -36,6 +36,11 @@
 namespace QuantLib
 {
 
+    /*! The solver's times are the process's risk-free curve's, or, given \p riskFreeClock, another curve's that it
+        maps to the process's risk-free curve's time, as the two-asset operator steps its second asset on the first
+        one's time (#520).  The curves and the volatility are read between their own times of the dates of a step's
+        two times, per unit of the solver's time.
+    */
     class FdmBlackScholesOp : public FdmLinearOpComposite
     {
       public:
@@ -45,7 +50,8 @@ namespace QuantLib
                           bool localVol = false,
                           Real illegalLocalVolOverwrite = -Null<Real>(),
                           Size direction = 0,
-                          ext::shared_ptr<FdmQuantoHelper> quantoHelper = ext::shared_ptr<FdmQuantoHelper>());
+                          ext::shared_ptr<FdmQuantoHelper> quantoHelper = ext::shared_ptr<FdmQuantoHelper>(),
+                          detail::ClockMap riskFreeClock = detail::ClockMap());
 
         Size size() const override;
         void setTime(Time t1, Time t2) override;
@@ -71,6 +77,11 @@ namespace QuantLib
         const Real illegalLocalVolOverwrite_;
         const Size direction_;
         const ext::shared_ptr<FdmQuantoHelper> quantoHelper_;
+        // the process's maps from the risk-free curve's time to the dividend curve's, the Black volatility's and
+        // the local volatility's (#520)
+        const detail::ClockMap dividendClock_, volatilityClock_, localVolClock_;
+        // the map from the solver's time to the process's risk-free curve's; the identity where they are the same
+        const detail::ClockMap riskFreeClock_;
     };
 }
 

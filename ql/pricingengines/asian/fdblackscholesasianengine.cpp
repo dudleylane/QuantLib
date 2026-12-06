@@ -66,7 +66,10 @@ namespace QuantLib
             (arguments_.runningAccumulator == 0) ? spot : arguments_.runningAccumulator / arguments_.pastFixings;
 
         const Real normInvEps = InverseCumulativeNormal()(1 - 0.0001);
-        const Real sigmaSqrtT = process_->blackVolatility()->blackVol(maturity, payoff->strike()) * std::sqrt(maturity);
+        // the volatility at its own time of the maturity's date (#520)
+        const Time volatilityMaturity = process_->volatilityClock()(maturity);
+        const Real sigmaSqrtT =
+            process_->blackVolatility()->blackVol(volatilityMaturity, payoff->strike()) * std::sqrt(volatilityMaturity);
         const Real r = sigmaSqrtT * normInvEps;
 
         Real xMin = std::min(std::log(avg) - 0.25 * r, std::log(spot) - 1.5 * r);

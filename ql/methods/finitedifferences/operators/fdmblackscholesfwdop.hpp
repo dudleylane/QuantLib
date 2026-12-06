@@ -67,6 +67,9 @@ namespace QuantLib
         const Real strike_;
         const Real illegalLocalVolOverwrite_;
         const Size direction_;
+        // the process's maps from the risk-free curve's time to the dividend curve's, the Black volatility's and
+        // the local volatility's (#520)
+        const detail::ClockMap dividendClock_, volatilityClock_, localVolClock_;
     };
 }
 

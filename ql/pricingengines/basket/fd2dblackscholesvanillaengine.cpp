@@ -59,9 +59,10 @@ namespace QuantLib
                                                                          Null<Real>(), 0.0001, 1.5,
                                                                          std::pair<Real, Real>(p1_->x0(), 0.1)));
 
-        const ext::shared_ptr<Fdm1dMesher> em2(new FdmBlackScholesMesher(yGrid_, p2_, maturity, p2_->x0(), Null<Real>(),
-                                                                         Null<Real>(), 0.0001, 1.5,
-                                                                         std::pair<Real, Real>(p2_->x0(), 0.1)));
+        // the second asset's grid spans its distribution to the expiry at its own risk-free time of it (#520)
+        const ext::shared_ptr<Fdm1dMesher> em2(
+            new FdmBlackScholesMesher(yGrid_, p2_, p2_->time(arguments_.exercise->lastDate()), p2_->x0(), Null<Real>(),
+                                      Null<Real>(), 0.0001, 1.5, std::pair<Real, Real>(p2_->x0(), 0.1)));
 
         const ext::shared_ptr<FdmMesher> mesher(new FdmMesherComposite(em1, em2));
 

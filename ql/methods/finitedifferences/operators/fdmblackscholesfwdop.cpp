@@ -38,17 +38,23 @@ namespace QuantLib
       localVol_((localVol) ? bsProcess->localVolatility().currentLink() : ext::shared_ptr<LocalVolTermStructure>()),
       x_((localVol) ? Array(Exp(mesher->locations(direction))) : Array()), dxMap_(FirstDerivativeOp(direction, mesher)),
       dxxMap_(SecondDerivativeOp(direction, mesher)), mapT_(direction, mesher), strike_(strike),
-      illegalLocalVolOverwrite_(illegalLocalVolOverwrite), direction_(direction)
+      illegalLocalVolOverwrite_(illegalLocalVolOverwrite), direction_(direction),
+      dividendClock_(bsProcess->dividendClock()), volatilityClock_(bsProcess->volatilityClock()),
+      localVolClock_((localVol) ? bsProcess->localVolClock() : detail::ClockMap())
     {
     }
 
     void FdmBlackScholesFwdOp::setTime(Time t1, Time t2)
     {
+        // read as FdmBlackScholesOp reads them (#520)
         const Rate r = rTS_->forwardRate(t1, t2, Continuous).rate();
-        const Rate q = qTS_->forwardRate(t1, t2, Continuous).rate();
+        const Rate q =
+            qTS_->forwardRate(dividendClock_(t1), dividendClock_(t2), Continuous).rate() * dividendClock_.slope(t1, t2);
 
         if (localVol_ != nullptr)
         {
+            const Time s = 0.5 * (localVolClock_(t1) + localVolClock_(t2));
+            const Real perUnit = localVolClock_.slope(t1, t2);
             Array v(mesher_->layout()->size());
             for (const auto& iter : *mesher_->layout())
             {
@@ -56,17 +62,17 @@ namespace QuantLib
 
                 if (illegalLocalVolOverwrite_ < 0.0)
                 {
-                    v[i] = squared(localVol_->localVol(0.5 * (t1 + t2), x_[i], true));
+                    v[i] = squared(localVol_->localVol(s, x_[i], true)) * perUnit;
                 }
                 else
                 {
                     try
                     {
-                        v[i] = squared(localVol_->localVol(0.5 * (t1 + t2), x_[i], true));
+                        v[i] = squared(localVol_->localVol(s, x_[i], true)) * perUnit;
                     }
                     catch (Error&)
                     {
-                        v[i] = squared(illegalLocalVolOverwrite_);
+                        v[i] = squared(illegalLocalVolOverwrite_) * perUnit;
                     }
                 }
             }
@@ -74,7 +80,8 @@ namespace QuantLib
         }
         else
         {
-            const Real v = volTS_->blackForwardVariance(t1, t2, strike_) / (t2 - t1);
+            const Real v =
+                volTS_->blackForwardVariance(volatilityClock_(t1), volatilityClock_(t2), strike_) / (t2 - t1);
             mapT_.axpyb(Array(1, -r + q + 0.5 * v), dxMap_, dxxMap_.mult(0.5 * Array(mesher_->layout()->size(), v)),
                         Array(1, 0.0));
         }

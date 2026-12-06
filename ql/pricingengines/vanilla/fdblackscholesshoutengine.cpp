@@ -62,9 +62,10 @@ namespace QuantLib
         const Time maturity = process_->time(exerciseDate);
         const Date settlementDate = process_->riskFreeRate()->referenceDate();
 
+        // the dividend curve and the volatility are read at their own times of the dates of the solver's times (#520)
         const auto escrowedDividendAdj = ext::make_shared<EscrowedDividendAdjustment>(
             dividends_, process_->riskFreeRate(), process_->dividendYield(), [&](Date d) { return process_->time(d); },
-            maturity);
+            maturity, [clock = process_->dividendClock()](Time t) { return clock(t); });
 
         const Real divAdj = escrowedDividendAdj->dividendAdjustment(process_->time(settlementDate));
 
@@ -82,7 +83,8 @@ namespace QuantLib
             divAdj));
 
         const auto innerValuecalculator = ext::make_shared<FdmShoutLogInnerValueCalculator>(
-            process_->blackVolatility(), escrowedDividendAdj, maturity, payoff, mesher, 0);
+            process_->blackVolatility(), escrowedDividendAdj, maturity, payoff, mesher, 0,
+            [clock = process_->volatilityClock()](Time t) { return clock(t); });
 
         DividendSchedule zeroDividendSchedule = DividendSchedule();
         for (const auto& cf : dividends_)

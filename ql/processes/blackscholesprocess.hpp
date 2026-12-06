@@ -71,6 +71,10 @@ namespace QuantLib
                 a whole day: the other day counter's time of that day per unit of the first one's
             */
             Real slope(Time t) const;
+            /*! the other day counter's time between the dates of \p t1 and \p t2 per unit of the first one's, the
+                slope on the day that holds \p t1 where they are equal; 1 where the map is the identity
+            */
+            Real slope(Time t1, Time t2) const;
 
           private:
             enum Kind
@@ -171,6 +175,14 @@ namespace QuantLib
             has relinked it since, or if extrapolation has been enabled on it.
         */
         const Handle<LocalVolTermStructure>& localVolatility() const;
+        /*! The maps from the risk-free curve's time of a date to the dividend curve's, the Black volatility's and
+            the local volatility's time of the same date (#520), set at the first call after each notification of
+            this process. The process reads each structure through its map, and so do the finite-difference
+            operators and meshers built on it.
+        */
+        const detail::ClockMap& dividendClock() const;
+        const detail::ClockMap& volatilityClock() const;
+        const detail::ClockMap& localVolClock() const;
         //@}
       private:
         Handle<Quote> x0_;
@@ -193,9 +205,6 @@ namespace QuantLib
         mutable detail::ClockMap dividendClock_, volatilityClock_, localVolClock_;
         mutable bool clocksUpdated_ = false;
         void updateClocks() const;
-        const detail::ClockMap& dividendClock() const;
-        const detail::ClockMap& volatilityClock() const;
-        const detail::ClockMap& localVolClock() const;
         // the logarithm of the dividend curve's discount at t1 over the one at t2, between their dates
         Real dividendLogGrowth(Time t1, Time t2) const;
     };

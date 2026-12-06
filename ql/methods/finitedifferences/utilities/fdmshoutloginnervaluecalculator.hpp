@@ -26,6 +26,7 @@
 
 #include <ql/methods/finitedifferences/utilities/escroweddividendadjustment.hpp>
 #include <ql/methods/finitedifferences/utilities/fdminnervaluecalculator.hpp>
+#include <functional>
 
 namespace QuantLib
 {
@@ -37,12 +38,17 @@ namespace QuantLib
     class FdmShoutLogInnerValueCalculator : public FdmInnerValueCalculator
     {
       public:
+        /*! \p toVolatilityTime takes a solver time to the Black volatility's time of the same date; without one,
+            the volatility is read at the solver's times. The dividend curve is read at the escrowed dividend
+            adjustment's dividend times (#520).
+        */
         FdmShoutLogInnerValueCalculator(Handle<BlackVolTermStructure> blackVolatility,
                                         ext::shared_ptr<EscrowedDividendAdjustment> escrowedDividendAdj,
                                         Time maturity,
                                         ext::shared_ptr<PlainVanillaPayoff> payoff,
                                         ext::shared_ptr<FdmMesher> mesher,
-                                        Size direction);
+                                        Size direction,
+                                        std::function<Time(Time)> toVolatilityTime = {});
 
         Real innerValue(const FdmLinearOpIterator& iter, Time t) override;
         Real avgInnerValue(const FdmLinearOpIterator& iter, Time t) override;
@@ -54,6 +60,7 @@ namespace QuantLib
         const ext::shared_ptr<PlainVanillaPayoff> payoff_;
         const ext::shared_ptr<FdmMesher> mesher_;
         const Size direction_;
+        const std::function<Time(Time)> toVolatilityTime_;
     };
 }
 
