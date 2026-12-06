@@ -98,6 +98,7 @@
 #include <ql/quotes/simplequote.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
 #include <ql/termstructures/volatility/equityfx/blackvariancecurve.hpp>
+#include <ql/termstructures/volatility/equityfx/localconstantvol.hpp>
 #include <ql/termstructures/volatility/equityfx/localvoltermstructure.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
 #include <ql/time/calendars/nullcalendar.hpp>
@@ -1032,7 +1033,10 @@ BOOST_AUTO_TEST_CASE(testAsianEnginesOnEveryClock)
     // volatility and the dividend yield per year of theirs over the risk-free curve's time (#519).  On these markets
     // their prices were up to 4.3e-3, 3.8e-3 and 9.6e-3 apart, relatively, 2.3e-2, 2.3e-2 and 9.4e-3 at zero
     // volatility, and their sensitivities up to 1.9e-2.  The discrete engine's theta comes from blackScholesTheta,
-    // which takes each rate per year of its own day counter (#524), and isn't checked here.
+    // which took each rate per year of its own day counter: up to 6.6e-3 apart (#524).  It now takes them per year of
+    // the volatility's, as the engine's rates are.  It takes the curves' zero rates at time 0, from their discounts
+    // over 0.0001 years, which on these curves are from 2.6e-12 to 3.4e-11 off each curve's rate, relatively, by its
+    // day counter: so the theta moves by up to 1.2e-11 from one market to another, and is checked to 1e-10.
     Settings::instance().evaluationDate() = Date(10, November, 2026);
     const Date today = Settings::instance().evaluationDate();
     std::vector<Date> fixings;
@@ -1092,8 +1096,8 @@ BOOST_AUTO_TEST_CASE(testAsianEnginesOnEveryClock)
             for (const auto& [what, result, unit] : sensitivities)
             {
                 checkOnEveryClock("continuous geometric average's " + what, continuous(result), 0.20, unit);
-                if (what != "theta")
-                    checkOnEveryClock("discrete geometric average's " + what, discrete(result), 0.20, unit);
+                checkOnEveryClock("discrete geometric average's " + what, discrete(result), 0.20, unit,
+                                  what == "theta" ? 1.0e-10 : 1.0e-12);
             }
         }
     }
@@ -1370,6 +1374,34 @@ namespace
         return pricers;
     }
 
+    // Every binomial vanilla engine's theta, European and American.
+    std::vector<std::pair<std::string, ClockPricer>> binomialThetaPricers()
+    {
+        std::vector<std::pair<std::string, ClockPricer>> pricers;
+        for (Option::Type type : {Option::Call, Option::Put})
+        {
+            for (bool american : {false, true})
+            {
+                const std::string option = std::string(american ? "American " : "European ") +
+                                           (type == Option::Call ? "call" : "put") + " at 100, 101 steps, ";
+                const auto theta = &OneAssetOption::theta;
+                pricers.emplace_back(option + "Cox-Ross-Rubinstein's theta",
+                                     binomialClockPricer<CoxRossRubinstein>(type, american, 101, theta));
+                pricers.emplace_back(option + "Jarrow-Rudd's theta",
+                                     binomialClockPricer<JarrowRudd>(type, american, 101, theta));
+                pricers.emplace_back(option + "additive EQP's theta",
+                                     binomialClockPricer<AdditiveEQPBinomialTree>(type, american, 101, theta));
+                pricers.emplace_back(option + "Trigeorgis's theta",
+                                     binomialClockPricer<Trigeorgis>(type, american, 101, theta));
+                pricers.emplace_back(option + "Tian's theta", binomialClockPricer<Tian>(type, american, 101, theta));
+                pricers.emplace_back(option + "Leisen-Reimer's theta",
+                                     binomialClockPricer<LeisenReimer>(type, american, 101, theta));
+                pricers.emplace_back(option + "Joshi's theta", binomialClockPricer<Joshi4>(type, american, 101, theta));
+            }
+        }
+        return pricers;
+    }
+
 }
 
 BOOST_AUTO_TEST_CASE(testBinomialEnginesOnEveryClock)
@@ -1379,15 +1411,19 @@ BOOST_AUTO_TEST_CASE(testBinomialEnginesOnEveryClock)
     // The binomial engines build a flat process from the dividend yield and the volatility to the expiry, each per
     // year of its own day counter, and run their tree on the risk-free curve's time, so the tree took the dividend
     // yield and the variance over another span than the expiry's (#520): on these markets their values were up to
-    // 1.4 % apart, relatively.  They now take both per year of the risk-free curve's day counter.  The
-    // theta comes from blackScholesTheta, which takes each rate per year of its own day counter (#524), and isn't
-    // checked here.  A tree takes its drift from the process's forward rates over 0.0001 years, whose rounding moves
-    // its values by up to 1.0e-11 from one market to another where the risk-free curve counts days otherwise, as from
-    // a market on Actual365Fixed to the same one on Actual360, where nothing is mapped; so they are checked to 1e-10.
+    // 1.4 % apart, relatively.  They now take both per year of the risk-free curve's day counter.  The vanilla
+    // engines' theta comes from blackScholesTheta, which took each rate per year of its own day counter: up to 1.4 %
+    // apart (#524).  It now takes them per year of the volatility's, as AnalyticEuropeanEngine's theta is.  A tree
+    // takes its drift from the process's forward rates over 0.0001 years, whose rounding moves its values by up to
+    // 1.0e-11 from one market to another where the risk-free curve counts days otherwise, as from a market on
+    // Actual365Fixed to the same one on Actual360, where nothing is mapped, and the theta takes the curves' zero rates
+    // at time 0 from their discounts over 0.0001 years too; so they are checked to 1e-10.
     Settings::instance().evaluationDate() = Date(10, November, 2026);
 
     for (const auto& [name, price] : binomialClockPricers())
         checkOnEveryClock(name, price, 0.20, ClockUnit::Price, 1.0e-10);
+    for (const auto& [name, theta] : binomialThetaPricers())
+        checkOnEveryClock(name, theta, 0.20, ClockUnit::Price, 1.0e-10);
 }
 
 BOOST_AUTO_TEST_CASE(testMonteCarloEnginesOnEveryClock, *precondition(if_speed(Fast)))
@@ -1565,6 +1601,92 @@ BOOST_AUTO_TEST_CASE(testBinomialAndMonteCarloEnginesOnDayCountersThatArentPropo
                 return option.NPV();
             };
             checkClockClose(asian(h), asian(hFixings));
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testBlackScholesThetaIsPerYearOfTheVolatility)
+{
+    BOOST_TEST_MESSAGE("Testing the theta from Black and Scholes' equation per year of the volatility's day "
+                       "counter...");
+
+    // blackScholesTheta took the risk-free rate, the dividend yield and the local variance at time 0 each per year of
+    // its own structure's day counter (#524).  Given the expiry, it takes each per year of the volatility's over the
+    // span to the expiry, as AnalyticEuropeanEngine's theta is per year of the volatility's.  From 10 November 2027,
+    // over 29 February 2028, to an expiry in 366 days, on A's market with every structure on Actual365Fixed and:
+    // - V, the volatility on Actual360 with A's variance to every date: a theta per year of Actual360 is A's times
+    //   360/365;
+    // - L, a local volatility given on Actual360 whose variance is A's: A's;
+    // - I, the curves on ActualActual(ISDA), discounting to the expiry as A's do: A's, where the span's ratio of the
+    //   two day counters' years isn't its first day's.  The curves' zero rates at time 0, from their discounts over
+    //   0.0001 years, are up to 3.4e-11 off each curve's rate there, relatively, and up to 6.0e-12 on A's, so I's theta
+    //   is checked to 1e-10.
+    Settings::instance().evaluationDate() = Date(10, November, 2027);
+    const Date today = Settings::instance().evaluationDate();
+    const Integer days = 366;
+    const Date expiry = today + days;
+    const DayCounter a365 = Actual365Fixed(), a360 = Actual360(), isda = ActualActual(ActualActual::ISDA);
+    const Volatility vol = 0.20;
+    // Actual360's year to come, 365/360 of Actual365Fixed's
+    const Real a360Year = a360.yearFraction(today, today + 365);
+    const ClockProcess a = clockProcessTo(expiry, a365, a365, clockFlatVol(vol, a365));
+    const ClockProcess v = clockProcessTo(expiry, a365, a365, clockFlatVol(vol / std::sqrt(a360Year), a360));
+    const ClockProcess l = ext::make_shared<GeneralizedBlackScholesProcess>(
+        a->stateVariable(), a->dividendYield(), a->riskFreeRate(), a->blackVolatility(),
+        Handle<LocalVolTermStructure>(ext::make_shared<LocalConstantVol>(today, vol / std::sqrt(a360Year), a360)));
+    const ClockProcess i = clockProcessTo(expiry, isda, isda, clockFlatVol(vol, a365));
+
+    std::vector<Date> fixings;
+    for (Integer month = 1; month <= 12; ++month)
+        fixings.push_back(today + Period(month, Months));
+    std::vector<std::pair<std::string, ClockPricer>> pricers;
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        const std::string option = type == Option::Call ? "call" : "put";
+        pricers.emplace_back(
+            "discrete geometric average " + option,
+            [=](const ClockProcess& process)
+            {
+                DiscreteAveragingAsianOption asian(Average::Geometric, 1.0, 0, fixings, clockPayoff(type, 100.0),
+                                                   ext::make_shared<EuropeanExercise>(fixings.back()));
+                asian.setPricingEngine(ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianEngine>(process));
+                return asian.theta();
+            });
+        pricers.emplace_back("European " + option + ", analytic",
+                             [=](const ClockProcess& process)
+                             {
+                                 VanillaOption european(clockPayoff(type, 100.0), clockExercise(days, false));
+                                 european.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+                                 return european.theta();
+                             });
+        for (bool american : {false, true})
+        {
+            const std::string exercise = american ? "American " : "European ";
+            pricers.emplace_back(
+                exercise + option + ", Cox-Ross-Rubinstein's",
+                binomialClockPricer<CoxRossRubinstein>(type, american, 101, &OneAssetOption::theta, days));
+            pricers.emplace_back(exercise + option + ", Leisen-Reimer's",
+                                 binomialClockPricer<LeisenReimer>(type, american, 101, &OneAssetOption::theta, days));
+        }
+    }
+
+    for (const auto& [name, theta] : pricers)
+    {
+        BOOST_TEST_CONTEXT(name << "'s theta")
+        {
+            const Real onA = theta(a);
+            BOOST_TEST_CONTEXT("the volatility on Actual360")
+            {
+                checkClockClose(theta(v), onA / a360Year);
+            }
+            BOOST_TEST_CONTEXT("a local volatility given on Actual360")
+            {
+                checkClockClose(theta(l), onA);
+            }
+            BOOST_TEST_CONTEXT("the curves on ActualActual(ISDA)")
+            {
+                checkClockClose(theta(i), onA, 1.0e-10);
+            }
         }
     }
 }
