@@ -799,11 +799,11 @@ BOOST_AUTO_TEST_CASE(testPartialTimeBarrierAndPartialLookbackEnginesOnDayCounter
     // AnalyticPartialTimeBarrierOptionEngine reads the volatility at the cover date and at the exercise date, but took
     // the correlation between the underlying at the two on the risk-free curve's clock; both partial lookback engines
     // took one volatility per year of the risk-free curve's day counter over the span to the exercise date for the span
-    // to the start or the end of the lookback period too.  Now the lookbacks run on the volatility's clock (#526), and
-    // the partial-time barrier takes each curve's discount factors and the volatility's variances where their own day
-    // counters put the two dates, and the correlation from the variances (#529).  On the markets of the case above,
-    // the partial-time barrier had been up to 5.9e-2 apart, relatively, and the lookbacks 1.9e-3.  The cover date, or
-    // the lookback period's start or end, is 91 or 182 days away, and the exercise 365.
+    // to the start or the end of the lookback period too.  The lookbacks then ran on the volatility's clock (#526); now
+    // all three take each curve's discount factors and the volatility's variances where their own day counters put
+    // the two dates, and the correlations from the variances (#529).  On the markets of the case above, the
+    // partial-time barrier had been up to 5.9e-2 apart, relatively, and the lookbacks 1.9e-3.  The cover date, or the
+    // lookback period's start or end, is 91 or 182 days away, and the exercise 365.
     Settings::instance().evaluationDate() = Date(10, November, 2026);
     const Date today = Settings::instance().evaluationDate();
 

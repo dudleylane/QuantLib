@@ -19,8 +19,11 @@
 */
 
 #include <ql/exercise.hpp>
+#include <ql/pricingengines/blackformula.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuouspartialfixedlookback.hpp>
 #include <ql/pricingengines/riskfreeclock.hpp>
+#include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace QuantLib
@@ -39,146 +42,113 @@ namespace QuantLib
         ext::shared_ptr<PlainVanillaPayoff> payoff = ext::dynamic_pointer_cast<PlainVanillaPayoff>(arguments_.payoff);
         QL_REQUIRE(payoff, "Non-plain payoff given");
 
-        QL_REQUIRE(process_->x0() > 0.0, "negative or null underlying");
-        QL_REQUIRE(lookbackPeriodStartTime() >= 0.0, "lookback start date must not be in the past");
+        Real spot = process_->x0();
+        QL_REQUIRE(spot > 0.0, "negative or null underlying");
+        const Date& today = process_->riskFreeRate()->referenceDate();
+        const Date& start = arguments_.lookbackPeriodStart;
+        const Date& exercise = arguments_.exercise->lastDate();
+        QL_REQUIRE(start >= today, "lookback start date must not be in the past");
 
+        Real eta = 0.0;
         switch (payoff->optionType())
         {
             case Option::Call:
                 QL_REQUIRE(payoff->strike() >= 0.0, "Strike must be positive or null");
-                results_.value = A(1);
+                eta = 1.0;
                 break;
             case Option::Put:
                 QL_REQUIRE(payoff->strike() > 0.0, "Strike must be positive");
-                results_.value = A(-1);
+                eta = -1.0;
                 break;
             default:
                 QL_FAIL("Unknown type");
         }
+
+        // The option depends on the curves and the volatility only through the forwards and the variances at the
+        // start of the lookback period and at the exercise and the path in between, so the formulas take each curve's
+        // discount factors and the volatility's variances there, each where its own day counter puts the date (#468,
+        // #526), rather than flat rates and a flat volatility (#529, #530). The variances are read at the strike.
+        Real strike = payoff->strike();
+        Real variance1 = detail::blackVarianceOnClock(process_->blackVolatility(), today, start, strike);
+        Real variance2 = detail::blackVarianceOnClock(process_->blackVolatility(), today, exercise, strike);
+        // A variance that falls between the dates would be an arbitrage; one that falls by rounding isn't.
+        QL_REQUIRE(variance2 >= variance1 * (1.0 - 1.0e-12),
+                   "the variance to the exercise (" << variance2 << ") is below the one to the start of the lookback "
+                                                    << "period (" << variance1 << ")");
+        variance2 = std::max(variance2, variance1);
+        Market market = {spot,
+                         strike,
+                         detail::discountOnClock(process_->riskFreeRate(), today, start),
+                         detail::discountOnClock(process_->riskFreeRate(), today, exercise),
+                         detail::discountOnClock(process_->dividendYield(), today, start),
+                         detail::discountOnClock(process_->dividendYield(), today, exercise),
+                         variance1,
+                         variance2};
+        results_.value = A(eta, market);
     }
 
-
-    Real AnalyticContinuousPartialFixedLookbackEngine::underlying() const
+    // Haug's formula on a flat market in variance time, whose rates are 0, whose volatility is 1 and whose times are
+    // the variances V1 and V2: over the lookback period the drift per unit of variance is the one that gives the
+    // forwards at both of its ends, b - 1/2 with b the carry over the period over its variance, and the spot is
+    // S' = F1 exp(-b V1), so that the law of the underlying at the start of the period is the market's too. Where the
+    // drift per unit of variance is constant over the period the option is the same on both markets, and the formulas
+    // are exact. Each of the flat market's terms is written here with the market's forwards F1 and F2 at the two
+    // dates; on a flat market they are the terms as they were.
+    Real AnalyticContinuousPartialFixedLookbackEngine::A(Real eta, const Market& market) const
     {
-        return process_->x0();
-    }
+        const Real V1 = market.variance1, V2 = market.variance2, W = V2 - V1;
+        if (W < QL_EPSILON)
+            return periodWithoutVariance(eta, market);
 
-    Real AnalyticContinuousPartialFixedLookbackEngine::strike() const
-    {
-        ext::shared_ptr<PlainVanillaPayoff> payoff = ext::dynamic_pointer_cast<PlainVanillaPayoff>(arguments_.payoff);
-        QL_REQUIRE(payoff, "Non-plain payoff given");
-        return payoff->strike();
-    }
+        const Real strike = market.strike;
+        const Real F1 = market.spot * market.dividend1 / market.riskFree1;
+        const Real F2 = market.spot * market.dividend2 / market.riskFree2;
+        const Real growth = std::log((market.dividend2 / market.dividend1) * (market.riskFree1 / market.riskFree2));
+        const Real carry = growth / W;
+        const Real x = 2.0 * carry;
 
-    // The engine runs on the volatility's clock (#526): its times are where the volatility's day counter puts each
-    // date, from the risk-free curve's reference date, and its rates are per year of that day counter. It takes one
-    // volatility for both spans, so where the volatility's day counter isn't proportional to the risk-free curve's,
-    // only its own clock gives the variance to the start of the lookback period. On one day counter the times are the
-    // risk-free curve's to the bit.
-    Time AnalyticContinuousPartialFixedLookbackEngine::residualTime() const
-    {
-        return process_->blackVolatility()->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(),
-                                                                      arguments_.exercise->lastDate());
-    }
-
-    Volatility AnalyticContinuousPartialFixedLookbackEngine::volatility() const
-    {
-        return process_->blackVolatility()->blackVol(residualTime(), strike());
-    }
-
-    Real AnalyticContinuousPartialFixedLookbackEngine::stdDeviation() const
-    {
-        return volatility() * std::sqrt(residualTime());
-    }
-
-    // Each curve where its own day counter puts the exercise date, and its rate per year of residualTime()'s (#468,
-    // #526).
-    Rate AnalyticContinuousPartialFixedLookbackEngine::riskFreeRate() const
-    {
-        return detail::zeroRateOnClock(process_->riskFreeRate(), process_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate(), residualTime());
-    }
-
-    DiscountFactor AnalyticContinuousPartialFixedLookbackEngine::riskFreeDiscount() const
-    {
-        return process_->riskFreeRate()->discount(arguments_.exercise->lastDate());
-    }
-
-    Rate AnalyticContinuousPartialFixedLookbackEngine::dividendYield() const
-    {
-        return detail::zeroRateOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate(), residualTime());
-    }
-
-    DiscountFactor AnalyticContinuousPartialFixedLookbackEngine::dividendDiscount() const
-    {
-        return detail::discountOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate());
-    }
-
-    Time AnalyticContinuousPartialFixedLookbackEngine::lookbackPeriodStartTime() const
-    {
-        return process_->blackVolatility()->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(),
-                                                                      arguments_.lookbackPeriodStart);
-    }
-
-    Real AnalyticContinuousPartialFixedLookbackEngine::A(Real eta) const
-    {
-        bool differentStartOfLookback = lookbackPeriodStartTime() != residualTime();
-        Real carry = riskFreeRate() - dividendYield();
-
-        Volatility vol = volatility();
-        Real x = 2.0 * carry / (vol * vol);
-        Real s = underlying() / strike();
-        Real ls = std::log(s);
-        Real d1 = ls / stdDeviation() + 0.5 * (x + 1.0) * stdDeviation();
-        Real d2 = d1 - stdDeviation();
-
-        Real e1 = 0, e2 = 0;
-        if (differentStartOfLookback)
-        {
-            e1 = (carry + vol * vol / 2) * (residualTime() - lookbackPeriodStartTime()) /
-                 (vol * std::sqrt(residualTime() - lookbackPeriodStartTime()));
-            e2 = e1 - vol * std::sqrt(residualTime() - lookbackPeriodStartTime());
-        }
+        const Real sd1 = std::sqrt(V1), sd2 = std::sqrt(V2), sdW = std::sqrt(W);
+        const Real lf1 = std::log(F1 / strike);
+        const Real d1 = (std::log(F2 / strike) + 0.5 * V2) / sd2;
+        const Real d2 = d1 - sd2;
+        const Real e1 = (carry + 0.5) * sdW;
+        const Real e2 = e1 - sdW;
 
         // With the boundary today and the strike at the spot this is 0/0. Its limit is 0, and there the value
         // doesn't depend on it, as it cancels between the terms.
         Real f1 = 0.0;
-        if (lookbackPeriodStartTime() > 0.0 || ls != 0.0)
+        if (V1 > 0.0 || lf1 != 0.0)
         {
-            f1 = (ls + (carry + vol * vol / 2) * lookbackPeriodStartTime()) /
-                 (vol * std::sqrt(lookbackPeriodStartTime()));
+            f1 = (lf1 + 0.5 * V1) / sd1;
         }
-        Real f2 = f1 - vol * std::sqrt(lookbackPeriodStartTime());
+        Real f2 = f1 - sd1;
+
+        // the flat market's spot over the strike, as a logarithm
+        const Real ls = lf1 - carry * V1;
+        // The reflected term's power, (S' / K)^-x, times S', as a logarithm. It grows as V1 b^2 and its normal
+        // probability falls as fast, so they are multiplied through their logarithms. A call struck at 0 pays the
+        // maximum, and has no such term: as the strike goes to 0 the power goes to 0 or to infinity, and its
+        // probability to 0 faster than any power of the strike.
+        const bool struckAtZero = strike == 0.0;
+        const Real logPower = struckAtZero ? Real(0.0) : Real(ls * (1.0 - x) + std::log(strike));
+        if (std::fabs(logPower) > 0.5 / QL_EPSILON)
+            return periodWithoutVariance(eta, market);
 
         Real n1 = f_(eta * d1);
         Real n2 = f_(eta * d2);
 
-        BivariateCumulativeNormalDistributionWe04DP cnbn1(-1), cnbn2(0), cnbn3(0);
-        if (differentStartOfLookback)
-        {
-            cnbn1 = BivariateCumulativeNormalDistributionWe04DP(-std::sqrt(lookbackPeriodStartTime() / residualTime()));
-            cnbn2 =
-                BivariateCumulativeNormalDistributionWe04DP(std::sqrt(1 - lookbackPeriodStartTime() / residualTime()));
-            cnbn3 =
-                BivariateCumulativeNormalDistributionWe04DP(-std::sqrt(1 - lookbackPeriodStartTime() / residualTime()));
-        }
+        BivariateCumulativeNormalDistributionWe04DP cnbn1(-std::sqrt(V1 / V2)), cnbn2(std::sqrt(W / V2)),
+            cnbn3(-std::sqrt(W / V2));
 
-        Real n3 = cnbn1(eta * (d1 - x * stdDeviation()),
-                        eta * (-f1 + 2.0 * carry * std::sqrt(lookbackPeriodStartTime()) / vol));
         Real n4 = cnbn2(eta * e1, eta * d1);
         Real n5 = cnbn3(-eta * e1, eta * d1);
         Real n6 = cnbn1(eta * f2, -eta * d2);
         Real n7 = f_(eta * f1);
         Real n8 = f_(-eta * e2);
 
-        Real pow_s = std::pow(s, -x);
-        Real carryDiscount = std::exp(-carry * (residualTime() - lookbackPeriodStartTime()));
-
         // The terms divided by x cancel at no carry, where this takes the limit of their ratio:
         // the derivative of their combined numerator with respect to x at zero.
-        Real ratio;
+        Real reflected;
         if (std::fabs(x) < 1.0e-8)
         {
             // The derivative of a bivariate normal probability M(h, k; rho) along (dh, dk).
@@ -194,23 +164,55 @@ namespace QuantLib
                 const Real z = std::sqrt((1.0 - rho) * (1.0 + rho));
                 return f_.derivative(h) * f_((k - rho * h) / z) * dh + f_.derivative(k) * f_((h - rho * k) / z) * dk;
             };
-            const Real a = stdDeviation();
-            const Real u = vol * std::sqrt(lookbackPeriodStartTime());
-            const Real v = vol * std::sqrt(residualTime() - lookbackPeriodStartTime());
-            const Real dn3 = derivative(eta * d1, -eta * f1, -eta * a / 2.0, eta * u / 2.0, -u / a);
+            const Real a = sd2;
+            const Real u = sd1;
+            const Real v = sdW;
+            // The power term's part, which a call struck at 0 hasn't (above): its probability and the normal densities
+            // in its derivative are all at an infinite argument there.
+            Real powerPart = 0.0;
+            if (!struckAtZero)
+            {
+                const Real n3 = cnbn1(eta * (d1 - x * sd2), eta * (-f1 + x * sd1));
+                const Real dn3 = derivative(eta * d1, -eta * f1, -eta * a / 2.0, eta * u / 2.0, -u / a);
+                powerPart = ls * n3 - dn3;
+            }
             const Real dn4 = derivative(eta * e1, eta * d1, eta * v / 2.0, eta * a / 2.0, v / a);
             const Real dn7 = eta * u / 2.0 * f_.derivative(f1);
             const Real dn8 = -eta * v / 2.0 * f_.derivative(e2);
-            ratio = ls * n3 - dn3 + a * a / 2.0 * n4 + dn4 - u * u / 2.0 * n7 * n8 - dn7 * n8 - n7 * dn8;
+            reflected = F1 * std::exp(-carry * V1) *
+                        (powerPart + a * a / 2.0 * n4 + dn4 - u * u / 2.0 * n7 * n8 - dn7 * n8 - n7 * dn8);
         }
         else
         {
-            const Real carryFactor = dividendDiscount() / riskFreeDiscount();
-            ratio = (-pow_s * n3 + carryFactor * n4 - carryDiscount * carryFactor * n7 * n8) / x;
+            Real powerTerm =
+                struckAtZero ? Real(0.0) : powerTimesM(cnbn1, logPower, eta * (d1 - x * sd2), eta * (-f1 + x * sd1));
+            reflected = (-powerTerm + F2 * n4 - F1 * n7 * n8) / x;
         }
 
-        return eta * (underlying() * dividendDiscount() * n1 - strike() * riskFreeDiscount() * n2 +
-                      underlying() * riskFreeDiscount() * ratio - underlying() * dividendDiscount() * n5 -
-                      strike() * riskFreeDiscount() * n6 + carryDiscount * dividendDiscount() * underlying() * n7 * n8);
+        return market.riskFree2 * eta * (F2 * n1 - strike * n2 + reflected - F2 * n5 - strike * n6 + F1 * n7 * n8);
+    }
+
+    // With no variance over the lookback period the underlying follows its forward through it, taken at the period's
+    // ends, so the extreme is the underlying at the start times the larger, or for a put the smaller, of 1 and the
+    // forward's growth over the period: a vanilla option to the start of the period.
+    Real AnalyticContinuousPartialFixedLookbackEngine::periodWithoutVariance(Real eta, const Market& market) const
+    {
+        Real growth = (market.dividend2 / market.dividend1) * (market.riskFree1 / market.riskFree2);
+        Real F1 = market.spot * market.dividend1 / market.riskFree1;
+        Real extreme = eta > 0.0 ? std::max(growth, Real(1.0)) : std::min(growth, Real(1.0));
+        return blackFormula(eta > 0.0 ? Option::Call : Option::Put, market.strike, F1 * extreme,
+                            std::sqrt(market.variance1), market.riskFree2);
+    }
+
+    // exp(logPower) * M(a, b), multiplied through the logarithm of M where M is below 0.1 and the power above 100, so
+    // that it stays finite where the power overflows and M underflows (as in AnalyticPartialTimeBarrierOptionEngine).
+    Real AnalyticContinuousPartialFixedLookbackEngine::powerTimesM(const BivariateCumulativeNormalDistributionWe04DP& M,
+                                                                   Real logPower,
+                                                                   Real a,
+                                                                   Real b) const
+    {
+        Real m = M(a, b);
+        Real power = std::exp(logPower);
+        return power <= 100.0 || m >= 0.1 ? Real(power * m) : Real(std::exp(logPower + M.logValue(a, b)));
     }
 }

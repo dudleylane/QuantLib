@@ -24,6 +24,7 @@
 #include "utilities.hpp"
 #include <ql/instruments/lookbackoption.hpp>
 #include <ql/instruments/vanillaoption.hpp>
+#include <ql/math/matrix.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuousfixedlookback.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuousfloatinglookback.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuouspartialfixedlookback.hpp>
@@ -32,9 +33,16 @@
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
 #include <ql/processes/blackscholesprocess.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
+#include <ql/termstructures/volatility/equityfx/blackvariancecurve.hpp>
+#include <ql/termstructures/volatility/equityfx/blackvariancesurface.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
+#include <ql/termstructures/yield/forwardcurve.hpp>
+#include <ql/time/calendars/nullcalendar.hpp>
 #include <ql/time/daycounters/actual360.hpp>
+#include <ql/time/daycounters/actual365fixed.hpp>
 #include <ql/utilities/dataformatters.hpp>
+#include <iterator>
+#include <vector>
 
 using namespace QuantLib;
 using namespace boost::unit_test_framework;
@@ -959,6 +967,384 @@ BOOST_AUTO_TEST_CASE(testAnalyticContinuousPartialLookbackFromToday)
                 BOOST_CHECK_EXCEPTION(floating.NPV(), Error,
                                       ExpectedErrorMessage("lookback end date must not be in the past"));
             }
+        }
+    }
+}
+
+namespace
+{
+    // A partial lookback: a fixed one looks back from its date to the exercise, a floating one from today to its date,
+    // from its extreme so far and with its lambda.
+    struct PartialLookbackContract
+    {
+        bool floating;
+        Option::Type type;
+        Real strikeOrExtreme, lambda;
+    };
+
+    Real partialLookbackValue(const PartialLookbackContract& c,
+                              const ext::shared_ptr<GeneralizedBlackScholesProcess>& process,
+                              const Date& date,
+                              const Date& exercise)
+    {
+        const auto toExercise = ext::make_shared<EuropeanExercise>(exercise);
+        if (c.floating)
+        {
+            ContinuousPartialFloatingLookbackOption option(c.strikeOrExtreme, c.lambda, date,
+                                                           ext::make_shared<FloatingTypePayoff>(c.type), toExercise);
+            option.setPricingEngine(ext::make_shared<AnalyticContinuousPartialFloatingLookbackEngine>(process));
+            return option.NPV();
+        }
+        ContinuousPartialFixedLookbackOption option(
+            date, ext::make_shared<PlainVanillaPayoff>(c.type, c.strikeOrExtreme), toExercise);
+        option.setPricingEngine(ext::make_shared<AnalyticContinuousPartialFixedLookbackEngine>(process));
+        return option.NPV();
+    }
+
+    // fixed ones at three strikes; floating ones from an extreme at the spot or 5 from it, with lambda 1 or 10 % from
+    // it
+    const PartialLookbackContract partialLookbackContracts[] = {
+        {false, Option::Call, 90.0, 1.0}, {false, Option::Call, 100.0, 1.0}, {false, Option::Call, 110.0, 1.0},
+        {false, Option::Put, 90.0, 1.0},  {false, Option::Put, 100.0, 1.0},  {false, Option::Put, 110.0, 1.0},
+        {true, Option::Call, 100.0, 1.0}, {true, Option::Call, 95.0, 1.0},   {true, Option::Call, 100.0, 1.1},
+        {true, Option::Put, 100.0, 1.0},  {true, Option::Put, 105.0, 1.0},   {true, Option::Put, 100.0, 0.9}};
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticContinuousPartialLookbacksOnTermStructures)
+{
+    BOOST_TEST_MESSAGE("Testing analytic continuous partial lookback options on curves and volatilities that aren't "
+                       "flat...");
+
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date first = today + 182, exercise = today + 365;
+
+    // Each market's forward rates and forward variance are flat from today to the first date and from there to the
+    // exercise, but not over both: the volatility rises or falls at the first date, the risk-free or the dividend rate
+    // rises there, or all of them move. The contracts look back from the first date (fixed) or to it (floating), so the
+    // drift per unit of variance is constant over the lookback period, where the formulas are exact. Values from the
+    // definition, conditioned on the underlying at the first date: the fixed ones in mpmath at 30 digits with the
+    // closed-form law of the extreme after it, the floating ones with the law of the extreme of its bridge before it,
+    // by Gauss-Legendre rules in double precision, which agree with mpmath to 1e-16 where both were run. The engines
+    // took flat rates and a flat volatility to the exercise, and missed all 60 by up to 3.6. Four more look back over
+    // their whole life, fixed ones from today and floating ones to the exercise. The drift per unit of variance changes
+    // inside their period, which the formulas take it as constant over (#532), so their values are the definition on
+    // a market with the same forwards and variances at the exercise and that drift constant: they check the formulas
+    // on what the engines read, which the engines read before too, not the market.
+    const struct
+    {
+        Rate r1, r2, q1, q2;
+        Volatility vol1, vol2; // the Black volatilities to the first date and to the exercise
+    } markets[] = {{0.05, 0.05, 0.02, 0.02, 0.15, 0.25},
+                   {0.05, 0.05, 0.02, 0.02, 0.22, 0.18},
+                   {0.01, 0.09, 0.02, 0.02, 0.20, 0.20},
+                   {0.03, 0.03, 0.00, 0.10, 0.20, 0.20},
+                   {0.08, 0.02, 0.10, 0.00, 0.15, 0.25}};
+    const Real values[][16] = {
+        {30.65626518529, 21.80539600173, 14.385189978, 8.131519067891, 15.26131631563, 23.95478795338, 14.64600102801,
+         15.33082339688, 9.79020003508, 12.85466810675, 13.42934364068, 7.002855710728, 22.31571804623, 16.40116308167,
+         19.29808796227, 19.41879316563},
+        {19.81284225779, 12.35082754242, 6.882550285701, 3.669571129794, 8.692283482478, 15.83130971408, 14.13382406084,
+         14.72665891623, 7.854047595516, 11.72504497574, 12.26165259729, 4.701113240732, 16.18219296445, 11.72092864831,
+         14.61785352892, 13.28526808384},
+        {22.77342375498, 14.87419005598, 8.81787440887, 5.397178969008, 11.53918818996, 19.55065931595, 14.82275632192,
+         15.35523500095, 8.980578931258, 11.4169212644, 12.01799138683, 5.189864564088, 17.91193172047, 13.07340501605,
+         15.98075375752, 15.004582979},
+        {21.59788570973, 13.63795960366, 7.696423866305, 6.403311987962, 12.93856552439, 21.22771987203, 10.74128952013,
+         11.30339643804, 5.953350518012, 15.93045007658, 16.5142175569, 8.023423301946, 15.37616831675, 15.38932913683,
+         13.45468858445, 17.31080886913},
+        {27.57740354893, 19.00588540689, 12.12323497454, 9.47236717171, 17.10356608466, 26.04782263951, 13.2279468512,
+         13.75490417237, 8.680054793683, 13.69838061554, 14.43889120701, 7.625175287244, 20.51480573585, 17.53667521531,
+         17.54188800257, 20.5095929486}};
+    const PartialLookbackContract wholeLife[] = {{false, Option::Call, 100.0, 1.0},
+                                                 {false, Option::Put, 100.0, 1.0},
+                                                 {true, Option::Call, 100.0, 1.0},
+                                                 {true, Option::Put, 100.0, 1.0}};
+
+    // forward rates of f1 to the first date and f2 from there
+    auto curve = [&](Rate f1, Rate f2)
+    {
+        return Handle<YieldTermStructure>(ext::make_shared<ForwardCurve>(std::vector<Date>{today, first, exercise},
+                                                                         std::vector<Rate>{f1, f1, f2}, dc));
+    };
+    for (Size i = 0; i < std::size(markets); ++i)
+    {
+        const auto& m = markets[i];
+        const auto process = ext::make_shared<BlackScholesMertonProcess>(
+            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), curve(m.q1, m.q2), curve(m.r1, m.r2),
+            Handle<BlackVolTermStructure>(ext::make_shared<BlackVarianceCurve>(
+                today, std::vector<Date>{first, exercise}, std::vector<Volatility>{m.vol1, m.vol2}, dc)));
+        for (Size j = 0; j < 16; ++j)
+        {
+            const bool onFirst = j < std::size(partialLookbackContracts);
+            const auto& c = onFirst ? partialLookbackContracts[j] : wholeLife[j - std::size(partialLookbackContracts)];
+            const Date date = onFirst ? first : c.floating ? exercise : today;
+            BOOST_TEST_CONTEXT("market " << i << ": " << (c.floating ? "floating " : "fixed ") << c.type << " at "
+                                         << c.strikeOrExtreme << ", lambda " << c.lambda << ", lookback date " << date)
+            {
+                BOOST_CHECK_SMALL(partialLookbackValue(c, process, date, exercise) - values[i][j], 1.0e-10);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticContinuousPartialLookbacksOnASmile)
+{
+    BOOST_TEST_MESSAGE("Testing analytic continuous partial lookback options on a volatility smile...");
+
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date first = today + 182, exercise = today + 365;
+
+    // A volatility surface whose variances at the two dates, at a fixed lookback's strike or a floating one's extreme
+    // so far, are the ones the definition takes, as in testAnalyticContinuousPartialLookbacksOnTermStructures: on a
+    // smile they differ from contract to contract. The engines read the volatility to the exercise for both spans, and
+    // missed all 12 contracts, by up to 1.3.
+    const std::vector<Real> strikes = {80, 85, 90, 95, 100, 105, 110, 115, 120, 125};
+    const Volatility vols[][2] = {{0.26, 0.28},   {0.24, 0.265}, {0.22, 0.25}, {0.20, 0.235}, {0.18, 0.22},
+                                  {0.185, 0.222}, {0.19, 0.225}, {0.20, 0.23}, {0.21, 0.235}, {0.22, 0.24}};
+    Matrix volMatrix(strikes.size(), 2);
+    for (Size i = 0; i < strikes.size(); ++i)
+    {
+        volMatrix[i][0] = vols[i][0];
+        volMatrix[i][1] = vols[i][1];
+    }
+    const auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.02, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)),
+        Handle<BlackVolTermStructure>(ext::make_shared<BlackVarianceSurface>(
+            today, NullCalendar(), std::vector<Date>{first, exercise}, strikes, volMatrix, dc)));
+
+    const Real values[] = {28.37391815323, 18.24846129982, 11.72505339873, 7.83981007305,
+                           12.80805148121, 21.2237573562,  14.36616754741, 15.94566271971,
+                           9.081632525487, 12.44628547954, 13.20582760897, 6.221900609497};
+    for (Size j = 0; j < std::size(partialLookbackContracts); ++j)
+    {
+        const auto& c = partialLookbackContracts[j];
+        BOOST_TEST_CONTEXT((c.floating ? "floating " : "fixed ")
+                           << c.type << " at " << c.strikeOrExtreme << ", lambda " << c.lambda)
+        {
+            BOOST_CHECK_SMALL(partialLookbackValue(c, process, first, exercise) - values[j], 1.0e-10);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticContinuousPartialLookbacksWithLittleOrNoVariance)
+{
+    BOOST_TEST_MESSAGE("Testing analytic continuous partial lookback options with little or no variance over a "
+                       "span...");
+
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date first = today + 182, exercise = today + 365;
+    const Time t1 = dc.yearFraction(today, first), t2 = dc.yearFraction(today, exercise);
+
+    // the variances v1 to the first date and v2 to the exercise, on flat rates
+    auto value = [&](const PartialLookbackContract& c, Real v1, Real v2, Rate r, Rate q)
+    {
+        const auto process = ext::make_shared<BlackScholesMertonProcess>(
+            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, q, dc)),
+            Handle<YieldTermStructure>(flatRate(today, r, dc)),
+            Handle<BlackVolTermStructure>(ext::make_shared<BlackVarianceCurve>(
+                today, std::vector<Date>{first, exercise},
+                std::vector<Volatility>{std::sqrt(v1 / t1), std::sqrt(v2 / t2)}, dc, false)));
+        return partialLookbackValue(c, process, first, exercise);
+    };
+    const Real v1 = 0.04 * t1;
+
+    // With no variance over the lookback period the underlying follows its forward through it, which on flat rates
+    // moves one way: a fixed lookback is the vanilla option to the first date on the forward there times the larger,
+    // or for a put the smaller, of 1 and the forward's growth over the period, and a floating one is the vanilla option
+    // from the first date struck at lambda times the smallest, or largest, of its extreme so far, the spot and the
+    // forward at the first date. The engines read the volatility to the exercise for the period too.
+    const struct
+    {
+        Rate r, q;
+        Real values[12];
+    } withoutVariance[] = {
+        {0.05,
+         0.02,
+         {13.57327735912, 7.006916483992, 2.994573329718, 1.405001408553, 4.708653635515, 10.59290499737,
+          7.014199820519, 9.988281761734, 3.00159494426, 4.783619539716, 6.556668383801, 1.429695437117}},
+        {0.02,
+         0.05,
+         {10.40250380991, 4.780012256985, 1.789063429533, 2.424186934554, 7.006916483992, 14.16686387851,
+          4.712594387375, 6.36774143691, 1.766350800271, 7.014199820519, 10.32365833815, 2.430317362921}}};
+    // With no variance after the end of a floating lookback's period the underlying follows its forward from there,
+    // and where lambda times that growth leaves the payoff positive throughout it is linear. Values from the
+    // definition, as in testAnalyticContinuousPartialLookbacksOnTermStructures.
+    const struct
+    {
+        Rate r, q;
+        Real values[6];
+    } withoutVarianceAfter[] = {
+        {0.05, 0.02, {12.53077004678, 13.23135655247, 5.488887899862, 9.202377721104, 9.829334962089, 2.540536553685}},
+        {0.02, 0.05, {8.401897569934, 8.97393070059, 2.98744036413, 13.64700712904, 14.4495472385, 4.764153402677}}};
+    for (const auto& m : withoutVariance)
+    {
+        for (Size j = 0; j < std::size(partialLookbackContracts); ++j)
+        {
+            const auto& c = partialLookbackContracts[j];
+            BOOST_TEST_CONTEXT("r " << m.r << ", q " << m.q << ": " << (c.floating ? "floating " : "fixed ") << c.type
+                                    << " at " << c.strikeOrExtreme << ", lambda " << c.lambda)
+            {
+                if (c.floating)
+                {
+                    BOOST_CHECK_SMALL(value(c, 0.0, 0.02, m.r, m.q) - m.values[j], 1.0e-10);
+                }
+                else
+                {
+                    BOOST_CHECK_SMALL(value(c, v1, v1, m.r, m.q) - m.values[j], 1.0e-10);
+                    // A variance to the exercise 2e-14 below the one to the first date, as rounding can leave it, is
+                    // none over the period.
+                    BOOST_CHECK_SMALL(value(c, v1, v1 * (1.0 - 2.0e-14), m.r, m.q) - m.values[j], 1.0e-10);
+                }
+            }
+        }
+    }
+    for (const auto& m : withoutVarianceAfter)
+    {
+        for (Size j = 0; j < 6; ++j)
+        {
+            const auto& c = partialLookbackContracts[6 + j];
+            BOOST_TEST_CONTEXT("r " << m.r << ", q " << m.q << ", no variance after the period: " << c.type << " at "
+                                    << c.strikeOrExtreme << ", lambda " << c.lambda)
+            {
+                BOOST_CHECK_SMALL(value(c, v1, v1, m.r, m.q) - m.values[j], 1.0e-10);
+                BOOST_CHECK_SMALL(value(c, v1, v1 * (1.0 - 2.0e-14), m.r, m.q) - m.values[j], 1.0e-10);
+            }
+        }
+    }
+    // A variance that falls further is refused.
+    BOOST_CHECK_EXCEPTION(value(partialLookbackContracts[1], v1, 0.75 * v1, 0.05, 0.02), Error,
+                          ExpectedErrorMessage("is below the one to the start of the lookback period"));
+    BOOST_CHECK_EXCEPTION(value(partialLookbackContracts[6], v1, 0.75 * v1, 0.05, 0.02), Error,
+                          ExpectedErrorMessage("is below the one to the end of the lookback period"));
+
+    // With little variance over the lookback period and some carry over it, the drift per unit of variance there is
+    // large, and the formulas' reflected terms are large powers times small normal probabilities. Past 0.5 /
+    // QL_EPSILON on their logarithms the engines take the period as having no variance. Values from the definition, at
+    // r 5 % and q 2 %. The engines take the fixed lookbacks with a variance of 1e-10 over the period, and the floating
+    // ones with 1e-9 over it or 1e-12 after it, by the formulas: within 1e-14 of these, relatively, but 3e-9 for the
+    // floating ones with 1e-9. They take both kinds with 1e-11 over the period by the limit, within 5e-9; there the
+    // formulas were up to 2e-4 off for the fixed lookbacks and 1e-3 for the floating ones.
+    const struct
+    {
+        bool floating;
+        Real v1, v2, tolerance;
+        Real values[6];
+    } littleVariance[] = {{false,
+                           v1,
+                           v1 + 1.0e-10,
+                           1.0e-12,
+                           {13.57327764367729, 7.006916696520283, 2.994573455798260, 1.405001465723769,
+                            4.708653773513941, 10.59290521912030}},
+                          {false,
+                           v1,
+                           v1 + 1.0e-11,
+                           1.0e-7,
+                           {13.57327738757716, 7.006916505245153, 2.994573342325838, 1.405001414269898,
+                            4.708653649314457, 10.59290501954117}},
+                          {true,
+                           1.0e-9,
+                           1.0e-9 + 0.02,
+                           1.0e-7,
+                           {7.014201721876812, 9.988281873984690, 3.001596111705583, 4.783621107527127,
+                            6.556668521788928, 1.429696068885719}},
+                          {true,
+                           1.0e-11,
+                           1.0e-11 + 0.02,
+                           1.0e-7,
+                           {7.014199839532866, 9.988281762856510, 3.001594955934927, 4.783619555393598,
+                            6.556668385181117, 1.429695443434756}},
+                          {true,
+                           v1,
+                           v1 + 1.0e-12,
+                           1.0e-12,
+                           {12.53077004677656, 13.23135655247115, 5.488887900083816, 9.202377721432715,
+                            9.829334962401790, 2.540536553870383}}};
+    for (const auto& m : littleVariance)
+    {
+        for (Size j = 0; j < 6; ++j)
+        {
+            const auto& c = partialLookbackContracts[(m.floating ? 6 : 0) + j];
+            BOOST_TEST_CONTEXT("variances " << m.v1 << " and " << m.v2 << ": " << (c.floating ? "floating " : "fixed ")
+                                            << c.type << " at " << c.strikeOrExtreme << ", lambda " << c.lambda)
+            {
+                BOOST_CHECK_SMALL(value(c, m.v1, m.v2, 0.05, 0.02) - m.values[j], m.tolerance);
+            }
+        }
+    }
+
+    // At no volatility, and exercised today with reference-date events included, the engines gave NaN for every one of
+    // these (#516): each is worth its payoff along the forward, which here rises from 100 to 100 e^0.03.
+    Settings::instance().includeReferenceDateEvents() = true;
+    const Real alongTheForward = std::exp(-0.05) * (100.0 * std::exp(0.03) - 100.0);
+    for (Volatility vol : {0.20, 1.0e-2, 1.0e-4, 0.0})
+    {
+        const auto process = ext::make_shared<BlackScholesMertonProcess>(
+            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.02, dc)),
+            Handle<YieldTermStructure>(flatRate(today, 0.05, dc)),
+            Handle<BlackVolTermStructure>(flatVol(today, vol, dc)));
+        for (Option::Type type : {Option::Call, Option::Put})
+        {
+            BOOST_TEST_CONTEXT("volatility " << vol << ", " << type)
+            {
+                const bool call = type == Option::Call;
+                BOOST_CHECK_SMALL(partialLookbackValue({false, type, call ? 90.0 : 110.0, 1.0}, process, today, today) -
+                                      10.0,
+                                  1.0e-12);
+                BOOST_CHECK_SMALL(
+                    partialLookbackValue({true, type, call ? 95.0 : 105.0, 1.0}, process, today, today) - 5.0, 1.0e-12);
+                if (vol == 0.0)
+                {
+                    const Real expected = call ? alongTheForward : 0.0;
+                    BOOST_CHECK_SMALL(partialLookbackValue({false, type, 100.0, 1.0}, process, today + 120, exercise) -
+                                          expected,
+                                      1.0e-12);
+                    BOOST_CHECK_SMALL(partialLookbackValue({true, type, 100.0, 1.0}, process, today + 240, exercise) -
+                                          expected,
+                                      1.0e-12);
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticContinuousPartialFixedLookbackStruckAtZero)
+{
+    BOOST_TEST_MESSAGE("Testing analytic continuous partial fixed lookback calls struck at zero...");
+
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date first = today + 182, exercise = today + 365;
+
+    // A call struck at 0 pays the maximum over the lookback period. As the strike goes to 0 the reflected term's power
+    // goes to 0 or to infinity, and its probability to 0 faster than any power of the strike: the engine gave NaN where
+    // the carry is negative or zero. Values from the definition, integrated in mpmath at 30 digits; exchanging the rate
+    // and the dividend yield leaves the maximum's value from today as it is.
+    const struct
+    {
+        Rate r, q;
+        Real fromFirst, fromToday;
+    } markets[] = {{0.05, 0.02, 108.798496722, 113.0301354707},
+                   {0.02, 0.05, 107.1831028263, 113.0301354707},
+                   {0.03, 0.03, 108.5055613705, 113.5268662759}};
+    for (const auto& m : markets)
+    {
+        const auto process = ext::make_shared<BlackScholesMertonProcess>(
+            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, m.q, dc)),
+            Handle<YieldTermStructure>(flatRate(today, m.r, dc)),
+            Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+        BOOST_TEST_CONTEXT("r " << m.r << ", q " << m.q)
+        {
+            const PartialLookbackContract call = {false, Option::Call, 0.0, 1.0};
+            BOOST_CHECK_SMALL(partialLookbackValue(call, process, first, exercise) - m.fromFirst, 1.0e-10);
+            BOOST_CHECK_SMALL(partialLookbackValue(call, process, today, exercise) - m.fromToday, 1.0e-10);
         }
     }
 }

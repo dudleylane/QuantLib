@@ -38,9 +38,33 @@ namespace QuantLib
     /*! Formula from "Option Pricing Formulas, Second Edition",
         E.G. Haug, 2006, p.148
 
+        The formulas take the curves and the volatility through
+        the discount factors and the variances to the start of the
+        lookback period and to the exercise, each read where its
+        own day counter puts the date, and the variances at the
+        strike. So the forwards and the variances at both dates
+        are the market's whatever the term structures.
+
+        Over the lookback period, the drift per unit of variance
+        is taken as the one that gives the forwards at both of its
+        ends. That is exact where it is constant over the period,
+        as on curves and a volatility whose forward rates are flat
+        there, whatever they do outside it. Where it changes inside
+        the period the formulas are an approximation (#532).
+
+        With no variance over the period the underlying follows
+        its forward there, taken at the period's ends. The period
+        is taken so where its variance is below QL_EPSILON, or so
+        small against the carry over it that the formulas'
+        reflected term would lose its digits to rounding. A
+        variance to the exercise below the one to the start of the
+        period is refused.
+
         \ingroup lookbackengines
 
-        \test returned values are verified against results from literature
+        \test returned values are verified against results from
+              literature, and on curves and volatilities that
+              aren't flat against the definition.
     */
     class AnalyticContinuousPartialFixedLookbackEngine : public ContinuousPartialFixedLookbackOption::engine
     {
@@ -49,20 +73,19 @@ namespace QuantLib
         void calculate() const override;
 
       private:
+        // The spot, the strike, and the discount factors and variances to the start of the lookback period (1) and to
+        // the exercise (2).
+        struct Market
+        {
+            Real spot, strike;
+            DiscountFactor riskFree1, riskFree2, dividend1, dividend2;
+            Real variance1, variance2;
+        };
         ext::shared_ptr<GeneralizedBlackScholesProcess> process_;
         CumulativeNormalDistribution f_;
-        // helper methods
-        Real underlying() const;
-        Real strike() const;
-        Time residualTime() const;
-        Volatility volatility() const;
-        Time lookbackPeriodStartTime() const;
-        Real stdDeviation() const;
-        Rate riskFreeRate() const;
-        DiscountFactor riskFreeDiscount() const;
-        Rate dividendYield() const;
-        DiscountFactor dividendDiscount() const;
-        Real A(Real eta) const;
+        Real A(Real eta, const Market& market) const;
+        Real periodWithoutVariance(Real eta, const Market& market) const;
+        Real powerTimesM(const BivariateCumulativeNormalDistributionWe04DP& M, Real logPower, Real a, Real b) const;
     };
 
 }
