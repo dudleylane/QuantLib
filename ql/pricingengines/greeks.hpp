@@ -29,8 +29,23 @@
 namespace QuantLib
 {
 
-    //! default theta calculation for Black-Scholes options
+    /*! Default theta calculation for Black-Scholes options: Black and Scholes' equation at time 0,
+        r V - (r - q) S Delta - sigma^2 S^2 Gamma / 2, with r and q the risk-free and dividend curves' zero rates at
+        time 0 and sigma the local volatility there, each per year of its own structure's day counter.  Where those
+        count days otherwise, its terms are per different years; the overload taking the expiry takes them all per
+        year of the volatility's day counter (#524).
+    */
     Real blackScholesTheta(const ext::shared_ptr<GeneralizedBlackScholesProcess>&, Real value, Real delta, Real gamma);
+
+    /*! Theta per year of the Black volatility's day counter, as AnalyticEuropeanEngine's is: Black and Scholes'
+        equation at time 0 as above, with the risk-free rate, the dividend yield and the local variance each taken from
+        per year of its own structure's day counter to per year of the volatility's over the span from the risk-free
+        curve's reference date to \p expiry (#524).  That is exact where the day counters are proportional, as
+        Actual360 and Actual365Fixed are, and an average over the span otherwise; where they count days alike, it is
+        the overload above's theta to the bit.
+    */
+    Real blackScholesTheta(
+        const ext::shared_ptr<GeneralizedBlackScholesProcess>&, Real value, Real delta, Real gamma, const Date& expiry);
 
     //! default theta-per-day calculation
     Real defaultThetaPerDay(Real theta);

@@ -18,7 +18,9 @@
 */
 
 #include <ql/pricingengines/greeks.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/processes/blackscholesprocess.hpp>
+#include <cmath>
 
 namespace QuantLib
 {
@@ -31,6 +33,27 @@ namespace QuantLib
         Rate q = p->dividendYield()->zeroRate(0.0, Continuous);
         Volatility v = p->localVolatility()->localVol(0.0, u);
 
+        return r * value - (r - q) * u * delta - 0.5 * v * v * u * u * gamma;
+    }
+
+    Real blackScholesTheta(const ext::shared_ptr<GeneralizedBlackScholesProcess>& p,
+                           Real value,
+                           Real delta,
+                           Real gamma,
+                           const Date& expiry)
+    {
+        // Each rate, and the local variance, times its own day counter's time of the span to the expiry over the
+        // volatility's: exactly 1 where the two count days alike, so that the terms are the overload above's (#524).
+        const Date reference = p->riskFreeRate()->referenceDate();
+        const Time volatilityTime = p->blackVolatility()->dayCounter().yearFraction(reference, expiry);
+        const auto perVolatilityYear = [&reference, &expiry, volatilityTime](const DayCounter& dc)
+        { return detail::perYearOf(dc.yearFraction(reference, expiry), volatilityTime); };
+
+        Real u = p->stateVariable()->value();
+        Rate r = p->riskFreeRate()->zeroRate(0.0, Continuous) * perVolatilityYear(p->riskFreeRate()->dayCounter());
+        Rate q = p->dividendYield()->zeroRate(0.0, Continuous) * perVolatilityYear(p->dividendYield()->dayCounter());
+        const Handle<LocalVolTermStructure>& localVol = p->localVolatility();
+        Volatility v = localVol->localVol(0.0, u) * std::sqrt(perVolatilityYear(localVol->dayCounter()));
         return r * value - (r - q) * u * delta - 0.5 * v * v * u * u * gamma;
     }
 

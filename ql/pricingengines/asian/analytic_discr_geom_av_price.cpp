@@ -160,6 +160,7 @@ namespace QuantLib
 
         results_.strikeSensitivity = black.strikeSensitivity();
 
-        results_.theta = blackScholesTheta(process_, results_.value, results_.delta, results_.gamma);
+        // per year of the volatility's day counter, as the fixing times and the rates are (#524)
+        results_.theta = blackScholesTheta(process_, results_.value, results_.delta, results_.gamma, exDate);
     }
 }

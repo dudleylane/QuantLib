@@ -187,7 +187,8 @@ namespace QuantLib
         }
         else
         {
-            results_.theta = blackScholesTheta(process_, results_.value, results_.delta, results_.gamma);
+            // per year of the volatility's day counter, as AnalyticEuropeanEngine's theta is (#524)
+            results_.theta = blackScholesTheta(process_, results_.value, results_.delta, results_.gamma, maturityDate);
         }
     }
 
