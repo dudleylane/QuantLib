@@ -53,12 +53,13 @@ namespace QuantLib
         QL_REQUIRE(spot > 0.0, "negative or null underlying given");
 
         // T is the first process's risk-free time, as r is its rate, and each structure is read where its own day
-        // counter puts the expiry, per year of T (#519).
+        // counter puts the expiry, per year of T (#519). Each asset's volatility is read at its own strike, the
+        // second's at X2 (#525).
         const Date& from = p1_->riskFreeRate()->referenceDate();
         const Date& expiry = exercise->lastDate();
         Time T = p1_->time(expiry);
         Volatility sigma1 = detail::blackVolOnClock(p1_->blackVolatility(), from, expiry, payoff->strike(), T);
-        Volatility sigma2 = detail::blackVolOnClock(p2_->blackVolatility(), from, expiry, payoff->strike(), T);
+        Volatility sigma2 = detail::blackVolOnClock(p2_->blackVolatility(), from, expiry, arguments_.X2, T);
 
         Real s1 = p1_->x0();
         Real s2 = p2_->x0();
