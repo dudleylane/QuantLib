@@ -11049,19 +11049,16 @@ namespace QuantLib
                 (analyticCV != AnalyticHestonEngine::AsymptoticChF) ? angledContourScaling : Real(1.0) :
                 scaling_;
 
-        Size n;
-        Real u;
-        if (std::fabs(freq) < 0.1)
+        // the rule's row for a scaling, the one whose moneyness is nearest scaling |freq|, and the step that takes it
+        const auto ruleAt = [&](Real scaling) -> std::pair<Size, Real>
         {
-            n = 0;
-            u = scalingFactor;
-        }
-        else
-        {
-            const Real lookup = std::fabs(scalingFactor * freq);
-            n = std::min(Size(moneyness_.size() - 1),
-                         Size(std::distance(moneyness_.begin(),
-                                            std::lower_bound(moneyness_.begin(), moneyness_.end(), lookup))));
+            if (std::fabs(freq) < 0.1)
+                return {0, scaling};
+
+            const Real lookup = std::fabs(scaling * freq);
+            Size n = std::min(Size(moneyness_.size() - 1),
+                              Size(std::distance(moneyness_.begin(),
+                                                 std::lower_bound(moneyness_.begin(), moneyness_.end(), lookup))));
 
             if (n > 0 && std::fabs(lookup - moneyness_[n]) > std::fabs(lookup - moneyness_[n - 1]))
             {
@@ -11069,21 +11066,93 @@ namespace QuantLib
             }
 
             const Real omega = moneyness_[n];
-            u = std::fabs(omega / freq);
-        }
+            return {n, std::fabs(omega / freq)};
+        };
         const Size order = (sizeof(values4[0]) / sizeof(values4[0][0]) - 1) / 2;
 
-        Real s = 0.0;
-        for (Size i = 0; i < order; ++i)
+        // the rule's sum of an integrand on a row
+        const auto sumOn = [&](const std::pair<Size, Real>& rule, const auto& f)
         {
-            const Real x_i = values4[n][i + 1];
-            const Real w_i = values4[n][order + 1 + i];
+            const auto [n, u] = rule;
+            Real s = 0.0;
+            for (Size i = 0; i < order; ++i)
+            {
+                const Real x_i = values4[n][i + 1];
+                const Real w_i = values4[n][order + 1 + i];
 
-            s += w_i * u * helper(u * x_i);
+                s += w_i * u * f(u * x_i);
+            }
+            return s;
+        };
+
+        Real cvValue = helper.controlVariateValue();
+        Real h_cv;
+
+        // at an alpha other than -0.5 AsymptoticChF's control variate value refuses it above (#487)
+        if (analyticCV == AnalyticHestonEngine::AsymptoticChF && scaling_ == Null<Real>())
+        {
+            /* AsymptoticChF at the scaling of 1 the rule is fitted at can be far off: on six samples it was more than
+               1e-6 off on a spot of 100 on 3,067 of the 7,621 rows where the default takes it, by up to 1.6e-4, and
+               no one scaling suits every row (#486). So it is checked. On the nodes at 1, and on those at 2/3, the rule
+               also integrates the control variate corrected so that the integrand has no singularity where its
+               denominator vanishes (AnalyticHestonEngine::AP_Helper::AsymptoticChFCorrection, with lambda the
+               reciprocal of the row's step). Where the corrected prices at 1 and 2/3 differ by more than 1e-9 times the
+               spot, the engine takes AnalyticHestonEngine's price with AngledContour on exp-sinh at 1e-12; where that
+               throws, with OptimalCV on exp-sinh at 1e-12; and where both do, the uncorrected price at 1, as before.
+               Elsewhere it takes the uncorrected price at 1 where the corrected one is within 1e-9 times the spot of
+               it, so that a price that was right stays to the bit, and the corrected price otherwise. On those rows it
+               keeps 1,806 prices, corrects 4,862 and falls back on 953, and of the 7,610 with a reference none is more
+               than 1e-6 off, the worst 2.1e-7. The second scaling was chosen against 0.5 and 0.79, and the tolerance
+               against 3e-10 times the spot, on four of the samples; the other two were drawn afterwards. */
+            const auto rule1 = ruleAt(1.0), rule2 = ruleAt(2.0 / 3.0);
+            const AnalyticHestonEngine::AP_Helper::AsymptoticChFCorrection corrected1(helper, 1.0 / rule1.second),
+                corrected2(helper, 1.0 / rule2.second);
+
+            const Real s = sumOn(rule1, helper);
+            h_cv = s * fwd / M_PI;
+            const Real h1 = (s + sumOn(rule1, corrected1)) * fwd / M_PI;
+            const Real h2 = sumOn(rule2, [&](Real u) { return helper(u) + corrected2(u); }) * fwd / M_PI;
+            const Real cv1 = cvValue + corrected1.controlVariateValue();
+            const Real cv2 = cvValue + corrected2.controlVariateValue();
+
+            const Real tolerance = 1e-9 * spot;
+            if (!(std::fabs((cv1 + h1) - (cv2 + h2)) * rd <= tolerance))
+            {
+                // built here, as few prices fall back
+                const auto fallback = [&](AnalyticHestonEngine::ComplexLogFormula formula)
+                {
+                    return AnalyticHestonEngine(*model_, formula, AnalyticHestonEngine::Integration::expSinh(1e-12))
+                        .priceVanillaPayoff(payoff, maturityDate);
+                };
+                try
+                {
+                    results_.value = fallback(AnalyticHestonEngine::AngledContour);
+                    return;
+                }
+                catch (const std::exception&)
+                {
+                }
+                // OptimalCV comes second: near rho = -1 and 1 it can take AsymptoticChF, and be far off (#296)
+                try
+                {
+                    results_.value = fallback(AnalyticHestonEngine::OptimalCV);
+                    return;
+                }
+                catch (const std::exception&)
+                {
+                    // the uncorrected price at 1
+                }
+            }
+            else if (std::fabs((cvValue + h_cv) - (cv1 + h1)) * rd > tolerance)
+            {
+                cvValue = cv1;
+                h_cv = h1;
+            }
         }
-
-        const Real h_cv = s * fwd / M_PI;
-        const Real cvValue = helper.controlVariateValue();
+        else
+        {
+            h_cv = sumOn(ruleAt(scalingFactor), helper) * fwd / M_PI;
+        }
 
         switch (payoff->optionType())
         {
