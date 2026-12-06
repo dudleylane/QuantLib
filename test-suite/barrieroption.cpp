@@ -21,6 +21,7 @@
  FOR A PARTICULAR PURPOSE.  See the license for more details.
 */
 
+#include "preconditions.hpp"
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
 #include <ql/experimental/barrieroption/perturbativebarrieroptionengine.hpp>
@@ -1796,6 +1797,120 @@ BOOST_AUTO_TEST_CASE(testPerturbativeEngineFromSeveralThreads, *boost::unit_test
             BOOST_CHECK_MESSAGE(seen[i][round] == expected[i],
                                 "thread " << i << " got results in round " << round
                                           << " that differ from the same calculation on one thread");
+}
+
+BOOST_AUTO_TEST_CASE(testPerturbativeEngineAtLowVolatility)
+{
+    BOOST_TEST_MESSAGE("Testing the perturbative engine at low volatility...");
+
+    // At low volatility the engine's terms carry exponentials that grow like exp(2 (r - q) |log(S/H)| / sigma^2)
+    // beside probabilities that shrink as fast.  Order 1, the default, took the difference of two such terms and lost
+    // it to rounding, 2.9 % off at 1.5 % on the first market here and off by orders of magnitude below that, and every
+    // order overflowed to NaN at 0.3 % (#522).  On a flat market each order is the analytic price, and where the
+    // risk-free rate rises and the barrier is out of reach, the European one.  Orders 0 and 1 are within 1.8e-10 of
+    // those, relatively, from 0.7 % up and wherever the forward ends on the barrier, and within 2.4e-8 below 0.7 %,
+    // where the engine's own normal distribution is that far off in its tail.  With no variance to the expiry the
+    // engine refuses.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date expiry(10, November, 2027);
+    const auto exercise = ext::make_shared<EuropeanExercise>(expiry);
+    const Handle<YieldTermStructure> flatR(flatRate(today, 0.05, dc)), q(flatRate(today, 0.02, dc));
+    // a zero rate of 2 % + 3 % t: the forward rate rises from 2 % to 8 %
+    const Handle<YieldTermStructure> risingR(
+        ext::make_shared<ZeroCurve>(std::vector<Date>{today, expiry}, std::vector<Rate>{0.02, 0.05}, dc));
+
+    const auto check = [&](const std::string& market, const Handle<YieldTermStructure>& r, Real spot, Real strike,
+                           Volatility vol, bool european, Real tolerance)
+    {
+        const auto process =
+            ext::make_shared<BlackScholesMertonProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(spot)), q, r,
+                                                        Handle<BlackVolTermStructure>(flatVol(today, vol, dc)));
+        const auto payoff = ext::make_shared<PlainVanillaPayoff>(Option::Put, strike);
+        BarrierOption option(Barrier::UpOut, 120.0, 0.0, payoff, exercise);
+        Real expected;
+        if (european)
+        {
+            // blackFormula, as AnalyticEuropeanEngine loses a put this far out of the money to rounding (#561)
+            const Real discount = r->discount(expiry);
+            expected = blackFormula(Option::Put, strike, spot * q->discount(expiry) / discount,
+                                    vol * std::sqrt(dc.yearFraction(today, expiry)), discount);
+        }
+        else
+        {
+            option.setPricingEngine(ext::make_shared<AnalyticBarrierEngine>(process));
+            expected = option.NPV();
+        }
+        for (Natural order : {0U, 1U})
+        {
+            option.setPricingEngine(ext::make_shared<PerturbativeBarrierOptionEngine>(process, order));
+            const Real calculated = option.NPV();
+            BOOST_CHECK_MESSAGE(std::fabs(calculated / expected - 1.0) <= tolerance,
+                                market << " at a volatility of " << vol << ", order " << order << ":\n    calculated: "
+                                       << std::setprecision(16) << calculated << "\n    expected:   " << expected
+                                       << "\n    relative error: " << std::setprecision(3)
+                                       << std::fabs(calculated / expected - 1.0) << " (tolerance " << tolerance << ")");
+        }
+    };
+
+    for (Volatility vol : {0.02, 0.015, 0.012, 0.01, 0.007, 0.005, 0.003, 0.001})
+        check("#522's flat market", flatR, 100.0, 100.0, vol, false, vol >= 0.007 ? 1.0e-9 : 1.0e-7);
+    for (Volatility vol : {0.02, 0.015, 0.012, 0.01, 0.007, 0.005, 0.003, 0.001})
+        check("a rising risk-free rate", risingR, 100.0, 100.0, vol, true, vol >= 0.007 ? 1.0e-9 : 1.0e-7);
+    // the forward ends on the barrier, and the strike is above it
+    for (Volatility vol : {0.02, 0.01, 0.005, 0.003, 0.001})
+        check("a forward ending on the barrier", flatR, 120.0 * std::exp(-0.03), 125.0, vol, false, 1.0e-9);
+
+    const auto process =
+        ext::make_shared<BlackScholesMertonProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), q, flatR,
+                                                    Handle<BlackVolTermStructure>(flatVol(today, 0.0, dc)));
+    BarrierOption option(Barrier::UpOut, 120.0, 0.0, ext::make_shared<PlainVanillaPayoff>(Option::Put, 100.0),
+                         exercise);
+    for (Natural order : {0U, 1U, 2U})
+    {
+        option.setPricingEngine(ext::make_shared<PerturbativeBarrierOptionEngine>(process, order));
+        BOOST_CHECK_EXCEPTION(option.NPV(), Error,
+                              ExpectedErrorMessage("needs variance from the risk-free curve's reference date to the "
+                                                   "expiry"));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testPerturbativeEngineSecondOrderTerm, *precondition(if_speed(Slow)))
+{
+    BOOST_TEST_MESSAGE("Testing the perturbative engine's second-order term...");
+
+    // Order 2 adds the second-order term of an expansion in the departure of the drift per unit of variance from its
+    // average.  Here r - q rises from 0 to 6 % over a year and the forward ends on the barrier, and the put is struck
+    // above the barrier, so that its payoff jumps there.  The term, from FdBlackScholesBarrierEngine's prices with the
+    // departure scaled by 0, 1/2 and 1 either way on 1,000 to 4,000 points in each direction, is 2.4159e-3 to 2e-4 of
+    // itself, and the engine's is 0.9 % above it (#563).  Before #522 order 2 took the derivative of D_F with its
+    // factor at the outer time, and the derivative of the terms the payoff's jump brings in with a sign and two
+    // arguments wrong, and for one of their two pairs not at all: the term was 20 % below.  A price at order 2 takes
+    // thousands of times as long as one at order 1.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date expiry(10, November, 2027);
+    const Handle<YieldTermStructure> r(flatRate(today, 0.05, dc));
+    // a zero rate of 5 % - 3 % t: q's forward rate falls from 5 % to -1 %
+    const Handle<YieldTermStructure> q(
+        ext::make_shared<ZeroCurve>(std::vector<Date>{today, expiry}, std::vector<Rate>{0.05, 0.02}, dc));
+    const auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(120.0 * std::exp(-0.03))), q, r,
+        Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+    BarrierOption option(Barrier::UpOut, 120.0, 0.0, ext::make_shared<PlainVanillaPayoff>(Option::Put, 125.0),
+                         ext::make_shared<EuropeanExercise>(expiry));
+    option.setPricingEngine(ext::make_shared<PerturbativeBarrierOptionEngine>(process, 1));
+    const Real firstOrder = option.NPV();
+    option.setPricingEngine(ext::make_shared<PerturbativeBarrierOptionEngine>(process, 2));
+    const Real term = option.NPV() - firstOrder;
+    const Real expected = 2.4159e-3, tolerance = 0.02;
+    BOOST_CHECK_MESSAGE(std::fabs(term / expected - 1.0) <= tolerance,
+                        "second-order term:\n    calculated: "
+                            << std::setprecision(8) << term << "\n    expected:   " << expected
+                            << "\n    relative error: " << std::setprecision(3) << std::fabs(term / expected - 1.0)
+                            << " (tolerance " << tolerance << ")");
 }
 
 BOOST_AUTO_TEST_CASE(testLowVolatilityLargeCarry)
