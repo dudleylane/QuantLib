@@ -116,13 +116,13 @@ namespace QuantLib
         Real strike_, forward_, stdDev_, discount_, variance_;
         Real d1_, d2_;
         Real alpha_, beta_, DalphaDd1_, DbetaDd2_;
+        // cum_d1_ and cum_d2_ are the probabilities on the option's own side of the strike: N(d1) and N(d2) for a
+        // call, N(-d1) and N(-d2) for a put.
         Real n_d1_, cum_d1_, n_d2_, cum_d2_;
         Real x_, DxDs_, DxDstrike_;
         // The payoff's jump as the asset rises through the strike, so that F alpha' + x beta' = jump_ n(d2): zero for a
         // vanilla option.
         Real jump_;
-        // The payoff's type, which sets the side of the strike the in-the-money probabilities are taken on.
-        Option::Type optionType_;
     };
 
     // inline

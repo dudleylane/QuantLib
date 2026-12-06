@@ -82,14 +82,18 @@ namespace QuantLib
         QL_REQUIRE(stdDev_ >= 0.0, "stdDev (" << stdDev_ << ") must be non-negative");
         QL_REQUIRE(discount_ > 0.0, "discount (" << discount_ << ") must be positive");
 
+        // cum_d1_ and cum_d2_ are the probabilities on the option's own side of the strike: N(d1) and N(d2) for a
+        // call, N(-d1) and N(-d2) for a put, each taken from its own argument.  As 1 - N(d1) and 1 - N(d2) a put's
+        // kept only the rounding of N(d1) and N(d2) near 1, and far out of the money it priced below zero (#561).
+        const bool put = p->optionType() == Option::Put;
         if (stdDev_ >= QL_EPSILON)
         {
             if (zeroStrike(strike_))
             {
                 d1_ = QL_MAX_REAL;
                 d2_ = QL_MAX_REAL;
-                cum_d1_ = 1.0;
-                cum_d2_ = 1.0;
+                cum_d1_ = put ? 0.0 : 1.0;
+                cum_d2_ = put ? 0.0 : 1.0;
                 n_d1_ = 0.0;
                 n_d2_ = 0.0;
             }
@@ -98,8 +102,8 @@ namespace QuantLib
                 d1_ = std::log(forward_ / strike_) / stdDev_ + 0.5 * stdDev_;
                 d2_ = d1_ - stdDev_;
                 CumulativeNormalDistribution f;
-                cum_d1_ = f(d1_);
-                cum_d2_ = f(d2_);
+                cum_d1_ = f(put ? -d1_ : d1_);
+                cum_d2_ = f(put ? -d2_ : d2_);
                 n_d1_ = f.derivative(d1_);
                 n_d2_ = f.derivative(d2_);
             }
@@ -119,8 +123,8 @@ namespace QuantLib
             {
                 d1_ = QL_MAX_REAL;
                 d2_ = QL_MAX_REAL;
-                cum_d1_ = 1.0;
-                cum_d2_ = 1.0;
+                cum_d1_ = put ? 0.0 : 1.0;
+                cum_d2_ = put ? 0.0 : 1.0;
                 n_d1_ = 0.0;
                 n_d2_ = 0.0;
             }
@@ -128,8 +132,8 @@ namespace QuantLib
             {
                 d1_ = QL_MIN_REAL;
                 d2_ = QL_MIN_REAL;
-                cum_d1_ = 0.0;
-                cum_d2_ = 0.0;
+                cum_d1_ = put ? 1.0 : 0.0;
+                cum_d2_ = put ? 1.0 : 0.0;
                 n_d1_ = 0.0;
                 n_d2_ = 0.0;
             }
@@ -145,8 +149,6 @@ namespace QuantLib
         // A vanilla option pays nothing at the strike.
         jump_ = 0.0;
 
-        optionType_ = p->optionType();
-
         // this part is always executed.
         // in case of plain-vanilla payoffs, it is also the only part
         // which is executed.
@@ -159,10 +161,10 @@ namespace QuantLib
                 DbetaDd2_ = -n_d2_; // -n(d2)
                 break;
             case Option::Put:
-                alpha_ = -1.0 + cum_d1_; // -N(-d1)
-                DalphaDd1_ = n_d1_;      //  n( d1)
-                beta_ = 1.0 - cum_d2_;   //  N(-d2)
-                DbetaDd2_ = -n_d2_;      // -n( d2)
+                alpha_ = 0.0 - cum_d1_; // -N(-d1), and +0 where that vanishes
+                DalphaDd1_ = n_d1_;     //  n( d1)
+                beta_ = cum_d2_;        //  N(-d2)
+                DbetaDd2_ = -n_d2_;     // -n( d2)
                 break;
             default:
                 QL_FAIL("invalid option type");
@@ -194,7 +196,7 @@ namespace QuantLib
                 black_.jump_ = payoff.cashPayoff();
                 break;
             case Option::Put:
-                black_.beta_ = 1.0 - black_.cum_d2_;
+                black_.beta_ = black_.cum_d2_; // N(-d2)
                 black_.DbetaDd2_ = -black_.n_d2_;
                 black_.jump_ = -payoff.cashPayoff();
                 break;
@@ -214,7 +216,7 @@ namespace QuantLib
                 black_.jump_ = black_.strike_;
                 break;
             case Option::Put:
-                black_.alpha_ = 1.0 - black_.cum_d1_;
+                black_.alpha_ = black_.cum_d1_; // N(-d1)
                 black_.DalphaDd1_ = -black_.n_d1_;
                 black_.jump_ = -black_.strike_;
                 break;
@@ -424,21 +426,15 @@ namespace QuantLib
         return maturity * discount_ * temp;
     }
 
-    // A put's probabilities come from -d2 and -d1 themselves rather than as 1 - N(d2) and 1 - N(d1), which would lose a
-    // small one to cancellation. In the limiting cases d1 and d2 are 0 or +-QL_MAX_REAL, where the distribution gives
-    // 0.5, 1 and 0 exactly, as initialize() sets for a call.
+    // initialize() takes a put's probabilities from -d2 and -d1 themselves, so these are the option's own.
     Real BlackCalculator::itmCashProbability() const
     {
-        if (optionType_ == Option::Call)
-            return cum_d2_;
-        return CumulativeNormalDistribution()(-d2_);
+        return cum_d2_;
     }
 
     Real BlackCalculator::itmAssetProbability() const
     {
-        if (optionType_ == Option::Call)
-            return cum_d1_;
-        return CumulativeNormalDistribution()(-d1_);
+        return cum_d1_;
     }
 
     Real BlackCalculator::strikeSensitivity() const
