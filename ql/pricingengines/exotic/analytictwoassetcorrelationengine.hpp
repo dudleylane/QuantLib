@@ -31,7 +31,12 @@ namespace QuantLib
 {
 
     //! Analytic two-asset correlation %option engine
-    /*! Formulas by Zhang, from Haug's "Option Pricing Formulas". */
+    /*! Formulas by Zhang, from Haug's "Option Pricing Formulas".
+
+        Each asset's volatility is read at its own strike, the first's at the payoff's strike X1 and the second's at
+        X2, so at zero correlation the price is N(y1), or N(-y1) for a put, times the second asset's vanilla price at
+        X2.
+    */
     class AnalyticTwoAssetCorrelationEngine : public TwoAssetCorrelationOption::engine
     {
       public:

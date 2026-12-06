@@ -20,8 +20,12 @@
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
 #include <ql/instruments/twoassetcorrelationoption.hpp>
+#include <ql/math/distributions/normaldistribution.hpp>
+#include <ql/pricingengines/blackformula.hpp>
 #include <ql/pricingengines/exotic/analytictwoassetcorrelationengine.hpp>
 #include <ql/quotes/simplequote.hpp>
+#include <ql/termstructures/volatility/equityfx/blackvariancesurface.hpp>
+#include <ql/time/calendars/nullcalendar.hpp>
 #include <ql/time/daycounters/actual360.hpp>
 #include <ql/time/daycounters/actual365fixed.hpp>
 #include <ql/utilities/dataformatters.hpp>
@@ -119,6 +123,80 @@ BOOST_AUTO_TEST_CASE(testAgainstDefinition)
                                   << c.strike2 << ", correlation " << c.rho)
         {
             BOOST_CHECK_SMALL(option.NPV() - c.value, 1.0e-10);
+        }
+    }
+}
+
+
+BOOST_AUTO_TEST_CASE(testEachVolatilityAtItsOwnStrike)
+{
+    BOOST_TEST_MESSAGE("Testing two-asset correlation options with each volatility at its own strike...");
+
+    // The engine read both volatilities at the payoff's strike X1, so on a skew the second asset's was the one for the
+    // first asset's strike (#525). At zero correlation the price is N(y1), or N(-y1) for a put, times the second
+    // asset's vanilla price at X2, which takes the volatility for X2: with the second volatility read at X1, the
+    // options below with X1 != X2 were 3.3 % to 29 % off it. At any correlation the price is the one on two flat
+    // volatilities, each the skew's at its own asset's strike.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date expiry = today + 365;
+
+    // a skew, 23 % at 70 and 17 % at 130, the same at each date
+    const std::vector<Real> strikes = {70.0, 80.0, 90.0, 100.0, 110.0, 120.0, 130.0};
+    const std::vector<Date> dates = {today + 180, today + 365, today + 730};
+    Matrix vols(strikes.size(), dates.size());
+    for (Size i = 0; i < strikes.size(); ++i)
+        for (Size j = 0; j < dates.size(); ++j)
+            vols[i][j] = 0.20 - 0.10 * (strikes[i] - 100.0) / 100.0;
+    const auto skew = ext::make_shared<BlackVarianceSurface>(today, NullCalendar(), dates, strikes, vols, dc);
+
+    const Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0));
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.05, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.02, dc));
+    const auto process = [&](const ext::shared_ptr<BlackVolTermStructure>& vol)
+    { return ext::make_shared<BlackScholesMertonProcess>(spot, qTS, rTS, Handle<BlackVolTermStructure>(vol)); };
+    const auto onSkew = process(skew);
+
+    const Time T = dc.yearFraction(today, expiry);
+    const DiscountFactor discount = rTS->discount(expiry);
+    const Real forward = spot->value() * qTS->discount(expiry) / discount;
+    const CumulativeNormalDistribution N;
+
+    const std::pair<Real, Real> strikePairs[] = {{90.0, 110.0}, {110.0, 90.0}, {100.0, 120.0}, {105.0, 105.0}};
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        for (const auto& [strike1, strike2] : strikePairs)
+        {
+            BOOST_TEST_CONTEXT(type << " with strikes " << strike1 << " and " << strike2)
+            {
+                const Volatility vol1 = skew->blackVol(expiry, strike1);
+                const Volatility vol2 = skew->blackVol(expiry, strike2);
+                TwoAssetCorrelationOption option(type, strike1, strike2, ext::make_shared<EuropeanExercise>(expiry));
+
+                // at zero correlation, against N(+-y1) times Black's price of the second asset at X2
+                option.setPricingEngine(ext::make_shared<AnalyticTwoAssetCorrelationEngine>(
+                    onSkew, onSkew, Handle<Quote>(ext::make_shared<SimpleQuote>(0.0))));
+                const Real y1 = (std::log(forward / strike1) - vol1 * vol1 * T / 2.0) / (vol1 * std::sqrt(T));
+                const Real expected = N(type == Option::Call ? y1 : -y1) *
+                                      blackFormula(type, strike2, forward, vol2 * std::sqrt(T), discount);
+                BOOST_CHECK_SMALL(option.NPV() / expected - 1.0, 1.0e-12);
+
+                // at any correlation, the price on two flat volatilities, each the skew's at its own asset's strike
+                for (Real rho : {-0.5, 0.0, 0.5})
+                {
+                    BOOST_TEST_CONTEXT("correlation " << rho)
+                    {
+                        const Handle<Quote> correlation(ext::make_shared<SimpleQuote>(rho));
+                        option.setPricingEngine(
+                            ext::make_shared<AnalyticTwoAssetCorrelationEngine>(onSkew, onSkew, correlation));
+                        const Real onTheSkew = option.NPV();
+                        option.setPricingEngine(ext::make_shared<AnalyticTwoAssetCorrelationEngine>(
+                            process(flatVol(today, vol1, dc)), process(flatVol(today, vol2, dc)), correlation));
+                        BOOST_CHECK_EQUAL(onTheSkew, option.NPV());
+                    }
+                }
+            }
         }
     }
 }
