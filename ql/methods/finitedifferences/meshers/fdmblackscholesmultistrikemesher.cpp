@@ -46,8 +46,9 @@ namespace QuantLib
         const Real spot = process->x0();
         QL_REQUIRE(spot > 0.0, "negative or null underlying given");
 
-        const DiscountFactor d =
-            process->dividendYield()->discount(maturity) / process->riskFreeRate()->discount(maturity);
+        // the dividend curve and the volatility at their own times of the maturity's date (#520)
+        const DiscountFactor d = process->dividendYield()->discount(process->dividendClock()(maturity)) /
+                                 process->riskFreeRate()->discount(maturity);
         const Real minStrike = *std::min_element(strikes.begin(), strikes.end());
         const Real maxStrike = *std::max_element(strikes.begin(), strikes.end());
 
@@ -58,8 +59,11 @@ namespace QuantLib
 
         // Set the grid boundaries
         const Real normInvEps = InverseCumulativeNormal()(1 - eps);
-        const Real sigmaSqrtTmin = process->blackVolatility()->blackVol(maturity, minStrike) * std::sqrt(maturity);
-        const Real sigmaSqrtTmax = process->blackVolatility()->blackVol(maturity, maxStrike) * std::sqrt(maturity);
+        const Time volatilityMaturity = process->volatilityClock()(maturity);
+        const Real sigmaSqrtTmin =
+            process->blackVolatility()->blackVol(volatilityMaturity, minStrike) * std::sqrt(volatilityMaturity);
+        const Real sigmaSqrtTmax =
+            process->blackVolatility()->blackVol(volatilityMaturity, maxStrike) * std::sqrt(volatilityMaturity);
 
         const Real xMin =
             std::min(0.8 * std::log(0.8 * spot * spot / maxStrike),

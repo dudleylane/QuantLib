@@ -28,10 +28,16 @@ namespace QuantLib
                                                            Handle<YieldTermStructure> rTS,
                                                            Handle<YieldTermStructure> qTS,
                                                            std::function<Real(Date)> toTime,
-                                                           Time maturity)
+                                                           Time maturity,
+                                                           std::function<Time(Time)> toDividendTime)
     : dividendSchedule_(std::move(dividendSchedule)), rTS_(std::move(rTS)), qTS_(std::move(qTS)),
-      toTime_(std::move(toTime)), maturity_(maturity)
+      toTime_(std::move(toTime)), maturity_(maturity), toDividendTime_(std::move(toDividendTime))
     {
+    }
+
+    Time EscrowedDividendAdjustment::dividendTime(Time t) const
+    {
+        return toDividendTime_ ? toDividendTime_(t) : t;
     }
 
 
@@ -45,8 +51,8 @@ namespace QuantLib
 
             if (divTime >= t && divTime <= maturity_)
             {
-                divAdj -= dividend->amount() * rTS_->discount(divTime) / rTS_->discount(t) * qTS_->discount(t) /
-                          qTS_->discount(divTime);
+                divAdj -= dividend->amount() * rTS_->discount(divTime) / rTS_->discount(t) *
+                          qTS_->discount(dividendTime(t)) / qTS_->discount(dividendTime(divTime));
             }
         }
 

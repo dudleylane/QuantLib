@@ -34,13 +34,19 @@ namespace QuantLib
     class EscrowedDividendAdjustment
     {
       public:
+        /*! \p toDividendTime takes a time that \p toTime gives to the dividend curve's time of the same date;
+            without one, the dividend curve is read at the times \p toTime gives (#520).
+        */
         EscrowedDividendAdjustment(DividendSchedule dividendSchedule,
                                    Handle<YieldTermStructure> rTS,
                                    Handle<YieldTermStructure> qTS,
                                    std::function<Real(Date)> toTime,
-                                   Time maturity);
+                                   Time maturity,
+                                   std::function<Time(Time)> toDividendTime = {});
 
         Real dividendAdjustment(Time t) const;
+        //! the dividend curve's time of the date whose time, as \p toTime gives it, is \p t
+        Time dividendTime(Time t) const;
 
         const Handle<YieldTermStructure>& riskFreeRate() const;
         const Handle<YieldTermStructure>& dividendYield() const;
@@ -50,6 +56,7 @@ namespace QuantLib
         const Handle<YieldTermStructure> rTS_, qTS_;
         const std::function<Real(Date)> toTime_;
         const Time maturity_;
+        const std::function<Time(Time)> toDividendTime_;
     };
 }
 

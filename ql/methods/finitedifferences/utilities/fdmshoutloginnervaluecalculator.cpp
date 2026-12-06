@@ -37,9 +37,11 @@ namespace QuantLib
         Time maturity,
         ext::shared_ptr<PlainVanillaPayoff> payoff,
         ext::shared_ptr<FdmMesher> mesher,
-        Size direction)
+        Size direction,
+        std::function<Time(Time)> toVolatilityTime)
     : blackVolatility_(std::move(blackVolatility)), escrowedDividendAdj_(std::move(escrowedDividendAdj)),
-      maturity_(maturity), payoff_(std::move(payoff)), mesher_(std::move(mesher)), direction_(direction)
+      maturity_(maturity), payoff_(std::move(payoff)), mesher_(std::move(mesher)), direction_(direction),
+      toVolatilityTime_(std::move(toVolatilityTime))
     {
     }
 
@@ -49,14 +51,17 @@ namespace QuantLib
 
         const Real s_t = std::exp(mesher_->location(iter, direction_));
 
-        const DiscountFactor qf = escrowedDividendAdj_->dividendYield()->discount(maturity_) /
-                                  escrowedDividendAdj_->dividendYield()->discount(t);
+        const DiscountFactor qf =
+            escrowedDividendAdj_->dividendYield()->discount(escrowedDividendAdj_->dividendTime(maturity_)) /
+            escrowedDividendAdj_->dividendYield()->discount(escrowedDividendAdj_->dividendTime(t));
 
         const DiscountFactor df = escrowedDividendAdj_->riskFreeRate()->discount(maturity_) /
                                   escrowedDividendAdj_->riskFreeRate()->discount(t);
 
         const Real fwd = s_t * qf / df;
-        const Volatility stdDev = blackVolatility_->blackForwardVol(t, maturity_, s_t) * std::sqrt(maturity_ - t);
+        const Time s = toVolatilityTime_ ? toVolatilityTime_(t) : t;
+        const Time sT = toVolatilityTime_ ? toVolatilityTime_(maturity_) : maturity_;
+        const Volatility stdDev = blackVolatility_->blackForwardVol(s, sT, s_t) * std::sqrt(sT - s);
 
         const Real npv = blackFormula(payoff_->optionType(), s_t, fwd, stdDev, df);
 

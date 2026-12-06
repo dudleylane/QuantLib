@@ -39,10 +39,21 @@
 #include <ql/instruments/twoassetbarrieroption.hpp>
 #include <ql/instruments/twoassetcorrelationoption.hpp>
 #include <ql/instruments/vanillaoption.hpp>
+#include <ql/instruments/vanillaswingoption.hpp>
 #include <ql/instruments/varianceswap.hpp>
+#include <ql/methods/finitedifferences/meshers/fdmblackscholesmesher.hpp>
+#include <ql/methods/finitedifferences/meshers/fdmblackscholesmultistrikemesher.hpp>
+#include <ql/methods/finitedifferences/meshers/fdmmeshercomposite.hpp>
+#include <ql/methods/finitedifferences/meshers/uniform1dmesher.hpp>
+#include <ql/methods/finitedifferences/operators/fdm2dblackscholesop.hpp>
+#include <ql/methods/finitedifferences/operators/fdmblackscholesfwdop.hpp>
+#include <ql/methods/finitedifferences/operators/fdmblackscholesop.hpp>
+#include <ql/methods/finitedifferences/operators/fdmcirop.hpp>
+#include <ql/methods/finitedifferences/operators/fdmlinearoplayout.hpp>
 #include <ql/pricingengines/asian/analytic_cont_geom_av_price.hpp>
 #include <ql/pricingengines/asian/analytic_discr_geom_av_price.hpp>
 #include <ql/pricingengines/asian/continuousarithmeticasianlevyengine.hpp>
+#include <ql/pricingengines/asian/fdblackscholesasianengine.hpp>
 #include <ql/pricingengines/asian/mc_discr_arith_av_price.hpp>
 #include <ql/pricingengines/barrier/analyticbarrierengine.hpp>
 #include <ql/pricingengines/barrier/analyticdoublebarrierbinaryengine.hpp>
@@ -51,7 +62,10 @@
 #include <ql/pricingengines/barrier/analyticsoftbarrierengine.hpp>
 #include <ql/pricingengines/barrier/analytictwoassetbarrierengine.hpp>
 #include <ql/pricingengines/barrier/binomialbarrierengine.hpp>
+#include <ql/pricingengines/barrier/fdblackscholesbarrierengine.hpp>
 #include <ql/pricingengines/barrier/mcbarrierengine.hpp>
+#include <ql/pricingengines/basket/fd2dblackscholesvanillaengine.hpp>
+#include <ql/pricingengines/basket/fdndimblackscholesvanillaengine.hpp>
 #include <ql/pricingengines/basket/mcamericanbasketengine.hpp>
 #include <ql/pricingengines/basket/mceuropeanbasketengine.hpp>
 #include <ql/pricingengines/bond/binomialconvertibleengine.hpp>
@@ -69,16 +83,22 @@
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
 #include <ql/pricingengines/vanilla/binomialengine.hpp>
 #include <ql/pricingengines/vanilla/cashdividendeuropeanengine.hpp>
+#include <ql/pricingengines/vanilla/fdblackscholesshoutengine.hpp>
+#include <ql/pricingengines/vanilla/fdblackscholesvanillaengine.hpp>
+#include <ql/pricingengines/vanilla/fdcirvanillaengine.hpp>
+#include <ql/pricingengines/vanilla/fdsimplebsswingengine.hpp>
 #include <ql/pricingengines/vanilla/mcamericanengine.hpp>
 #include <ql/pricingengines/vanilla/mcdigitalengine.hpp>
 #include <ql/pricingengines/vanilla/mceuropeanengine.hpp>
 #include <ql/pricingengines/vanilla/qdfpamericanengine.hpp>
 #include <ql/pricingengines/vanilla/qdplusamericanengine.hpp>
 #include <ql/processes/blackscholesprocess.hpp>
+#include <ql/processes/coxingersollrossprocess.hpp>
 #include <ql/processes/stochasticprocessarray.hpp>
 #include <ql/quotes/simplequote.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
 #include <ql/termstructures/volatility/equityfx/blackvariancecurve.hpp>
+#include <ql/termstructures/volatility/equityfx/localvoltermstructure.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
 #include <ql/time/calendars/nullcalendar.hpp>
 #include <ql/time/daycounters/actual360.hpp>
@@ -114,7 +134,8 @@ namespace
     using ClockProcess = ext::shared_ptr<GeneralizedBlackScholesProcess>;
     using ClockPricer = std::function<Real(const ClockProcess&)>;
 
-    ClockProcess clockProcess(const DayCounter& riskFree, const DayCounter& dividend, Volatility vol)
+    ClockProcess
+    clockProcess(const DayCounter& riskFree, const DayCounter& dividend, Volatility vol, Rate dividendYield = 0.02)
     {
         const Date today = Settings::instance().evaluationDate();
         const auto curve = [&today](Rate rate, const DayCounter& dc)
@@ -123,7 +144,7 @@ namespace
                 ext::make_shared<FlatForward>(today, rate / dc.yearFraction(today, today + 365), dc, Continuous));
         };
         return ext::make_shared<GeneralizedBlackScholesProcess>(
-            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), curve(0.02, dividend), curve(0.05, riskFree),
+            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), curve(dividendYield, dividend), curve(0.05, riskFree),
             Handle<BlackVolTermStructure>(
                 ext::make_shared<BlackConstantVol>(today, NullCalendar(), vol, Actual365Fixed())));
     }
@@ -1207,13 +1228,14 @@ BOOST_AUTO_TEST_CASE(testBinaryAndPerturbativeBarrierEnginesOnEveryClock)
 namespace
 {
 
-    // Curves at 5 % and 2 %, continuous, on the given day counters, each set to discount to the expiry as such a curve
-    // on Actual365Fixed does, the spot at 100 and the given volatility.  Where a day counter isn't proportional to
-    // Actual365Fixed, its curve discounts the dates before the expiry otherwise.
+    // Curves at 5 % and the given dividend yield, continuous, on the given day counters, each set to discount to the
+    // expiry as such a curve on Actual365Fixed does, the spot at 100 and the given volatility.  Where a day counter
+    // isn't proportional to Actual365Fixed, its curve discounts the dates before the expiry otherwise.
     ClockProcess clockProcessTo(const Date& expiry,
                                 const DayCounter& riskFree,
                                 const DayCounter& dividend,
-                                const Handle<BlackVolTermStructure>& vol)
+                                const Handle<BlackVolTermStructure>& vol,
+                                Rate dividendYield = 0.02)
     {
         const Date today = Settings::instance().evaluationDate();
         const auto curve = [&](Rate rate, const DayCounter& dc)
@@ -1223,7 +1245,8 @@ namespace
                 Continuous));
         };
         return ext::make_shared<GeneralizedBlackScholesProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
-                                                                curve(0.02, dividend), curve(0.05, riskFree), vol);
+                                                                curve(dividendYield, dividend), curve(0.05, riskFree),
+                                                                vol);
     }
 
     Handle<BlackVolTermStructure> clockFlatVol(Volatility vol, const DayCounter& dc)
@@ -1893,8 +1916,667 @@ BOOST_AUTO_TEST_CASE(testClockMapTakesEachTimeToItsDate)
         BOOST_CHECK_SMALL(map(t) - isda.yearFraction(today, newYear), 1.0e-15);
     }
 
+    // Over a span, the other day counter's time per unit of the first one's: from 20 December 2027 to 10 January 2028
+    // Thirty360 counts 20 days where Actual365Fixed counts 21, none from 31 December to 1 January.  Over no span, the
+    // slope on the day; and the identity's is 1 either way.
+    {
+        const detail::ClockMap map(a365, today, thirty);
+        const Date start(20, December, 2027), end(10, January, 2028);
+        const Time t1 = a365.yearFraction(today, start), t2 = a365.yearFraction(today, end);
+        BOOST_CHECK_SMALL(map.slope(t1, t2) - (thirty.yearFraction(start, end) / (t2 - t1)), 1.0e-14);
+        BOOST_CHECK_SMALL(map.slope(t1, t2) - (20.0 / 360.0) / (21.0 / 365.0), 1.0e-14);
+        BOOST_CHECK_EQUAL(map.slope(t1, t1), map.slope(t1));
+        BOOST_CHECK_EQUAL(detail::ClockMap().slope(t1, t2), 1.0);
+        BOOST_CHECK_EQUAL(detail::ClockMap().slope(t1, t1), 1.0);
+    }
+
     // no date beyond the last one there is
     BOOST_CHECK_THROW(detail::ClockMap(a360, today, a365)(500.0), Error);
+}
+
+namespace
+{
+
+    // A volatility on the given day counter whose variance to each date is a flat volatility's on another one, linear
+    // in its own time within each day: on a market's risk-free day counter, another market's variance by date.
+    class ClockedFlatVol : public BlackVarianceTermStructure
+    {
+      public:
+        ClockedFlatVol(Volatility vol, const DayCounter& dayCounter, DayCounter counted)
+        : BlackVarianceTermStructure(Settings::instance().evaluationDate(), NullCalendar(), Following, dayCounter),
+          vol_(vol), counted_(std::move(counted))
+        {
+        }
+        Date maxDate() const override { return referenceDate() + 3 * 366; }
+        Real minStrike() const override { return QL_MIN_REAL; }
+        Real maxStrike() const override { return QL_MAX_REAL; }
+
+      protected:
+        Real blackVarianceImpl(Time t, Real) const override
+        {
+            // the last day whose time is at most t, and the fraction of the next one's time past it
+            const Date today = referenceDate();
+            Integer day = 0, after = maxDate() - today;
+            while (after - day > 1)
+            {
+                const Integer middle = (day + after) / 2;
+                if (dayCounter().yearFraction(today, today + middle) <= t)
+                    day = middle;
+                else
+                    after = middle;
+            }
+            const Time start = dayCounter().yearFraction(today, today + day),
+                       end = dayCounter().yearFraction(today, today + day + 1);
+            const Time counted = counted_.yearFraction(today, today + day),
+                       countedEnd = counted_.yearFraction(today, today + day + 1);
+            return vol_ * vol_ * (counted + (t - start) / (end - start) * (countedEnd - counted));
+        }
+
+      private:
+        Volatility vol_;
+        DayCounter counted_;
+    };
+
+    // A market: a process with the spot at 100, curves and a volatility on the market's day counters, and the given
+    // dividend yield and volatility; so an option's second asset has its own dividend curve and volatility.
+    using ClockMarket = std::function<ClockProcess(Rate dividendYield, Volatility vol)>;
+
+    // An option's value on a market, and the tolerance, relative, its values on two markets that differ only in their
+    // day counters are checked to.
+    struct ClockMarketPricer
+    {
+        std::string name;
+        std::function<Real(const ClockMarket&)> price;
+        Real tolerance;
+    };
+
+    // a cash dividend of 2 in 182 days
+    DividendSchedule clockDividends()
+    {
+        return {ext::make_shared<FixedDividend>(2.0, Date(Settings::instance().evaluationDate()) + 182)};
+    }
+
+    // Every finite-difference engine on Black-Scholes processes but the CIR hybrid's, on options expiring in the given
+    // number of days, and on the local volatility too, where asked, for the engines that take it.  Each is checked to
+    // about ten times what rounding moves its value by from a market on Actual365Fixed to the same one on Actual360,
+    // where nothing is mapped: a grid on the risk-free curve's time rounds otherwise where that curve counts days so.
+    std::vector<ClockMarketPricer> finiteDifferenceClockPricers(Integer days, bool localVol)
+    {
+        const Date today = Settings::instance().evaluationDate();
+        std::vector<Date> fixings;
+        for (Integer month = 1; month <= 12; ++month)
+            fixings.push_back(today + Period(month, Months));
+        Matrix correlation(2, 2, 0.5);
+        correlation[0][0] = correlation[1][1] = 1.0;
+
+        std::vector<ClockMarketPricer> pricers;
+        pricers.push_back({"European call at 100",
+                           [=](const ClockMarket& market)
+                           {
+                               VanillaOption option(clockPayoff(Option::Call, 100.0), clockExercise(days, false));
+                               option.setPricingEngine(
+                                   ext::make_shared<FdBlackScholesVanillaEngine>(market(0.02, 0.20), 400, 200));
+                               return option.NPV();
+                           },
+                           2.0e-10});
+        pricers.push_back({"American put at 100",
+                           [=](const ClockMarket& market)
+                           {
+                               VanillaOption option(clockPayoff(Option::Put, 100.0), clockExercise(days, true));
+                               option.setPricingEngine(
+                                   ext::make_shared<FdBlackScholesVanillaEngine>(market(0.02, 0.20), 400, 200));
+                               return option.NPV();
+                           },
+                           3.0e-10});
+        if (localVol)
+            pricers.push_back({"European call at 100, local volatility",
+                               [=](const ClockMarket& market)
+                               {
+                                   VanillaOption option(clockPayoff(Option::Call, 100.0), clockExercise(days, false));
+                                   option.setPricingEngine(ext::make_shared<FdBlackScholesVanillaEngine>(
+                                       market(0.02, 0.20), 400, 200, 0, FdmSchemeDesc::Douglas(), true));
+                                   return option.NPV();
+                               },
+                               2.0e-10});
+        for (auto model : {FdBlackScholesVanillaEngine::Spot, FdBlackScholesVanillaEngine::Escrowed})
+        {
+            const std::string modelName =
+                model == FdBlackScholesVanillaEngine::Spot ? ", the spot model" : ", the escrowed model";
+            pricers.push_back({"European call at 100 with a dividend of 2 in 182 days" + modelName,
+                               [=](const ClockMarket& market)
+                               {
+                                   VanillaOption option(clockPayoff(Option::Call, 100.0), clockExercise(days, false));
+                                   option.setPricingEngine(MakeFdBlackScholesVanillaEngine(market(0.02, 0.20))
+                                                               .withTGrid(200)
+                                                               .withXGrid(400)
+                                                               .withCashDividends({today + 182}, {2.0})
+                                                               .withCashDividendModel(model));
+                                   return option.NPV();
+                               },
+                               1.0e-10});
+        }
+        pricers.push_back({"American put at 100 with the dividend, the escrowed model",
+                           [=](const ClockMarket& market)
+                           {
+                               VanillaOption option(clockPayoff(Option::Put, 100.0), clockExercise(days, true));
+                               option.setPricingEngine(
+                                   MakeFdBlackScholesVanillaEngine(market(0.02, 0.20))
+                                       .withTGrid(200)
+                                       .withXGrid(400)
+                                       .withCashDividends({today + 182}, {2.0})
+                                       .withCashDividendModel(FdBlackScholesVanillaEngine::Escrowed));
+                               return option.NPV();
+                           },
+                           6.0e-8});
+        pricers.push_back({"down-and-out call at 100 over 90 with a rebate of 2",
+                           [=](const ClockMarket& market)
+                           {
+                               BarrierOption option(Barrier::DownOut, 90.0, 2.0, clockPayoff(Option::Call, 100.0),
+                                                    clockExercise(days));
+                               option.setPricingEngine(
+                                   ext::make_shared<FdBlackScholesBarrierEngine>(market(0.02, 0.20), 400, 200));
+                               return option.NPV();
+                           },
+                           4.0e-10});
+        for (bool dividend : {false, true})
+            pricers.push_back({dividend ? "shout put at 105 with the dividend" : "shout put at 105",
+                               [=](const ClockMarket& market)
+                               {
+                                   VanillaOption option(clockPayoff(Option::Put, 105.0),
+                                                        ext::make_shared<AmericanExercise>(today + days));
+                                   option.setPricingEngine(ext::make_shared<FdBlackScholesShoutEngine>(
+                                       market(0.02, 0.20), dividend ? clockDividends() : DividendSchedule(), 400, 200));
+                                   return option.NPV();
+                               },
+                               dividend ? 3.0e-7 : 2.0e-10});
+        pricers.push_back({"call at 100 on the arithmetic average of 12 monthly fixings",
+                           [=](const ClockMarket& market)
+                           {
+                               DiscreteAveragingAsianOption option(Average::Arithmetic, 0.0, 0, fixings,
+                                                                   clockPayoff(Option::Call, 100.0),
+                                                                   ext::make_shared<EuropeanExercise>(fixings.back()));
+                               option.setPricingEngine(
+                                   ext::make_shared<FdBlackScholesAsianEngine>(market(0.02, 0.20), 100, 100, 50));
+                               return option.NPV();
+                           },
+                           3.0e-8});
+        pricers.push_back({"swing put forward at 100, 3 of 12 monthly rights",
+                           [=](const ClockMarket& market)
+                           {
+                               VanillaSwingOption option(ext::make_shared<VanillaForwardPayoff>(Option::Put, 100.0),
+                                                         ext::make_shared<SwingExercise>(fixings), 0, 3);
+                               option.setPricingEngine(
+                                   ext::make_shared<FdSimpleBSSwingEngine>(market(0.02, 0.20), 50, 200));
+                               return option.NPV();
+                           },
+                           3.0e-8});
+        for (bool local : {false, true})
+        {
+            if (local && !localVol)
+                continue;
+            pricers.push_back(
+                {local ? "call at 100 on the larger of two assets, the second at a dividend yield of 3 % and a "
+                         "volatility of 30 %, correlated at 0.5, two-dimensional, local volatility" :
+                         "call at 100 on the larger of two assets, the second at a dividend yield of 3 % and a "
+                         "volatility of 30 %, correlated at 0.5, two-dimensional",
+                 [=](const ClockMarket& market)
+                 {
+                     BasketOption option(ext::make_shared<MaxBasketPayoff>(clockPayoff(Option::Call, 100.0)),
+                                         clockExercise(days));
+                     option.setPricingEngine(ext::make_shared<Fd2dBlackScholesVanillaEngine>(
+                         market(0.02, 0.20), market(0.03, 0.30), 0.5, 100, 100, 50, 0, FdmSchemeDesc::Hundsdorfer(),
+                         local));
+                     return option.NPV();
+                 },
+                 4.0e-8});
+        }
+        pricers.push_back(
+            {"the same, n-dimensional",
+             [=](const ClockMarket& market)
+             {
+                 BasketOption option(ext::make_shared<MaxBasketPayoff>(clockPayoff(Option::Call, 100.0)),
+                                     clockExercise(days));
+                 option.setPricingEngine(ext::make_shared<FdndimBlackScholesVanillaEngine>(
+                     std::vector<ClockProcess>{market(0.02, 0.20), market(0.03, 0.30)}, correlation, 30, 15));
+                 return option.NPV();
+             },
+             8.0e-8});
+        return pricers;
+    }
+
+    // A call at 100 on the CIR hybrid, whose rate runs on the risk-free curve's time, its parameters per year of that.
+    ClockMarketPricer cirClockPricer(Integer days)
+    {
+        return {"call at 100, the CIR hybrid",
+                [=](const ClockMarket& market)
+                {
+                    VanillaOption option(clockPayoff(Option::Call, 100.0), clockExercise(days));
+                    option.setPricingEngine(
+                        MakeFdCIRVanillaEngine(ext::make_shared<CoxIngersollRossProcess>(1.0792, 0.02438, 0.06, 0.0240),
+                                               market(0.02, 0.20), 0.00789));
+                    return option.NPV();
+                },
+                1.0e-12};
+    }
+
+    // the market whose curves are on the given day counters and whose volatility is on Actual365Fixed, as clockProcess
+    ClockMarket clockMarket(const DayCounter& riskFree, const DayCounter& dividend)
+    {
+        return [=](Rate dividendYield, Volatility vol) { return clockProcess(riskFree, dividend, vol, dividendYield); };
+    }
+
+    // A local volatility on Actual365Fixed that rises from 20 % by 10 % a year, whatever the spot, or that fails
+    // everywhere.
+    class ClockLocalVol : public LocalVolTermStructure
+    {
+      public:
+        explicit ClockLocalVol(bool fails)
+        : LocalVolTermStructure(Settings::instance().evaluationDate(), NullCalendar(), Following, Actual365Fixed()),
+          fails_(fails)
+        {
+        }
+        Date maxDate() const override { return Date::maxDate(); }
+        Real minStrike() const override { return QL_MIN_REAL; }
+        Real maxStrike() const override { return QL_MAX_REAL; }
+
+      protected:
+        Volatility localVolImpl(Time t, Real) const override
+        {
+            QL_REQUIRE(!fails_, "no local volatility here");
+            return 0.20 + 0.10 * t;
+        }
+
+      private:
+        bool fails_;
+    };
+
+    // the process with such a local volatility in place of the one its Black volatility gives
+    ClockProcess withClockLocalVol(const ClockProcess& process, bool fails)
+    {
+        return ext::make_shared<GeneralizedBlackScholesProcess>(
+            process->stateVariable(), process->dividendYield(), process->riskFreeRate(), process->blackVolatility(),
+            Handle<LocalVolTermStructure>(ext::make_shared<ClockLocalVol>(fails)));
+    }
+
+}
+
+BOOST_AUTO_TEST_CASE(testFiniteDifferenceEnginesOnEveryClock, *precondition(if_speed(Fast)))
+{
+    BOOST_TEST_MESSAGE("Testing the finite-difference engines on curves that count days otherwise...");
+
+    // The finite-difference engines step on the risk-free curve's time, and read the dividend curve and the volatility
+    // at those times on their own day counters (#520): on these markets their values were up to 0.93 % apart,
+    // relatively.  Their operators now read each between its own times of the dates of a step's two times, per unit of
+    // the risk-free curve's time, and their meshers each at its own time of the date it needs.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const auto markets = clockMarkets();
+    for (const auto& pricer : finiteDifferenceClockPricers(365, true))
+    {
+        BOOST_TEST_CONTEXT(pricer.name)
+        {
+            const Real expected = pricer.price(clockMarket(markets[0].first, markets[0].second));
+            for (Size i = 1; i < markets.size(); ++i)
+            {
+                BOOST_TEST_CONTEXT("the risk-free curve on " << markets[i].first.name() << " and the dividend curve on "
+                                                             << markets[i].second.name())
+                {
+                    checkClockClose(pricer.price(clockMarket(markets[i].first, markets[i].second)), expected,
+                                    pricer.tolerance);
+                }
+            }
+        }
+    }
+
+    // The CIR hybrid's rate runs on the risk-free curve's time, so here only the dividend curve may count days
+    // otherwise: on Actual360 the call was 0.18 % off.
+    const ClockMarketPricer cir = cirClockPricer(365);
+    BOOST_TEST_CONTEXT(cir.name)
+    {
+        checkClockClose(cir.price(clockMarket(Actual365Fixed(), Actual360())),
+                        cir.price(clockMarket(Actual365Fixed(), Actual365Fixed())), cir.tolerance);
+    }
+
+    // The two-asset engine steps on the first asset's risk-free curve's time, and maps it to the second's where that
+    // counts days otherwise.  With the first asset on Actual365Fixed's market and the second on another, the call was
+    // up to 0.11 % off, relatively (#520); with the second's structures read through its own maps from the first's
+    // time, unmapped, it would be 0.43 % off with the second's risk-free curve on Actual360.
+    for (bool local : {false, true})
+    {
+        BOOST_TEST_CONTEXT((local ? "the two-asset engine on the local volatility" : "the two-asset engine"))
+        {
+            const auto price = [=](const DayCounter& riskFree, const DayCounter& dividend)
+            {
+                BasketOption option(ext::make_shared<MaxBasketPayoff>(clockPayoff(Option::Call, 100.0)),
+                                    clockExercise(365));
+                option.setPricingEngine(ext::make_shared<Fd2dBlackScholesVanillaEngine>(
+                    clockProcess(markets[0].first, markets[0].second, 0.20, 0.02),
+                    clockProcess(riskFree, dividend, 0.30, 0.03), 0.5, 100, 100, 50, 0, FdmSchemeDesc::Hundsdorfer(),
+                    local));
+                return option.NPV();
+            };
+            const Real expected = price(markets[0].first, markets[0].second);
+            for (Size i = 1; i < markets.size(); ++i)
+            {
+                BOOST_TEST_CONTEXT("the second asset's risk-free curve on " << markets[i].first.name()
+                                                                            << " and its dividend curve on "
+                                                                            << markets[i].second.name())
+                {
+                    checkClockClose(price(markets[i].first, markets[i].second), expected, 1.0e-12);
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testFiniteDifferenceEnginesOnDayCountersThatArentProportional)
+{
+    BOOST_TEST_MESSAGE("Testing the finite-difference engines on day counters that aren't proportional...");
+
+    // From 10 November 2027 the year to come holds 29 February 2028.  G has the curves on ActualActual(ISDA), set to
+    // discount to the expiry as such curves on Actual365Fixed do, under a volatility on Actual365Fixed, and G' is G
+    // with a volatility on ActualActual(ISDA) whose variance to each date is G's.  H has every structure on
+    // Actual365Fixed but the volatility, on Thirty360, which counts no time on some days and three days on others, and
+    // H' is H with a volatility on Actual365Fixed whose variance to each date is H's.  An engine steps on the risk-free
+    // curve's time, the same on G and G' and on H and H', and reads the volatility between the dates of two times, so
+    // an option is worth on G what it is on G', and on H what it is on H', to rounding.  The engines but the
+    // n-dimensional one, which reads the volatility by date, read it on G and H at the risk-free curve's time on its
+    // own day counter (#520): G's values were from 0.051 % to 0.131 % below those on G', relatively, and H's from
+    // 0.009 % below those on H' to 0.135 % above.  The engines take no local volatility here: on G' and H' the slope of
+    // the variance changes from one date to the next, and the local volatility LocalVolSurface gives is that of the day
+    // that holds a step's middle, so those markets don't check it.
+    Settings::instance().evaluationDate() = Date(10, November, 2027);
+    const Date expiry = Date(Settings::instance().evaluationDate()) + 366;
+    const DayCounter a365 = Actual365Fixed(), isda = ActualActual(ActualActual::ISDA),
+                     thirty = Thirty360(Thirty360::BondBasis);
+    // a market with the curves on the given day counter and a flat volatility on the other, or, given a third, the
+    // volatility on the other day counter with a flat one's variance by date on the third
+    const auto market = [=](const DayCounter& curves, const DayCounter& volDayCounter, const DayCounter& counted)
+    {
+        return ClockMarket(
+            [=](Rate dividendYield, Volatility vol)
+            {
+                const Handle<BlackVolTermStructure> volTS =
+                    counted.empty() ?
+                        clockFlatVol(vol, volDayCounter) :
+                        Handle<BlackVolTermStructure>(ext::make_shared<ClockedFlatVol>(vol, volDayCounter, counted));
+                return clockProcessTo(expiry, curves, curves, volTS, dividendYield);
+            });
+    };
+    const ClockMarket g = market(isda, a365, DayCounter()), gPrime = market(isda, isda, a365);
+    const ClockMarket h = market(a365, thirty, DayCounter()), hPrime = market(a365, a365, thirty);
+
+    std::vector<ClockMarketPricer> pricers = finiteDifferenceClockPricers(366, false);
+    pricers.push_back(cirClockPricer(366));
+    for (const auto& pricer : pricers)
+    {
+        BOOST_TEST_CONTEXT(pricer.name)
+        {
+            BOOST_TEST_CONTEXT("the curves on ActualActual(ISDA)")
+            {
+                checkClockClose(pricer.price(g), pricer.price(gPrime), 1.0e-12);
+            }
+            BOOST_TEST_CONTEXT("the volatility on Thirty360")
+            {
+                checkClockClose(pricer.price(h), pricer.price(hPrime), 1.0e-12);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testFiniteDifferenceOperatorsAndMeshersOnEveryClock)
+{
+    BOOST_TEST_MESSAGE("Testing the finite-difference operators and meshers on curves that count days otherwise...");
+
+    // The Black-Scholes operators, backward and forward, the two-asset one and the CIR hybrid's take the dividend
+    // curve and the volatility between their own times of the dates of a step's two times, per unit of the risk-free
+    // curve's time, and a local volatility at its own time of the step's middle (#520).  So over the step between two
+    // dates each takes the same drift and variance on every market: applied to a function on a mesh, times the step,
+    // each gives what it gives on Actual365Fixed's market.  The forward operator has no engine here, and the engines'
+    // cases take flat volatilities, whose local volatility is the same at every time.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const Date today = Settings::instance().evaluationDate();
+    const auto mesh =
+        ext::make_shared<FdmMesherComposite>(ext::make_shared<Uniform1dMesher>(std::log(50.0), std::log(200.0), 41));
+    const Array x = mesh->locations(0);
+    Array f(x.size());
+    for (Size i = 0; i < x.size(); ++i)
+        f[i] = std::exp(x[i]) * (1.0 + 0.1 * std::sin(10.0 * x[i]));
+
+    // the volatility an operator takes: the Black one, the local one the process gives from it, one rising in time, or
+    // one that fails everywhere, where the operator takes 20 % in its place
+    enum class ClockVol
+    {
+        Black,
+        Local,
+        Rising,
+        Failing
+    };
+    const std::vector<std::pair<ClockVol, std::string>> vols = {
+        {ClockVol::Black, "the Black volatility"},
+        {ClockVol::Local, "the local volatility"},
+        {ClockVol::Rising, "a local volatility rising in time"},
+        {ClockVol::Failing, "a local volatility that fails, with 20 % in its place"}};
+    const auto withVol = [](const ClockProcess& process, ClockVol vol)
+    {
+        return vol == ClockVol::Rising || vol == ClockVol::Failing ?
+                   withClockLocalVol(process, vol == ClockVol::Failing) :
+                   process;
+    };
+    const auto overwrite = [](ClockVol vol) { return vol == ClockVol::Failing ? 0.20 : -Null<Real>(); };
+
+    // the operator applied to f over the step between the two dates, times the step
+    const auto applied = [&](const ClockProcess& process, bool forward, ClockVol vol, const Date& d1, const Date& d2)
+    {
+        const bool localVol = vol != ClockVol::Black;
+        const ext::shared_ptr<FdmLinearOpComposite> op =
+            forward ? ext::shared_ptr<FdmLinearOpComposite>(
+                          ext::make_shared<FdmBlackScholesFwdOp>(mesh, process, 100.0, localVol, overwrite(vol))) :
+                      ext::shared_ptr<FdmLinearOpComposite>(
+                          ext::make_shared<FdmBlackScholesOp>(mesh, process, 100.0, localVol, overwrite(vol)));
+        const Time t1 = process->time(d1), t2 = process->time(d2);
+        op->setTime(t1, t2);
+        return Array(op->apply(f) * (t2 - t1));
+    };
+    const auto checkArraysClose = [](const Array& calculated, const Array& expected, Real tolerance)
+    {
+        BOOST_REQUIRE_EQUAL(calculated.size(), expected.size());
+        for (Size i = 0; i < expected.size(); ++i)
+            checkClockClose(calculated[i], expected[i], tolerance);
+    };
+
+    // From 20 December 2026 to 10 January 2027 Thirty360 counts 20 days, none from 31 December to 1 January, where
+    // Actual365Fixed counts 21: a flat volatility on Thirty360 gives that step the variance of a flat one on
+    // Actual365Fixed scaled by 20/360 over 21/365, and a flat dividend curve on Thirty360 the dividend of one on
+    // Actual365Fixed at its rate scaled so.
+    const Date d1 = today + 40, d2 = today + 61;
+    const DayCounter a365 = Actual365Fixed(), thirty = Thirty360(Thirty360::BondBasis);
+    const Real ratio = thirty.yearFraction(d1, d2) / a365.yearFraction(d1, d2);
+    const auto thirtyVol = [&](Volatility vol, Rate dividendYield)
+    { return clockProcessTo(today + 365, a365, a365, clockFlatVol(vol, thirty), dividendYield); };
+    const auto scaledVol = [&](Volatility vol, Rate dividendYield)
+    { return clockProcessTo(today + 365, a365, a365, clockFlatVol(vol * std::sqrt(ratio), a365), dividendYield); };
+    const ClockProcess thirtyDividend = clockProcessTo(today + 365, a365, thirty, clockFlatVol(0.20, a365)),
+                       scaledDividend = clockProcessTo(today + 365, a365, a365, clockFlatVol(0.20, a365), 0.02 * ratio);
+
+    const auto markets = clockMarkets();
+    const auto marketName = [&](Size i)
+    {
+        return "the risk-free curve on " + markets[i].first.name() + " and the dividend curve on " +
+               markets[i].second.name();
+    };
+    for (bool forward : {false, true})
+    {
+        for (const auto& entry : vols)
+        {
+            const ClockVol vol = entry.first;
+            BOOST_TEST_CONTEXT((forward ? "the forward operator on " : "the backward operator on ") << entry.second)
+            {
+                const auto process = [&](Size i)
+                { return withVol(clockProcess(markets[i].first, markets[i].second, 0.20), vol); };
+                const Array expected = applied(process(0), forward, vol, today + 30, today + 61);
+                for (Size i = 1; i < markets.size(); ++i)
+                {
+                    BOOST_TEST_CONTEXT(marketName(i))
+                    {
+                        checkArraysClose(applied(process(i), forward, vol, today + 30, today + 61), expected, 1.0e-12);
+                    }
+                }
+                if (vol == ClockVol::Black || vol == ClockVol::Local)
+                {
+                    BOOST_TEST_CONTEXT("the volatility on Thirty360")
+                    {
+                        checkArraysClose(applied(thirtyVol(0.20, 0.02), forward, vol, d1, d2),
+                                         applied(scaledVol(0.20, 0.02), forward, vol, d1, d2), 1.0e-12);
+                    }
+                }
+                if (vol == ClockVol::Black)
+                {
+                    BOOST_TEST_CONTEXT("the dividend curve on Thirty360")
+                    {
+                        checkArraysClose(applied(thirtyDividend, forward, vol, d1, d2),
+                                         applied(scaledDividend, forward, vol, d1, d2), 1.0e-12);
+                    }
+                }
+            }
+        }
+    }
+
+    // The two-asset operator takes each asset's volatility so too, in the correlation term as in the asset's own.
+    const auto mesh2 =
+        ext::make_shared<FdmMesherComposite>(ext::make_shared<Uniform1dMesher>(std::log(50.0), std::log(200.0), 21),
+                                             ext::make_shared<Uniform1dMesher>(std::log(50.0), std::log(200.0), 21));
+    Array f2(mesh2->layout()->size());
+    for (const auto& iter : *mesh2->layout())
+    {
+        const Real x1 = mesh2->location(iter, 0), x2 = mesh2->location(iter, 1);
+        f2[iter.index()] = std::exp(0.5 * (x1 + x2)) * (1.0 + 0.1 * std::sin(10.0 * x1) * std::cos(7.0 * x2));
+    }
+    const auto applied2 =
+        [&](const ClockProcess& p1, const ClockProcess& p2, ClockVol vol, const Date& start, const Date& end)
+    {
+        Fdm2dBlackScholesOp op(mesh2, p1, p2, 0.5, p1->time(today + 365), vol != ClockVol::Black, overwrite(vol));
+        const Time t1 = p1->time(start), t2 = p1->time(end);
+        op.setTime(t1, t2);
+        return Array(op.apply(f2) * (t2 - t1));
+    };
+    // The operator steps on the first asset's risk-free time, and takes the second's risk-free time of each date from
+    // it.  From 20 December to 10 January a second asset with every structure on Thirty360 has the drift and variance
+    // of one with every structure on Actual365Fixed, at rates and a variance scaled by 20/360 over 21/365.
+    const ClockProcess firstAsset = clockProcessTo(today + 365, a365, a365, clockFlatVol(0.20, a365));
+    const auto flatAsset = [&](const DayCounter& dc, Real scale) -> ClockProcess
+    {
+        return ext::make_shared<GeneralizedBlackScholesProcess>(
+            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
+            Handle<YieldTermStructure>(ext::make_shared<FlatForward>(today, 0.03 * scale, dc, Continuous)),
+            Handle<YieldTermStructure>(ext::make_shared<FlatForward>(today, 0.05 * scale, dc, Continuous)),
+            clockFlatVol(0.30 * std::sqrt(scale), dc));
+    };
+    const ClockProcess thirtyAsset = flatAsset(thirty, 1.0), scaledAsset = flatAsset(a365, ratio);
+    for (const auto& entry : vols)
+    {
+        const ClockVol vol = entry.first;
+        BOOST_TEST_CONTEXT("the two-asset operator on " << entry.second)
+        {
+            const auto asset = [&](Size i, Volatility v, Rate q)
+            { return withVol(clockProcess(markets[i].first, markets[i].second, v, q), vol); };
+            const Array expected = applied2(asset(0, 0.20, 0.02), asset(0, 0.30, 0.03), vol, today + 30, today + 61);
+            for (Size i = 1; i < markets.size(); ++i)
+            {
+                BOOST_TEST_CONTEXT(marketName(i))
+                {
+                    checkArraysClose(applied2(asset(i, 0.20, 0.02), asset(i, 0.30, 0.03), vol, today + 30, today + 61),
+                                     expected, 1.0e-12);
+                }
+                // the second asset alone on the market: the operator maps the first's risk-free time to its own
+                BOOST_TEST_CONTEXT("the second asset alone on " << marketName(i))
+                {
+                    checkArraysClose(applied2(asset(0, 0.20, 0.02), asset(i, 0.30, 0.03), vol, today + 30, today + 61),
+                                     expected, 1.0e-12);
+                }
+            }
+            if (vol == ClockVol::Black || vol == ClockVol::Local)
+            {
+                BOOST_TEST_CONTEXT("the volatilities on Thirty360")
+                {
+                    checkArraysClose(applied2(thirtyVol(0.20, 0.02), thirtyVol(0.30, 0.03), vol, d1, d2),
+                                     applied2(scaledVol(0.20, 0.02), scaledVol(0.30, 0.03), vol, d1, d2), 1.0e-12);
+                }
+                BOOST_TEST_CONTEXT("the second asset on Thirty360")
+                {
+                    checkArraysClose(applied2(firstAsset, thirtyAsset, vol, d1, d2),
+                                     applied2(firstAsset, scaledAsset, vol, d1, d2), 1.0e-12);
+                }
+            }
+        }
+    }
+
+    // The CIR hybrid's operator takes the Black-Scholes process's dividend curve and volatility so too, in its equity
+    // term and in its correlation term.  Its rate runs on the risk-free curve's time, so that curve stays on
+    // Actual365Fixed here.
+    const auto cirMesh =
+        ext::make_shared<FdmMesherComposite>(ext::make_shared<Uniform1dMesher>(std::log(50.0), std::log(200.0), 21),
+                                             ext::make_shared<Uniform1dMesher>(0.0, 0.1, 11));
+    Array g(cirMesh->layout()->size());
+    for (const auto& iter : *cirMesh->layout())
+    {
+        const Real x1 = cirMesh->location(iter, 0), rate = cirMesh->location(iter, 1);
+        g[iter.index()] = std::exp(x1) * (1.0 + 0.1 * std::sin(10.0 * x1)) * std::exp(-rate);
+    }
+    const auto appliedCir = [&](const ClockProcess& process, const Date& start, const Date& end)
+    {
+        FdmCIROp op(cirMesh, ext::make_shared<CoxIngersollRossProcess>(1.0792, 0.02438, 0.06, 0.0240), process, 0.5,
+                    100.0);
+        const Time t1 = process->time(start), t2 = process->time(end);
+        op.setTime(t1, t2);
+        return Array(op.apply(g) * (t2 - t1));
+    };
+    BOOST_TEST_CONTEXT("the CIR hybrid's operator")
+    {
+        BOOST_TEST_CONTEXT("the dividend curve on Actual360")
+        {
+            checkArraysClose(appliedCir(clockProcess(a365, Actual360(), 0.20), today + 30, today + 61),
+                             appliedCir(clockProcess(a365, a365, 0.20), today + 30, today + 61), 1.0e-12);
+        }
+        BOOST_TEST_CONTEXT("the volatility on Thirty360")
+        {
+            checkArraysClose(appliedCir(thirtyVol(0.20, 0.02), d1, d2), appliedCir(scaledVol(0.20, 0.02), d1, d2),
+                             1.0e-12);
+        }
+        BOOST_TEST_CONTEXT("the dividend curve on Thirty360")
+        {
+            checkArraysClose(appliedCir(thirtyDividend, d1, d2), appliedCir(scaledDividend, d1, d2), 1.0e-12);
+        }
+    }
+
+    // The meshers take the dividend curve's discounts and the volatility at their own times of the dates they need,
+    // so they lay out the same mesh on every market.
+    const auto meshes = [&](const ClockProcess& process)
+    {
+        const Time maturity = process->time(today + 365);
+        return std::make_pair(
+            FdmBlackScholesMesher(100, process, maturity, 100.0, Null<Real>(), Null<Real>(), 0.0001, 1.5,
+                                  std::pair<Real, Real>(100.0, 0.1), clockDividends())
+                .locations(),
+            FdmBlackScholesMultiStrikeMesher(100, process, maturity, {90.0, 100.0, 110.0}).locations());
+    };
+    const auto expected = meshes(clockProcess(markets[0].first, markets[0].second, 0.20));
+    for (Size i = 1; i < markets.size(); ++i)
+    {
+        BOOST_TEST_CONTEXT(marketName(i))
+        {
+            const auto calculated = meshes(clockProcess(markets[i].first, markets[i].second, 0.20));
+            BOOST_TEST_CONTEXT("the mesher with a dividend")
+            {
+                checkArraysClose(Array(calculated.first.begin(), calculated.first.end()),
+                                 Array(expected.first.begin(), expected.first.end()), 1.0e-12);
+            }
+            BOOST_TEST_CONTEXT("the mesher for several strikes")
+            {
+                checkArraysClose(Array(calculated.second.begin(), calculated.second.end()),
+                                 Array(expected.second.begin(), expected.second.end()), 1.0e-12);
+            }
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

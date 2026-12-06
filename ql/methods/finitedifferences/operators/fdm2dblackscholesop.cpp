@@ -46,13 +46,18 @@ namespace QuantLib
       x_((localVol) ? Array(Exp(mesher->locations(0))) : Array()),
       y_((localVol) ? Array(Exp(mesher->locations(1))) : Array()),
 
+      riskFreeClock2_(
+          p1->riskFreeRate()->dayCounter(), p1->riskFreeRate()->referenceDate(), p2->riskFreeRate()->dayCounter()),
+
       opX_(mesher, p1, p1->x0(), localVol, illegalLocalVolOverwrite, 0),
-      opY_(mesher, p2, p2->x0(), localVol, illegalLocalVolOverwrite, 1),
+      opY_(mesher, p2, p2->x0(), localVol, illegalLocalVolOverwrite, 1, nullptr, riskFreeClock2_),
 
       corrMapT_(0, 1, mesher),
       corrMapTemplate_(SecondOrderMixedDerivativeOp(0, 1, mesher).mult(Array(mesher->layout()->size(), correlation))),
 
-      illegalLocalVolOverwrite_(illegalLocalVolOverwrite)
+      illegalLocalVolOverwrite_(illegalLocalVolOverwrite), volatilityClock1_(p1->volatilityClock()),
+      volatilityClock2_(p2->volatilityClock()), localVolClock1_((localVol) ? p1->localVolClock() : detail::ClockMap()),
+      localVolClock2_((localVol) ? p2->localVolClock() : detail::ClockMap())
     {
     }
 
@@ -66,8 +71,18 @@ namespace QuantLib
         opX_.setTime(t1, t2);
         opY_.setTime(t1, t2);
 
+        // Each volatility is read between its own times of the dates of t1 and t2, per square root of the solver's
+        // time, as the two FdmBlackScholesOps read them (#520): the second from its own risk-free times of those
+        // dates, which riskFreeClock2_ gives.  Where a map is the identity, its slope is 1 and the arithmetic is the
+        // same as reading them at t1 and t2.
+        const Time u1 = riskFreeClock2_(t1), u2 = riskFreeClock2_(t2);
+        const Real perSolverTime2 = riskFreeClock2_.slope(t1, t2);
         if (localVol1_ != nullptr)
         {
+            const Time s1 = 0.5 * (localVolClock1_(t1) + localVolClock1_(t2));
+            const Time s2 = 0.5 * (localVolClock2_(u1) + localVolClock2_(u2));
+            const Real scale1 = std::sqrt(localVolClock1_.slope(t1, t2)),
+                       scale2 = std::sqrt(localVolClock2_.slope(u1, u2) * perSolverTime2);
             Array vol1(mesher_->layout()->size()), vol2(mesher_->layout()->size());
             for (const auto& iter : *mesher_->layout())
             {
@@ -75,26 +90,26 @@ namespace QuantLib
 
                 if (illegalLocalVolOverwrite_ < 0.0)
                 {
-                    vol1[i] = localVol1_->localVol(0.5 * (t1 + t2), x_[i], true);
-                    vol2[i] = localVol2_->localVol(0.5 * (t1 + t2), y_[i], true);
+                    vol1[i] = localVol1_->localVol(s1, x_[i], true) * scale1;
+                    vol2[i] = localVol2_->localVol(s2, y_[i], true) * scale2;
                 }
                 else
                 {
                     try
                     {
-                        vol1[i] = localVol1_->localVol(0.5 * (t1 + t2), x_[i], true);
+                        vol1[i] = localVol1_->localVol(s1, x_[i], true) * scale1;
                     }
                     catch (Error&)
                     {
-                        vol1[i] = illegalLocalVolOverwrite_;
+                        vol1[i] = illegalLocalVolOverwrite_ * scale1;
                     }
                     try
                     {
-                        vol2[i] = localVol2_->localVol(0.5 * (t1 + t2), y_[i], true);
+                        vol2[i] = localVol2_->localVol(s2, y_[i], true) * scale2;
                     }
                     catch (Error&)
                     {
-                        vol2[i] = illegalLocalVolOverwrite_;
+                        vol2[i] = illegalLocalVolOverwrite_ * scale2;
                     }
                 }
             }
@@ -102,9 +117,13 @@ namespace QuantLib
         }
         else
         {
-            const Real vol1 = p1_->blackVolatility()->blackForwardVol(t1, t2, p1_->x0());
+            const Real vol1 =
+                p1_->blackVolatility()->blackForwardVol(volatilityClock1_(t1), volatilityClock1_(t2), p1_->x0()) *
+                std::sqrt(volatilityClock1_.slope(t1, t2));
 
-            const Real vol2 = p2_->blackVolatility()->blackForwardVol(t1, t2, p2_->x0());
+            const Real vol2 =
+                p2_->blackVolatility()->blackForwardVol(volatilityClock2_(u1), volatilityClock2_(u2), p2_->x0()) *
+                std::sqrt(volatilityClock2_.slope(u1, u2) * perSolverTime2);
 
             corrMapT_ = corrMapTemplate_.mult(Array(mesher_->layout()->size(), vol1 * vol2));
         }

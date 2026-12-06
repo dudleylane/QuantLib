@@ -147,6 +147,15 @@ namespace QuantLib
                    (from_.yearFraction(reference_, d + 1) - from_.yearFraction(reference_, d));
         }
 
+        Real ClockMap::slope(Time t1, Time t2) const
+        {
+            if (kind_ == Identity)
+                return 1.0;
+            if (t2 == t1)
+                return slope(t1);
+            return ((*this)(t2) - (*this)(t1)) / (t2 - t1);
+        }
+
     }
 
     GeneralizedBlackScholesProcess::GeneralizedBlackScholesProcess(Handle<Quote> x0,

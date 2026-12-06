@@ -36,23 +36,39 @@ namespace QuantLib
                                          bool localVol,
                                          Real illegalLocalVolOverwrite,
                                          Size direction,
-                                         ext::shared_ptr<FdmQuantoHelper> quantoHelper)
+                                         ext::shared_ptr<FdmQuantoHelper> quantoHelper,
+                                         detail::ClockMap riskFreeClock)
     : mesher_(mesher), rTS_(bsProcess->riskFreeRate().currentLink()), qTS_(bsProcess->dividendYield().currentLink()),
       volTS_(bsProcess->blackVolatility().currentLink()),
       localVol_((localVol) ? bsProcess->localVolatility().currentLink() : ext::shared_ptr<LocalVolTermStructure>()),
       x_((localVol) ? Array(Exp(mesher->locations(direction))) : Array()), dxMap_(FirstDerivativeOp(direction, mesher)),
       dxxMap_(SecondDerivativeOp(direction, mesher)), mapT_(direction, mesher), strike_(strike),
-      illegalLocalVolOverwrite_(illegalLocalVolOverwrite), direction_(direction), quantoHelper_(std::move(quantoHelper))
+      illegalLocalVolOverwrite_(illegalLocalVolOverwrite), direction_(direction),
+      quantoHelper_(std::move(quantoHelper)), dividendClock_(bsProcess->dividendClock()),
+      volatilityClock_(bsProcess->volatilityClock()),
+      localVolClock_((localVol) ? bsProcess->localVolClock() : detail::ClockMap()),
+      riskFreeClock_(std::move(riskFreeClock))
     {
     }
 
     void FdmBlackScholesOp::setTime(Time t1, Time t2)
     {
-        const Rate r = rTS_->forwardRate(t1, t2, Continuous).rate();
-        const Rate q = qTS_->forwardRate(t1, t2, Continuous).rate();
+        // The solver's times are the risk-free curve's, or another curve's, which riskFreeClock_ maps to the
+        // risk-free curve's.  The curves and the volatility are read between their own times of the dates of t1 and
+        // t2, per unit of the solver's time (#520); where a map is the identity, its slope is 1 and the arithmetic is
+        // the same as reading them at t1 and t2.
+        const Time u1 = riskFreeClock_(t1), u2 = riskFreeClock_(t2);
+        const Real perSolverTime = riskFreeClock_.slope(t1, t2);
+        const Rate r = rTS_->forwardRate(u1, u2, Continuous).rate() * perSolverTime;
+        const Rate q = qTS_->forwardRate(dividendClock_(u1), dividendClock_(u2), Continuous).rate() *
+                       (dividendClock_.slope(u1, u2) * perSolverTime);
 
         if (localVol_ != nullptr)
         {
+            // the local volatility at the middle of the step in its own time, and its variance over the step per
+            // unit of the solver's time: exact for a constant one on any day counter, since the step has its span
+            const Time s = 0.5 * (localVolClock_(u1) + localVolClock_(u2));
+            const Real perUnit = localVolClock_.slope(u1, u2) * perSolverTime;
             Array v(mesher_->layout()->size());
             for (const auto& iter : *mesher_->layout())
             {
@@ -60,17 +76,17 @@ namespace QuantLib
 
                 if (illegalLocalVolOverwrite_ < 0.0)
                 {
-                    v[i] = squared(localVol_->localVol(0.5 * (t1 + t2), x_[i], true));
+                    v[i] = squared(localVol_->localVol(s, x_[i], true)) * perUnit;
                 }
                 else
                 {
                     try
                     {
-                        v[i] = squared(localVol_->localVol(0.5 * (t1 + t2), x_[i], true));
+                        v[i] = squared(localVol_->localVol(s, x_[i], true)) * perUnit;
                     }
                     catch (Error&)
                     {
-                        v[i] = squared(illegalLocalVolOverwrite_);
+                        v[i] = squared(illegalLocalVolOverwrite_) * perUnit;
                     }
                 }
             }
@@ -87,7 +103,8 @@ namespace QuantLib
         }
         else
         {
-            const Real v = volTS_->blackForwardVariance(t1, t2, strike_) / (t2 - t1);
+            const Real v =
+                volTS_->blackForwardVariance(volatilityClock_(u1), volatilityClock_(u2), strike_) / (t2 - t1);
 
             if (quantoHelper_ != nullptr)
             {

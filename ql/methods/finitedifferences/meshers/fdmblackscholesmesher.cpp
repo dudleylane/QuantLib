@@ -77,6 +77,11 @@ namespace QuantLib
                     fdmQuantoHelper->equityFxCorrelation_)) :
                 process->dividendYield();
 
+        // The dividend curve is read at its own times of the dates of the risk-free times, and the volatility at its
+        // own time of the maturity's date (#520). The quanto term structure is read at the risk-free times, as before.
+        const detail::ClockMap dividendClock =
+            (fdmQuantoHelper) != nullptr ? detail::ClockMap() : process->dividendClock();
+
         Time lastDivTime = 0.0;
         Real fwd = S + spotAdjustment;
         Real mi = fwd, ma = fwd;
@@ -86,8 +91,8 @@ namespace QuantLib
             const Time divTime = intermediateStep.first;
             const Real divAmount = intermediateStep.second;
 
-            fwd = fwd / rTS->discount(divTime) * rTS->discount(lastDivTime) * qTS->discount(divTime) /
-                  qTS->discount(lastDivTime);
+            fwd = fwd / rTS->discount(divTime) * rTS->discount(lastDivTime) * qTS->discount(dividendClock(divTime)) /
+                  qTS->discount(dividendClock(lastDivTime));
 
             mi = std::min(mi, fwd);
             ma = std::max(ma, fwd);
@@ -102,7 +107,9 @@ namespace QuantLib
 
         // Set the grid boundaries
         const Real normInvEps = InverseCumulativeNormal()(1 - eps);
-        const Real sigmaSqrtT = process->blackVolatility()->blackVol(maturity, strike) * std::sqrt(maturity);
+        const Time volatilityMaturity = process->volatilityClock()(maturity);
+        const Real sigmaSqrtT =
+            process->blackVolatility()->blackVol(volatilityMaturity, strike) * std::sqrt(volatilityMaturity);
 
         Real xMin = std::log(mi) - sigmaSqrtT * normInvEps * scaleFactor;
         Real xMax = std::log(ma) + sigmaSqrtT * normInvEps * scaleFactor;

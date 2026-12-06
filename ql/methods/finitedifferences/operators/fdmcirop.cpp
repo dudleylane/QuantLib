@@ -32,15 +32,19 @@ namespace QuantLib
                                        Real strike)
     : dxMap_(FirstDerivativeOp(0, mesher)), dxxMap_(SecondDerivativeOp(0, mesher)), mapT_(0, mesher), mesher_(mesher),
       qTS_(bsProcess->dividendYield().currentLink()), strike_(strike),
-      sigma1_(bsProcess->blackVolatility().currentLink())
+      sigma1_(bsProcess->blackVolatility().currentLink()), dividendClock_(bsProcess->dividendClock()),
+      volatilityClock_(bsProcess->volatilityClock())
     {
     }
 
     void FdmCIREquityPart::setTime(Time t1, Time t2)
     {
-        const Rate q = qTS_->forwardRate(t1, t2, Continuous).rate();
+        // between the dividend curve's and the volatility's own times of the dates of t1 and t2, per unit of the
+        // Black-Scholes process's risk-free time, as FdmBlackScholesOp reads them (#520)
+        const Rate q =
+            qTS_->forwardRate(dividendClock_(t1), dividendClock_(t2), Continuous).rate() * dividendClock_.slope(t1, t2);
 
-        const Real v = sigma1_->blackForwardVariance(t1, t2, strike_) / (t2 - t1);
+        const Real v = sigma1_->blackForwardVariance(volatilityClock_(t1), volatilityClock_(t2), strike_) / (t2 - t1);
 
         mapT_.axpyb(mesher_->locations(1) - q - 0.5 * v, dxMap_, dxxMap_.mult(Array(mesher_->layout()->size(), v / 2)),
                     -0.5 * mesher_->locations(1));
@@ -76,13 +80,15 @@ namespace QuantLib
                                      const Real strike)
     : dyMap_(SecondOrderMixedDerivativeOp(0, 1, mesher)
                  .mult(Array(mesher->layout()->size(), 2 * rho * cirProcess->volatility()))),
-      mapT_(0, 1, mesher), mesher_(mesher), sigma1_(bsProcess->blackVolatility().currentLink()), strike_(strike)
+      mapT_(0, 1, mesher), mesher_(mesher), sigma1_(bsProcess->blackVolatility().currentLink()), strike_(strike),
+      volatilityClock_(bsProcess->volatilityClock())
     {
     }
 
     void FdmCIRMixedPart::setTime(Time t1, Time t2)
     {
-        const Real v = std::sqrt(sigma1_->blackForwardVariance(t1, t2, strike_) / (t2 - t1));
+        const Real v =
+            std::sqrt(sigma1_->blackForwardVariance(volatilityClock_(t1), volatilityClock_(t2), strike_) / (t2 - t1));
         NinePointLinearOp op(dyMap_.mult(Array(mesher_->layout()->size(), v)));
         mapT_.swap(op);
     }
