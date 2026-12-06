@@ -29,9 +29,11 @@
 #include <ql/instruments/payoffs.hpp>
 #include <ql/methods/lattices/tflattice.hpp>
 #include <ql/pricingengines/bond/discretizedconvertible.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/processes/blackscholesprocess.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
+#include <cmath>
 #include <utility>
 
 namespace QuantLib
@@ -85,11 +87,17 @@ namespace QuantLib
 
         Real s0 = process_->x0();
         QL_REQUIRE(s0 > 0.0, "negative or null underlying");
-        Volatility v = process_->blackVolatility()->blackVol(arguments_.exercise->lastDate(), s0);
         Date maturityDate = arguments_.exercise->lastDate();
-        Rate riskFreeRate = process_->riskFreeRate()->zeroRate(maturityDate, rfdc, Continuous, NoFrequency);
-        Rate q = process_->dividendYield()->zeroRate(maturityDate, divdc, Continuous, NoFrequency);
         Date referenceDate = process_->riskFreeRate()->referenceDate();
+        Rate riskFreeRate = process_->riskFreeRate()->zeroRate(maturityDate, rfdc, Continuous, NoFrequency);
+        // The dividend yield and the volatility to the expiry per year of the risk-free curve's day counter, so that
+        // the flat process, the tree and the lattice run on one clock (#520): each times its own day counter's time
+        // of the span from the reference date over the risk-free one's, exactly 1 where the two count days alike.
+        const Time span = rfdc.yearFraction(referenceDate, maturityDate);
+        Rate q = process_->dividendYield()->zeroRate(maturityDate, divdc, Continuous, NoFrequency) *
+                 detail::perYearOf(divdc.yearFraction(referenceDate, maturityDate), span);
+        Volatility v = process_->blackVolatility()->blackVol(maturityDate, s0) *
+                       std::sqrt(detail::perYearOf(voldc.yearFraction(referenceDate, maturityDate), span));
 
         // subtract dividends
         Size i;
@@ -112,9 +120,9 @@ namespace QuantLib
         Handle<YieldTermStructure> flatRiskFree(
             ext::shared_ptr<YieldTermStructure>(new FlatForward(referenceDate, riskFreeRate, rfdc)));
         Handle<YieldTermStructure> flatDividends(
-            ext::shared_ptr<YieldTermStructure>(new FlatForward(referenceDate, q, divdc)));
+            ext::shared_ptr<YieldTermStructure>(new FlatForward(referenceDate, q, rfdc)));
         Handle<BlackVolTermStructure> flatVol(
-            ext::shared_ptr<BlackVolTermStructure>(new BlackConstantVol(referenceDate, volcal, v, voldc)));
+            ext::shared_ptr<BlackVolTermStructure>(new BlackConstantVol(referenceDate, volcal, v, rfdc)));
 
         Time maturity = rfdc.yearFraction(arguments_.settlementDate, maturityDate);
         Real strike = arguments_.redemption / arguments_.conversionRatio;

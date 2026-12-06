@@ -33,12 +33,62 @@
 #include <ql/termstructures/volatility/equityfx/blackvoltermstructure.hpp>
 #include <ql/termstructures/volatility/equityfx/localvoltermstructure.hpp>
 #include <ql/termstructures/yieldtermstructure.hpp>
+#include <ql/time/daycounter.hpp>
+#include <utility>
 
 namespace QuantLib
 {
 
     class LocalConstantVol;
     class LocalVolCurve;
+
+    namespace detail
+    {
+        /*! Takes the time a day counter gives a date from a reference date, the risk-free curve's, to the time
+            another day counter gives the same date from the same reference date (#520). Between whole days the other
+            time is linear in the first.
+
+            It is the identity where the two day counters count days alike, by name, and where the first one's year
+            fraction isn't strictly increasing in the date, so that a time can be the time of several dates. It isn't
+            the identity only where the first one is Actual/360, Actual/364, Actual/365.25, Actual/365 (Fixed) or
+            Actual/366, each without the last day, or Actual/Actual (ISDA), and the other one is another.
+
+            Its slope, the other day counter's time per unit of the first one's, is constant within each calendar
+            year where the other one is one of those too. On a day counter that counts days in lumps, such as 30/360
+            or Business/252, it jumps from one day to the next.
+        */
+        class ClockMap
+        {
+          public:
+            ClockMap() = default;
+            ClockMap(const DayCounter& from, const Date& reference, DayCounter to);
+            bool isIdentity() const { return kind_ == Identity; }
+            //! whether it isn't the identity and its slope is constant within each calendar year
+            bool hasEvenSlope() const { return evenSlope_; }
+            //! the other day counter's time of the date whose time is \p t
+            Time operator()(Time t) const;
+            /*! the slope of the map on the day that holds \p t, the one starting at \p t where \p t is the time of
+                a whole day: the other day counter's time of that day per unit of the first one's
+            */
+            Real slope(Time t) const;
+
+          private:
+            enum Kind
+            {
+                Identity,
+                ActualN,
+                ActualActualISDA
+            };
+            Kind kind_ = Identity;
+            bool evenSlope_ = false;
+            Real daysPerYear_ = 0.0;
+            Date reference_;
+            DayCounter from_, to_;
+            // the whole day and the fraction of a day after it whose time is t; within 1e-9 days of a whole day,
+            // that day
+            std::pair<Date, Real> date(Time t) const;
+        };
+    }
 
     //! Generalized Black-Scholes stochastic process
     /*! This class describes the stochastic process \f$ S \f$ governed by
@@ -49,6 +99,22 @@ namespace QuantLib
 
         \warning while the interface is expressed in terms of \f$ S \f$,
                  the internal calculations work on \f$ ln S \f$.
+
+        Its time is the risk-free curve's: the year fraction its day counter gives a date from its reference date.
+        Where the dividend curve or the volatility counts days otherwise, the process reads it at its own time of
+        the date of each time, from the same reference date (#520), as detail::ClockMap maps it, where the risk-free
+        day counter's year fraction is strictly increasing in the date (Actual/360, Actual/364, Actual/365.25,
+        Actual/365 (Fixed) or Actual/366, each without the last day, or Actual/Actual (ISDA)):
+        - over a span, the dividend curve's forward and the variance, in expectation(), variance() and evolve() for a
+          volatility that doesn't depend on the strike: between the span's two dates;
+        - at an instant, the dividend yield in drift() and the local volatility in diffusion(): at the date's time
+          on the structure's own day counter, per year of the risk-free curve's, only where the structure counts
+          each day of a calendar year alike too, as those day counters do. On a day counter that counts days in lumps,
+          such as 30/360 or Business/252, the rate at an instant jumps from one day to the next, and a discretization
+          that samples it once in a step would take the step's variance from one day; there these reads stay at the
+          risk-free time.
+        With another risk-free day counter, the process reads every structure at the risk-free time, on the
+        structure's own day counter.
 
         \ingroup processes
     */
@@ -122,6 +188,16 @@ namespace QuantLib
         mutable ext::weak_ptr<LocalVolTermStructure> localVolLinked_;
         mutable Date localVolDate_;
         mutable Volatility localVolValue_ = 0.0;
+        // The dividend curve's, the Black volatility's and the local volatility's clocks against the risk-free
+        // curve's, set at the first read after each notification of this process (#520).
+        mutable detail::ClockMap dividendClock_, volatilityClock_, localVolClock_;
+        mutable bool clocksUpdated_ = false;
+        void updateClocks() const;
+        const detail::ClockMap& dividendClock() const;
+        const detail::ClockMap& volatilityClock() const;
+        const detail::ClockMap& localVolClock() const;
+        // the logarithm of the dividend curve's discount at t1 over the one at t2, between their dates
+        Real dividendLogGrowth(Time t1, Time t2) const;
     };
 
     //! Black-Scholes (1973) stochastic process

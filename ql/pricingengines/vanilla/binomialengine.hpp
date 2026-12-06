@@ -32,10 +32,12 @@
 #include <ql/methods/lattices/binomialtree.hpp>
 #include <ql/methods/lattices/bsmlattice.hpp>
 #include <ql/pricingengines/greeks.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/discretizedvanillaoption.hpp>
 #include <ql/processes/blackscholesprocess.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
+#include <cmath>
 
 namespace QuantLib
 {
@@ -86,24 +88,28 @@ namespace QuantLib
 
         Real s0 = process_->stateVariable()->value();
         QL_REQUIRE(s0 > 0.0, "negative or null underlying given");
-        Volatility v = process_->blackVolatility()->blackVol(arguments_.exercise->lastDate(), s0);
         Date maturityDate = arguments_.exercise->lastDate();
-        Rate r = process_->riskFreeRate()->zeroRate(maturityDate, rfdc, Continuous, NoFrequency);
-        Rate q = process_->dividendYield()->zeroRate(maturityDate, divdc, Continuous, NoFrequency);
         Date referenceDate = process_->riskFreeRate()->referenceDate();
+        Time maturity = rfdc.yearFraction(referenceDate, maturityDate);
+        Rate r = process_->riskFreeRate()->zeroRate(maturityDate, rfdc, Continuous, NoFrequency);
+        // The dividend yield and the volatility to the expiry per year of the risk-free curve's day counter, so that
+        // the flat process, and so the tree, runs on one clock (#520): each times its own day counter's time of the
+        // span over the risk-free one's, exactly 1 where the two count days alike.
+        Rate q = process_->dividendYield()->zeroRate(maturityDate, divdc, Continuous, NoFrequency) *
+                 detail::perYearOf(divdc.yearFraction(referenceDate, maturityDate), maturity);
+        Volatility v = process_->blackVolatility()->blackVol(maturityDate, s0) *
+                       std::sqrt(detail::perYearOf(voldc.yearFraction(referenceDate, maturityDate), maturity));
 
         // binomial trees with constant coefficient
         Handle<YieldTermStructure> flatRiskFree(
             ext::shared_ptr<YieldTermStructure>(new FlatForward(referenceDate, r, rfdc)));
         Handle<YieldTermStructure> flatDividends(
-            ext::shared_ptr<YieldTermStructure>(new FlatForward(referenceDate, q, divdc)));
+            ext::shared_ptr<YieldTermStructure>(new FlatForward(referenceDate, q, rfdc)));
         Handle<BlackVolTermStructure> flatVol(
-            ext::shared_ptr<BlackVolTermStructure>(new BlackConstantVol(referenceDate, volcal, v, voldc)));
+            ext::shared_ptr<BlackVolTermStructure>(new BlackConstantVol(referenceDate, volcal, v, rfdc)));
 
         ext::shared_ptr<PlainVanillaPayoff> payoff = ext::dynamic_pointer_cast<PlainVanillaPayoff>(arguments_.payoff);
         QL_REQUIRE(payoff, "non-plain payoff given");
-
-        Time maturity = rfdc.yearFraction(referenceDate, maturityDate);
 
         ext::shared_ptr<StochasticProcess1D> bs(
             new GeneralizedBlackScholesProcess(process_->stateVariable(), flatDividends, flatRiskFree, flatVol));

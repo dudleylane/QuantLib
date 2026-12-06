@@ -20,6 +20,7 @@
 
 #include <ql/math/matrixutilities/pseudosqrt.hpp>
 #include <ql/processes/stochasticprocessarray.hpp>
+#include <cmath>
 
 namespace QuantLib
 {
@@ -52,11 +53,46 @@ namespace QuantLib
         return tmp;
     }
 
+    const detail::ClockMap& StochasticProcessArray::clock(Size i) const
+    {
+        if (!clocksUpdated_)
+        {
+            clocks_.assign(processes_.size(), detail::ClockMap());
+            const auto first = ext::dynamic_pointer_cast<GeneralizedBlackScholesProcess>(processes_[0]);
+            if (first && !first->riskFreeRate().empty())
+            {
+                for (Size j = 1; j < processes_.size(); ++j)
+                {
+                    const auto process = ext::dynamic_pointer_cast<GeneralizedBlackScholesProcess>(processes_[j]);
+                    if (process && !process->riskFreeRate().empty())
+                        clocks_[j] = detail::ClockMap(first->riskFreeRate()->dayCounter(),
+                                                      first->riskFreeRate()->referenceDate(),
+                                                      process->riskFreeRate()->dayCounter());
+                }
+            }
+            clocksUpdated_ = true;
+        }
+        return clocks_[i];
+    }
+
+    void StochasticProcessArray::update()
+    {
+        clocksUpdated_ = false;
+        StochasticProcess::update();
+    }
+
     Array StochasticProcessArray::drift(Time t, const Array& x) const
     {
         Array tmp(size());
         for (Size i = 0; i < size(); ++i)
-            tmp[i] = processes_[i]->drift(t, x[i]);
+        {
+            // an instantaneous read: mapped only where the map's slope is constant within each calendar year (#520)
+            const detail::ClockMap& c = clock(i);
+            if (!c.hasEvenSlope())
+                tmp[i] = processes_[i]->drift(t, x[i]);
+            else
+                tmp[i] = processes_[i]->drift(c(t), x[i]) * c.slope(t);
+        }
         return tmp;
     }
 
@@ -65,7 +101,9 @@ namespace QuantLib
         Matrix tmp = sqrtCorrelation_;
         for (Size i = 0; i < size(); ++i)
         {
-            Real sigma = processes_[i]->diffusion(t, x[i]);
+            const detail::ClockMap& c = clock(i);
+            Real sigma = !c.hasEvenSlope() ? processes_[i]->diffusion(t, x[i]) :
+                                             processes_[i]->diffusion(c(t), x[i]) * std::sqrt(c.slope(t));
             std::transform(tmp.row_begin(i), tmp.row_end(i), tmp.row_begin(i),
                            [=](Real x) -> Real { return x * sigma; });
         }
@@ -76,7 +114,19 @@ namespace QuantLib
     {
         Array tmp(size());
         for (Size i = 0; i < size(); ++i)
-            tmp[i] = processes_[i]->expectation(t0, x0[i], dt);
+        {
+            // a read over a span: between the dates of its ends (#520)
+            const detail::ClockMap& c = clock(i);
+            if (c.isIdentity())
+            {
+                tmp[i] = processes_[i]->expectation(t0, x0[i], dt);
+            }
+            else
+            {
+                const Time s0 = c(t0);
+                tmp[i] = processes_[i]->expectation(s0, x0[i], c(t0 + dt) - s0);
+            }
+        }
         return tmp;
     }
 
@@ -85,7 +135,17 @@ namespace QuantLib
         Matrix tmp = sqrtCorrelation_;
         for (Size i = 0; i < size(); ++i)
         {
-            Real sigma = processes_[i]->stdDeviation(t0, x0[i], dt);
+            const detail::ClockMap& c = clock(i);
+            Real sigma;
+            if (c.isIdentity())
+            {
+                sigma = processes_[i]->stdDeviation(t0, x0[i], dt);
+            }
+            else
+            {
+                const Time s0 = c(t0);
+                sigma = processes_[i]->stdDeviation(s0, x0[i], c(t0 + dt) - s0);
+            }
             std::transform(tmp.row_begin(i), tmp.row_end(i), tmp.row_begin(i),
                            [=](Real x) -> Real { return x * sigma; });
         }
@@ -104,7 +164,18 @@ namespace QuantLib
 
         Array tmp(size());
         for (Size i = 0; i < size(); ++i)
-            tmp[i] = processes_[i]->evolve(t0, x0[i], dt, dz[i]);
+        {
+            const detail::ClockMap& c = clock(i);
+            if (c.isIdentity())
+            {
+                tmp[i] = processes_[i]->evolve(t0, x0[i], dt, dz[i]);
+            }
+            else
+            {
+                const Time s0 = c(t0);
+                tmp[i] = processes_[i]->evolve(s0, x0[i], c(t0 + dt) - s0, dz[i]);
+            }
+        }
         return tmp;
     }
 
