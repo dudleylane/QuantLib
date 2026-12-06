@@ -46,8 +46,17 @@ namespace QuantLib
         With OptimalCV, no scaling given and alpha -0.5, the engine takes AngledContour where
         AnalyticHestonEngine::optimalControlVariate takes AsymptoticChF and c_inf times AngledContour's scaling is at
         least 0.05, a bound measured on samples of parameters (#373); elsewhere it takes optimalControlVariate's
-        choice. AsymptoticChF is fitted at a scaling of 1 unless one is given, and there it can be more than 1e-4 off
-        on a spot of 100 (#486).
+        choice. AsymptoticChF is fitted at a scaling of 1 unless one is given, and there it was more than 1e-6 off on
+        a spot of 100 on 3,067 of the 7,621 rows of six samples where the default takes it, by up to 1.6e-4. So with
+        no scaling given its price is checked (#486): the rule also integrates AsymptoticChF's control variate
+        corrected (AnalyticHestonEngine::AP_Helper::AsymptoticChFCorrection), on the nodes at 1 and at 2/3. Where the
+        two corrected prices differ by more than 1e-9 times the spot, the engine takes AnalyticHestonEngine's price
+        with AngledContour on exp-sinh at 1e-12, or with OptimalCV where that throws; elsewhere it takes the
+        corrected price at 1 where the uncorrected one differs from it by more than that, and keeps the uncorrected
+        one otherwise. Of the 7,610 rows with a reference none is now more than 1e-6 off, the worst 2.1e-7, and the
+        engine falls back on 953 of the 7,621. The check adds about 1.3 times a price's instructions to each price it
+        checks, and a fallback 11 to 12 times. Where both fallbacks throw, the uncorrected price stays, as before,
+        and it can be far off. With a scaling given, AsymptoticChF is priced at it, unchecked.
     */
 
 

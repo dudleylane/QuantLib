@@ -140,8 +140,8 @@ namespace QuantLib
         spot of 100, three months and longer, came out off by up to 2.1e-6
         below Re psi 1 and 0.012 below 10 with Gauss-Laguerre at 128
         nodes, and by up to 4.4 below 10 with
-        ExponentialFittingHestonEngine, which is off below the bound too
-        (#486); far more beyond, with nothing to say so. Gauss-Kronrod and
+        ExponentialFittingHestonEngine, which until #486 was off below the
+        bound too; far more beyond, with nothing to say so. Gauss-Kronrod and
         exp-sinh at 1e-8 held to Re psi of about 10 and 2, and
         Gauss-Lobatto ran out of evaluations rather than come out off, but
         no higher bound holds for every rule, so they are refused with the
@@ -441,6 +441,8 @@ namespace QuantLib
     class AnalyticHestonEngine::AP_Helper
     {
       public:
+        class AsymptoticChFCorrection;
+
         AP_Helper(Time term,
                   Real fwd,
                   Real strike,
@@ -468,6 +470,26 @@ namespace QuantLib
         bool unitCorrelation_;
         // the engine's complexAddOnTerm at the term, where the form takes it (#378)
         std::function<std::complex<Real>(const std::complex<Real>&)> addOnTerm_;
+    };
+
+    /* With AsymptoticChF at alpha -0.5, a term added to the control variate e^{z phi + psi} on the helper's contour
+       z = u (1 + i tanPhi): (c0 + c1 z) e^{-lambda z}, with c0 and c1 such that the sum is 1 at z = i/2 and -i/2.
+       There the integrand's denominator z^2 + 1/4 vanishes and the characteristic function at z - i/2 is 1, so the
+       integrand the sum leaves has no singularity there, where the one e^{z phi + psi} leaves has one wherever
+       e^{z phi + psi} isn't 1. Its part of the integrand at u, and its part of the control variate's value, less the
+       term's integral, in closed form. ExponentialFittingHestonEngine takes it (#486). */
+    class AnalyticHestonEngine::AP_Helper::AsymptoticChFCorrection
+    {
+      public:
+        AsymptoticChFCorrection(const AP_Helper& helper, Real lambda);
+
+        Real operator()(Real u) const;
+        Real controlVariateValue() const;
+
+      private:
+        const Real fwd_, s_alpha_, tanPhi_;
+        const std::complex<Real> beta_;
+        std::complex<Real> c0_, c1_;
     };
 
 

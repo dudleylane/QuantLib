@@ -799,6 +799,47 @@ namespace QuantLib
             QL_FAIL("unknown control variate");
     }
 
+    AnalyticHestonEngine::AP_Helper::AsymptoticChFCorrection::AsymptoticChFCorrection(const AP_Helper& helper,
+                                                                                      Real lambda)
+    : fwd_(helper.fwd_), s_alpha_(helper.s_alpha_), tanPhi_(helper.tanPhi_), beta_(-lambda, helper.freq_)
+    {
+        QL_REQUIRE(helper.cpxLog_ == AsymptoticChF && helper.alpha_ == -0.5,
+                   "the correction is to AsymptoticChF's control variate at alpha -0.5");
+        QL_REQUIRE(lambda > 0.0, "lambda must be positive, given " << lambda);
+
+        // (c0 + c1 z) e^{-lambda z} = 1 - e^{z phi + psi} at z = i/2 and -i/2
+        constexpr std::complex<Real> i(0.0, 1.0);
+        const std::complex<Real> up =
+            (1.0 - std::exp(0.5 * i * helper.phi_ + helper.psi_)) * std::exp(std::complex<Real>(0.0, 0.5 * lambda));
+        const std::complex<Real> down =
+            (1.0 - std::exp(-0.5 * i * helper.phi_ + helper.psi_)) * std::exp(std::complex<Real>(0.0, -0.5 * lambda));
+        c0_ = 0.5 * (up + down);
+        c1_ = (up - down) / i;
+    }
+
+    Real AnalyticHestonEngine::AP_Helper::AsymptoticChFCorrection::operator()(Real u) const
+    {
+        // the term over z^2 + 1/4, times e^{i z freq} with it as e^{beta z}, on the contour, as the integrand takes
+        // the control variate
+        const std::complex<Real> z(u, u * tanPhi_);
+        return (std::exp(beta_ * z) * std::complex<Real>(1.0, tanPhi_) * (c0_ + c1_ * z) / (z * z + 0.25)).real() *
+               s_alpha_;
+    }
+
+    Real AnalyticHestonEngine::AP_Helper::AsymptoticChFCorrection::controlVariateValue() const
+    {
+        /* Less the term's integral, through those of e^{beta u} / (u^2 + 1/4) and u e^{beta u} / (u^2 + 1/4) on
+           [0, infinity), Re beta < 0, as AP_Helper::controlVariateValue() takes the first at beta = phi + i freq. The
+           integral is the same on the real line as on the contour: the term has no singularity between them, and it
+           decays along both. */
+        using namespace ExponentialIntegral;
+        const std::complex<Real> h = 0.5 * beta_;
+        const std::complex<Real> ci = Ci(-h), si = M_PI + 2.0 * Si(h);
+        const std::complex<Real> i0 = -2.0 * ci * std::sin(h) + std::cos(h) * si;
+        const std::complex<Real> i1 = -ci * std::cos(h) - 0.5 * std::sin(h) * si;
+        return -fwd_ / M_PI * (c0_ * i0 + c1_ * i1).real() * s_alpha_;
+    }
+
     std::complex<Real> AnalyticHestonEngine::chF(const std::complex<Real>& z, Time t) const
     {
         /* From lnChF throughout. Where sigma <= 1e-6 and kappa >= 1e-8 this took an expansion to second order in

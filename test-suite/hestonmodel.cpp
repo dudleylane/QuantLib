@@ -2645,8 +2645,8 @@ BOOST_AUTO_TEST_CASE(testAsymptoticChFRefusedWhereRePsiIsLarge)
     }
 
     /* Below the bound an explicit AsymptoticChF prices, at kappa 0.5, three months, sigma 0.5, v0 0.01 and rho -0.7,
-       where Re psi is 0.098, and at kappa 0.5, five years, sigma 1, v0 0.01 and rho -0.9, where it is 0.099. Both come
-       out about 3e-5 off, which is #486's, not this bound's. ExponentialFittingHestonEngine's default, OptimalCV,
+       where Re psi is 0.098, and at kappa 0.5, five years, sigma 1, v0 0.01 and rho -0.9, where it is 0.099. Both came
+       out about 3e-5 off until #486, and are now within 1.4e-8. ExponentialFittingHestonEngine's default, OptimalCV,
        takes AsymptoticChF at the second, where c_inf times AngledContour's scaling is 0.0445, and since #373
        AngledContour at the first, where it is 0.14. */
     BOOST_TEST_CONTEXT("ExponentialFittingHestonEngine below the bound")
@@ -2670,7 +2670,7 @@ BOOST_AUTO_TEST_CASE(testAsymptoticChFRefusedWhereRePsiIsLarge)
                     ext::make_shared<ExponentialFittingHestonEngine>(model, AnalyticHestonEngine::AsymptoticChF));
                 Real asymptotic = 0.0;
                 BOOST_CHECK_NO_THROW(asymptotic = option.NPV());
-                BOOST_CHECK_SMALL(asymptotic - expected, 1e-4);
+                BOOST_CHECK_SMALL(asymptotic - expected, 1e-7);
                 option.setPricingEngine(ext::make_shared<ExponentialFittingHestonEngine>(model));
                 if (row.takesAsymptoticChF)
                 {
@@ -2741,11 +2741,12 @@ BOOST_AUTO_TEST_CASE(testExponentialFittingTakesAngledContourAboveItsBound)
        took it at the scaling of 1 its rule is fitted at, and came out up to 4.0e-4 off on a spot of 100. It takes
        AngledContour where c_inf times AngledContour's scaling is at least 0.05. The first four rows are the worst of
        four samples, 1.2e-5 to 4.0e-4 off before, two of them calls worth 1.2e-8 and 1.2e-13; the fifth is at 0.0517,
-       1.6e-5 off before. All five are now within 1.6e-9. Below the bound AngledContour can be the worse of the two,
-       and the default still takes AsymptoticChF: at 0.0307, where AngledContour is 3.5e-6 off and AsymptoticChF
-       2.9e-8, and at 0.0475, where they are 1.3e-5 and 8.6e-7 off. Where a scaling is given, or an alpha other than
-       -0.5, the default takes optimalControlVariate's choice as before, and at such an alpha AsymptoticChF is
-       refused (#487). */
+       1.6e-5 off before. All five are now within 1.6e-9, at AngledContour's price. Below the bound AngledContour can
+       be the worse of the two, and the default still takes AsymptoticChF: at 0.0307, where AngledContour is 3.5e-6
+       off and AsymptoticChF at the scaling of 1 2.9e-8, and at 0.0475, where they are 1.3e-5 and 8.6e-7 off. Since
+       #486 AsymptoticChF's price is checked there, and on both rows the engine takes AnalyticHestonEngine's, the
+       expected price. Where a scaling is given, or an alpha other than -0.5, the default takes
+       optimalControlVariate's choice as before, unchecked, and at such an alpha AsymptoticChF is refused (#487). */
     using Integration = AnalyticHestonEngine::Integration;
     const Date today(18, November, 2026);
     Settings::instance().evaluationDate() = today;
@@ -2767,8 +2768,8 @@ BOOST_AUTO_TEST_CASE(testExponentialFittingTakesAngledContourAboveItsBound)
         {0.0677778, 0.982666, Period(288, Days), 0.273701, 0.0415389, -0.913972, 240.921, -0.00516979, 0.0166465, 1e-8,
          true},
         {0.2, 0.09, Period(4, Months), 0.6, 0.0025, -0.9, 105.0, 0.05, 0.0, 1e-8, true},
-        {0.2, 0.09, Period(9, Months), 2.0, 0.09, -0.9, 105.0, 0.05, 0.0, 1e-7, false},
-        {0.26244, 0.350696, Period(676, Days), 2.85974, 0.74683, 0.885575, 88.9041, 0.0759784, 0.0163762, 2e-6, false}};
+        {0.2, 0.09, Period(9, Months), 2.0, 0.09, -0.9, 105.0, 0.05, 0.0, 1e-8, false},
+        {0.26244, 0.350696, Period(676, Days), 2.85974, 0.74683, 0.885575, 88.9041, 0.0759784, 0.0163762, 1e-8, false}};
     for (const auto& row : rows)
         BOOST_TEST_CONTEXT("kappa " << row.kappa << ", " << row.tenor << ", sigma " << row.sigma << ", strike "
                                     << row.strike)
@@ -2798,12 +2799,148 @@ BOOST_AUTO_TEST_CASE(testExponentialFittingTakesAngledContourAboveItsBound)
             else
             {
                 option.setPricingEngine(
+                    ext::make_shared<ExponentialFittingHestonEngine>(model, AnalyticHestonEngine::AngledContour));
+                BOOST_CHECK_EQUAL(calculated, option.NPV());
+                option.setPricingEngine(
                     ext::make_shared<ExponentialFittingHestonEngine>(model, AnalyticHestonEngine::OptimalCV, 1.0));
-                BOOST_CHECK_EQUAL(option.NPV(), asymptotic);
+                const Real optimalAtOne = option.NPV();
+                option.setPricingEngine(
+                    ext::make_shared<ExponentialFittingHestonEngine>(model, AnalyticHestonEngine::AsymptoticChF, 1.0));
+                BOOST_CHECK_EQUAL(optimalAtOne, option.NPV());
                 option.setPricingEngine(ext::make_shared<ExponentialFittingHestonEngine>(
                     model, AnalyticHestonEngine::OptimalCV, Null<Real>(), -0.25));
                 BOOST_CHECK_EXCEPTION(option.NPV(), Error, alphaRefusal);
             }
+        }
+}
+
+BOOST_AUTO_TEST_CASE(testExponentialFittingChecksAsymptoticChF)
+{
+    BOOST_TEST_MESSAGE("Testing that ExponentialFittingHestonEngine checks its AsymptoticChF price...");
+
+    /* #486: with AsymptoticChF and no scaling given, ExponentialFittingHestonEngine's rule takes the scaling of 1 it
+       is fitted at, and there calls on a spot of 100 were more than 1e-6 off on most rows where the default takes
+       it. The rule now also integrates AsymptoticChF's control variate corrected, on the nodes at 1 and at 2/3.
+       Where the two corrected prices are within 1e-9 times the spot of each other, the engine keeps the uncorrected
+       price where the corrected one at 1 is within that of it, to the bit, and takes the corrected one otherwise.
+       Where they aren't, it takes AnalyticHestonEngine's price with AngledContour on exp-sinh at 1e-12; where that
+       throws, with OptimalCV; and where both do, the uncorrected price, as before. The rows: three kept, the second
+       with the spot and strike ten times larger, the third at 20 years, where the uncorrected price is 2.9e-8 from
+       the corrected one and 1.8e-7 before discounting, as the tolerance is on prices; three corrected,
+       by 2.1e-5, 1.2e-6 and 1.35e-7; three that fall back, the last next to rho = 1, where OptimalCV on exp-sinh is
+       5e-3 off and the uncorrected price 2.2, and its expected value is Gauss-Lobatto's on AngledContour at 1e-12 and
+       COS's, which agree within 1e-9; one where only OptimalCV prices; and one, with an explicit AsymptoticChF, where
+       neither does. */
+    using Integration = AnalyticHestonEngine::Integration;
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+
+    enum Outcome
+    {
+        Kept,
+        Corrected,
+        FallsBack,
+        FallsBackToOptimalCV,
+        NeitherPrices
+    };
+    const struct
+    {
+        Real spot, kappa, theta;
+        Period tenor;
+        Real sigma, v0, rho, strike, r, q;
+        Outcome outcome;
+        Real expected;
+    } rows[] = {
+        {100.0, 0.2, 0.09, Period(9, Months), 2.0, 0.09, -0.9, 140.0, 0.05, 0.0, Kept, Null<Real>()},
+        {1000.0, 0.2, 0.09, Period(9, Months), 2.0, 0.09, -0.9, 1400.0, 0.05, 0.0, Kept, Null<Real>()},
+        {100.0, 0.0232838, 0.0228719, Period(7437, Days), 0.397751, 0.00176523, -0.052963, 37.5901, 0.0910046,
+         0.0154229, Kept, Null<Real>()},
+        {100.0, 0.2, 0.09, Period(3, Years), 1.2, 0.09, -0.9, 140.0, 0.05, 0.0, Corrected, Null<Real>()},
+        {100.0, 0.2, 0.09, Period(4, Months), 2.0, 0.0025, -0.9, 95.0, 0.05, 0.0, Corrected, Null<Real>()},
+        {100.0, 0.105089, 0.0168225, Period(88, Days), 2.09392, 0.000303959, 0.32031, 106.042, 0.0550994, 0.0263431,
+         Corrected, Null<Real>()},
+        {100.0, 0.2, 0.09, Period(7, Years), 1.2, 0.0225, -0.9, 140.0, 0.05, 0.0, FallsBack, Null<Real>()},
+        {100.0, 0.2, 0.09, Period(3, Years), 2.0, 0.09, -0.9, 105.0, 0.05, 0.0, FallsBack, Null<Real>()},
+        {100.0, 0.1, 0.04, Period(2, Years), 0.2, 2.56, 0.999999, 100.0, 0.03, 0.01, FallsBack, 73.2094518000193},
+        {100.0, 0.0251852, 0.00407507, Period(4598, Days), 0.355989, 0.169527, 0.984954, 20.2199, 0.0685533, 0.031863,
+         FallsBackToOptimalCV, Null<Real>()},
+        {100.0, 1.36903, 0.00831171, Period(593, Days), 0.152055, 0.00064738, -0.987017, 141.2, 0.0503857, 0.00893627,
+         NeitherPrices, Null<Real>()}};
+    for (const auto& row : rows)
+        BOOST_TEST_CONTEXT("spot " << row.spot << ", kappa " << row.kappa << ", " << row.tenor << ", sigma "
+                                   << row.sigma << ", rho " << row.rho << ", strike " << row.strike)
+        {
+            const Handle<Quote> s0(ext::make_shared<SimpleQuote>(row.spot));
+            const Handle<YieldTermStructure> rTS(flatRate(row.r, dc)), qTS(flatRate(row.q, dc));
+            const auto model = ext::make_shared<HestonModel>(
+                ext::make_shared<HestonProcess>(rTS, qTS, s0, row.v0, row.kappa, row.theta, row.sigma, row.rho));
+            const Date maturity = today + row.tenor;
+            const auto price = [&](Option::Type type, const ext::shared_ptr<PricingEngine>& engine)
+            {
+                VanillaOption option(ext::make_shared<PlainVanillaPayoff>(type, row.strike),
+                                     ext::make_shared<EuropeanExercise>(maturity));
+                option.setPricingEngine(engine);
+                return option.NPV();
+            };
+            const auto fitted = [&](Real scaling)
+            {
+                return ext::make_shared<ExponentialFittingHestonEngine>(model, AnalyticHestonEngine::AsymptoticChF,
+                                                                        scaling);
+            };
+            const auto analytic = [&](AnalyticHestonEngine::ComplexLogFormula cv)
+            { return ext::make_shared<AnalyticHestonEngine>(model, cv, Integration::expSinh(1e-12)); };
+
+            const Real checked = price(Option::Call, fitted(Null<Real>()));
+            const Real uncorrected = price(Option::Call, fitted(1.0));
+            if (row.outcome != NeitherPrices)
+            {
+                BOOST_REQUIRE(AnalyticHestonEngine::optimalControlVariate(dc.yearFraction(today, maturity), row.v0,
+                                                                          row.kappa, row.theta, row.sigma, row.rho) ==
+                              AnalyticHestonEngine::AsymptoticChF);
+                BOOST_CHECK_EQUAL(price(Option::Call, ext::make_shared<ExponentialFittingHestonEngine>(model)),
+                                  checked);
+            }
+            switch (row.outcome)
+            {
+                case Kept:
+                    BOOST_CHECK_EQUAL(checked, uncorrected);
+                    BOOST_CHECK_SMALL(checked - price(Option::Call, analytic(AnalyticHestonEngine::AngledContour)),
+                                      1e-9 * row.spot);
+                    break;
+                case Corrected:
+                {
+                    const Real expected = price(Option::Call, analytic(AnalyticHestonEngine::AngledContour));
+                    BOOST_CHECK_NE(checked, expected);
+                    BOOST_CHECK_SMALL(checked - expected, 1e-11 * row.spot);
+                    BOOST_CHECK_GT(std::fabs(uncorrected - checked), 1e-9 * row.spot);
+                    break;
+                }
+                case FallsBack:
+                    BOOST_CHECK_EQUAL(checked, price(Option::Call, analytic(AnalyticHestonEngine::AngledContour)));
+                    BOOST_CHECK_GT(std::fabs(uncorrected - checked), 1e-8 * row.spot);
+                    if (row.expected != Null<Real>())
+                        BOOST_CHECK_SMALL(checked - row.expected, 1e-9);
+                    break;
+                case FallsBackToOptimalCV:
+                    BOOST_CHECK_THROW(price(Option::Call, analytic(AnalyticHestonEngine::AngledContour)),
+                                      std::exception);
+                    BOOST_CHECK_EQUAL(checked, price(Option::Call, analytic(AnalyticHestonEngine::OptimalCV)));
+                    BOOST_CHECK_GT(std::fabs(uncorrected - checked), 1e-8 * row.spot);
+                    break;
+                case NeitherPrices:
+                    BOOST_CHECK_THROW(price(Option::Call, analytic(AnalyticHestonEngine::AngledContour)),
+                                      std::exception);
+                    BOOST_CHECK_THROW(price(Option::Call, analytic(AnalyticHestonEngine::OptimalCV)), std::exception);
+                    BOOST_CHECK_EQUAL(checked, uncorrected);
+                    break;
+            }
+
+            // a put takes the call's branch, so put-call parity holds to rounding
+            const DiscountFactor rd = rTS->discount(maturity);
+            const Real fwd = row.spot * qTS->discount(maturity) / rd;
+            BOOST_CHECK_SMALL(checked - price(Option::Put, fitted(Null<Real>())) - (fwd - row.strike) * rd,
+                              1e-12 * row.spot);
         }
 }
 
