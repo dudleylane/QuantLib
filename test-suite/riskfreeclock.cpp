@@ -12,16 +12,20 @@
  FOR A PARTICULAR PURPOSE.  See the license for more details.
 */
 
+#include "preconditions.hpp"
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
 #include <ql/cashflows/dividend.hpp>
 #include <ql/exercise.hpp>
+#include <ql/experimental/barrieroption/binomialdoublebarrierengine.hpp>
 #include <ql/experimental/barrieroption/perturbativebarrieroptionengine.hpp>
 #include <ql/experimental/barrieroption/suowangdoublebarrierengine.hpp>
 #include <ql/experimental/exoticoptions/continuousarithmeticasianvecerengine.hpp>
 #include <ql/experimental/variancegamma/fftvanillaengine.hpp>
 #include <ql/instruments/asianoption.hpp>
 #include <ql/instruments/barrieroption.hpp>
+#include <ql/instruments/basketoption.hpp>
+#include <ql/instruments/bonds/convertiblebonds.hpp>
 #include <ql/instruments/complexchooseroption.hpp>
 #include <ql/instruments/compoundoption.hpp>
 #include <ql/instruments/doublebarrieroption.hpp>
@@ -39,12 +43,18 @@
 #include <ql/pricingengines/asian/analytic_cont_geom_av_price.hpp>
 #include <ql/pricingengines/asian/analytic_discr_geom_av_price.hpp>
 #include <ql/pricingengines/asian/continuousarithmeticasianlevyengine.hpp>
+#include <ql/pricingengines/asian/mc_discr_arith_av_price.hpp>
 #include <ql/pricingengines/barrier/analyticbarrierengine.hpp>
 #include <ql/pricingengines/barrier/analyticdoublebarrierbinaryengine.hpp>
 #include <ql/pricingengines/barrier/analyticdoublebarrierengine.hpp>
 #include <ql/pricingengines/barrier/analyticpartialtimebarrieroptionengine.hpp>
 #include <ql/pricingengines/barrier/analyticsoftbarrierengine.hpp>
 #include <ql/pricingengines/barrier/analytictwoassetbarrierengine.hpp>
+#include <ql/pricingengines/barrier/binomialbarrierengine.hpp>
+#include <ql/pricingengines/barrier/mcbarrierengine.hpp>
+#include <ql/pricingengines/basket/mcamericanbasketengine.hpp>
+#include <ql/pricingengines/basket/mceuropeanbasketengine.hpp>
+#include <ql/pricingengines/bond/binomialconvertibleengine.hpp>
 #include <ql/pricingengines/exotic/analyticcomplexchooserengine.hpp>
 #include <ql/pricingengines/exotic/analyticcompoundoptionengine.hpp>
 #include <ql/pricingengines/exotic/analyticholderextensibleoptionengine.hpp>
@@ -57,10 +67,15 @@
 #include <ql/pricingengines/lookback/analyticcontinuouspartialfloatinglookback.hpp>
 #include <ql/pricingengines/vanilla/analyticdividendeuropeanengine.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
+#include <ql/pricingengines/vanilla/binomialengine.hpp>
 #include <ql/pricingengines/vanilla/cashdividendeuropeanengine.hpp>
+#include <ql/pricingengines/vanilla/mcamericanengine.hpp>
+#include <ql/pricingengines/vanilla/mcdigitalengine.hpp>
+#include <ql/pricingengines/vanilla/mceuropeanengine.hpp>
 #include <ql/pricingengines/vanilla/qdfpamericanengine.hpp>
 #include <ql/pricingengines/vanilla/qdplusamericanengine.hpp>
 #include <ql/processes/blackscholesprocess.hpp>
+#include <ql/processes/stochasticprocessarray.hpp>
 #include <ql/quotes/simplequote.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
 #include <ql/termstructures/volatility/equityfx/blackvariancecurve.hpp>
@@ -68,7 +83,9 @@
 #include <ql/time/calendars/nullcalendar.hpp>
 #include <ql/time/daycounters/actual360.hpp>
 #include <ql/time/daycounters/actual365fixed.hpp>
+#include <ql/time/daycounters/actualactual.hpp>
 #include <ql/time/daycounters/thirty360.hpp>
+#include <ql/time/schedule.hpp>
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -1185,6 +1202,699 @@ BOOST_AUTO_TEST_CASE(testBinaryAndPerturbativeBarrierEnginesOnEveryClock)
             },
             0.20, ClockUnit::Price, 1.0e-11);
     }
+}
+
+namespace
+{
+
+    // Curves at 5 % and 2 %, continuous, on the given day counters, each set to discount to the expiry as such a curve
+    // on Actual365Fixed does, the spot at 100 and the given volatility.  Where a day counter isn't proportional to
+    // Actual365Fixed, its curve discounts the dates before the expiry otherwise.
+    ClockProcess clockProcessTo(const Date& expiry,
+                                const DayCounter& riskFree,
+                                const DayCounter& dividend,
+                                const Handle<BlackVolTermStructure>& vol)
+    {
+        const Date today = Settings::instance().evaluationDate();
+        const auto curve = [&](Rate rate, const DayCounter& dc)
+        {
+            return Handle<YieldTermStructure>(ext::make_shared<FlatForward>(
+                today, rate * Actual365Fixed().yearFraction(today, expiry) / dc.yearFraction(today, expiry), dc,
+                Continuous));
+        };
+        return ext::make_shared<GeneralizedBlackScholesProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
+                                                                curve(0.02, dividend), curve(0.05, riskFree), vol);
+    }
+
+    Handle<BlackVolTermStructure> clockFlatVol(Volatility vol, const DayCounter& dc)
+    {
+        return Handle<BlackVolTermStructure>(
+            ext::make_shared<BlackConstantVol>(Settings::instance().evaluationDate(), NullCalendar(), vol, dc));
+    }
+
+    ext::shared_ptr<Exercise> clockExercise(Integer days, bool american)
+    {
+        const Date today = Settings::instance().evaluationDate();
+        if (american)
+            return ext::make_shared<AmericanExercise>(today, today + days);
+        return ext::make_shared<EuropeanExercise>(today + days);
+    }
+
+    // A vanilla option expiring in a year on a binomial engine on trees of type T, and a result of it.
+    template <class T>
+    ClockPricer binomialClockPricer(
+        Option::Type type, bool american, Size steps, Real (OneAssetOption::*result)() const, Integer days = 365)
+    {
+        return [=](const ClockProcess& process)
+        {
+            VanillaOption option(clockPayoff(type, 100.0), clockExercise(days, american));
+            option.setPricingEngine(ext::make_shared<BinomialVanillaEngine<T>>(process, steps));
+            return (option.*result)();
+        };
+    }
+
+    // Every binomial vanilla engine's value, delta and gamma, European and American, and the binomial barrier engines'
+    // values, in a year or in the given number of days.
+    std::vector<std::pair<std::string, ClockPricer>> binomialClockPricers(Integer days = 365)
+    {
+        std::vector<std::pair<std::string, ClockPricer>> pricers;
+        const std::pair<std::string, Real (OneAssetOption::*)() const> results[] = {
+            {"value", &OneAssetOption::NPV}, {"delta", &OneAssetOption::delta}, {"gamma", &OneAssetOption::gamma}};
+        for (Option::Type type : {Option::Call, Option::Put})
+        {
+            for (bool american : {false, true})
+            {
+                const std::string option = std::string(american ? "American " : "European ") +
+                                           (type == Option::Call ? "call" : "put") + " at 100, 101 steps, ";
+                for (const auto& [what, result] : results)
+                {
+                    pricers.emplace_back(option + "Cox-Ross-Rubinstein's " + what,
+                                         binomialClockPricer<CoxRossRubinstein>(type, american, 101, result, days));
+                    pricers.emplace_back(option + "Jarrow-Rudd's " + what,
+                                         binomialClockPricer<JarrowRudd>(type, american, 101, result, days));
+                    pricers.emplace_back(
+                        option + "additive EQP's " + what,
+                        binomialClockPricer<AdditiveEQPBinomialTree>(type, american, 101, result, days));
+                    pricers.emplace_back(option + "Trigeorgis's " + what,
+                                         binomialClockPricer<Trigeorgis>(type, american, 101, result, days));
+                    pricers.emplace_back(option + "Tian's " + what,
+                                         binomialClockPricer<Tian>(type, american, 101, result, days));
+                    pricers.emplace_back(option + "Leisen-Reimer's " + what,
+                                         binomialClockPricer<LeisenReimer>(type, american, 101, result, days));
+                    pricers.emplace_back(option + "Joshi's " + what,
+                                         binomialClockPricer<Joshi4>(type, american, 101, result, days));
+                }
+            }
+        }
+        for (bool dermanKani : {false, true})
+        {
+            for (bool american : {false, true})
+            {
+                const std::string lattice = dermanKani ? ", Derman and Kani's lattice" : ", the plain lattice";
+                const std::string exercise = american ? "American " : "European ";
+                const auto barrier = [=](Barrier::Type barrierType, Real level, Option::Type type)
+                {
+                    return [=](const ClockProcess& process)
+                    {
+                        BarrierOption option(barrierType, level, 2.0, clockPayoff(type, 100.0),
+                                             clockExercise(days, american));
+                        if (dermanKani)
+                            option.setPricingEngine(
+                                ext::make_shared<
+                                    BinomialBarrierEngine<CoxRossRubinstein, DiscretizedDermanKaniBarrierOption>>(
+                                    process, 101));
+                        else
+                            option.setPricingEngine(
+                                ext::make_shared<BinomialBarrierEngine<CoxRossRubinstein, DiscretizedBarrierOption>>(
+                                    process, 101));
+                        return option.NPV();
+                    };
+                };
+                pricers.emplace_back(exercise + "down-and-out call at 100 over 90 with a rebate of 2" + lattice,
+                                     barrier(Barrier::DownOut, 90.0, Option::Call));
+                pricers.emplace_back(exercise + "up-and-in put at 100 under 120 with a rebate of 2" + lattice,
+                                     barrier(Barrier::UpIn, 120.0, Option::Put));
+            }
+        }
+        for (DoubleBarrier::Type barrierType : {DoubleBarrier::KnockOut, DoubleBarrier::KnockIn})
+        {
+            pricers.emplace_back(
+                barrierType == DoubleBarrier::KnockOut ? "double knock-out call at 100 between 80 and 130" :
+                                                         "double knock-in call at 100 between 80 and 130",
+                [=](const ClockProcess& process)
+                {
+                    DoubleBarrierOption option(barrierType, 80.0, 130.0, 0.0, clockPayoff(Option::Call, 100.0),
+                                               clockExercise(days, false));
+                    option.setPricingEngine(
+                        ext::make_shared<BinomialDoubleBarrierEngine<CoxRossRubinstein>>(process, 101));
+                    return option.NPV();
+                });
+        }
+        pricers.emplace_back(
+            "convertible zero-coupon bond, 201 steps",
+            [=](const ClockProcess& process)
+            {
+                const Date today = Settings::instance().evaluationDate();
+                const Date maturity = today + days;
+                Schedule schedule(maturity - 1 * Years, maturity, Period(Annual), NullCalendar(), Unadjusted,
+                                  Unadjusted, DateGeneration::Backward, false);
+                ConvertibleZeroCouponBond bond(ext::make_shared<AmericanExercise>(today, maturity), 1.0,
+                                               CallabilitySchedule(), today, 0, Actual365Fixed(), schedule, 100.0);
+                bond.setPricingEngine(ext::make_shared<BinomialConvertibleEngine<CoxRossRubinstein>>(
+                    process, 201, Handle<Quote>(ext::make_shared<SimpleQuote>(0.0)), DividendSchedule()));
+                return bond.NPV();
+            });
+        return pricers;
+    }
+
+}
+
+BOOST_AUTO_TEST_CASE(testBinomialEnginesOnEveryClock)
+{
+    BOOST_TEST_MESSAGE("Testing the binomial engines on curves that count days otherwise...");
+
+    // The binomial engines build a flat process from the dividend yield and the volatility to the expiry, each per
+    // year of its own day counter, and run their tree on the risk-free curve's time, so the tree took the dividend
+    // yield and the variance over another span than the expiry's (#520): on these markets their values were up to
+    // 1.4 % apart, relatively.  They now take both per year of the risk-free curve's day counter.  The
+    // theta comes from blackScholesTheta, which takes each rate per year of its own day counter (#524), and isn't
+    // checked here.  A tree takes its drift from the process's forward rates over 0.0001 years, whose rounding moves
+    // its values by up to 1.0e-11 from one market to another where the risk-free curve counts days otherwise, as from
+    // a market on Actual365Fixed to the same one on Actual360, where nothing is mapped; so they are checked to 1e-10.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+
+    for (const auto& [name, price] : binomialClockPricers())
+        checkOnEveryClock(name, price, 0.20, ClockUnit::Price, 1.0e-10);
+}
+
+BOOST_AUTO_TEST_CASE(testMonteCarloEnginesOnEveryClock, *precondition(if_speed(Fast)))
+{
+    BOOST_TEST_MESSAGE("Testing the Monte Carlo engines on curves that count days otherwise...");
+
+    // The Monte Carlo engines step a GeneralizedBlackScholesProcess on the risk-free curve's time, and it read the
+    // dividend curve and the volatility at those times on their own day counters (#520): on these markets their
+    // prices were up to 1.0 % apart, relatively.  It now reads each between the dates of a step's two times,
+    // and the barrier and digital engines' crossing probabilities take its diffusion, per year of the risk-free
+    // curve's day counter.  With the same seed each market draws the same paths.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const Date today = Settings::instance().evaluationDate();
+    std::vector<Date> fixings;
+    for (Integer month = 1; month <= 12; ++month)
+        fixings.push_back(today + Period(month, Months));
+
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        BOOST_TEST_CONTEXT(type)
+        {
+            checkOnEveryClock(
+                "European at 100, 12 steps",
+                [=](const ClockProcess& process)
+                {
+                    VanillaOption option(clockPayoff(type, 100.0), clockExercise(365));
+                    option.setPricingEngine(
+                        MakeMCEuropeanEngine<PseudoRandom>(process).withSteps(12).withSamples(2000).withSeed(42));
+                    return option.NPV();
+                },
+                0.20);
+            checkOnEveryClock(
+                "American at 100, least squares on 50 steps",
+                [=](const ClockProcess& process)
+                {
+                    VanillaOption option(clockPayoff(type, 100.0), clockExercise(365, true));
+                    option.setPricingEngine(MakeMCAmericanEngine<PseudoRandom>(process)
+                                                .withSteps(50)
+                                                .withAntitheticVariate()
+                                                .withCalibrationSamples(1024)
+                                                .withSamples(2000)
+                                                .withSeed(42));
+                    return option.NPV();
+                },
+                0.20);
+            checkOnEveryClock(
+                type == Option::Call ? "down-and-out call at 100 over 90, 50 steps" :
+                                       "up-and-out put at 100 under 115, 50 steps",
+                [=](const ClockProcess& process)
+                {
+                    BarrierOption option(type == Option::Call ? Barrier::DownOut : Barrier::UpOut,
+                                         type == Option::Call ? 90.0 : 115.0, 0.0, clockPayoff(type, 100.0),
+                                         clockExercise(365));
+                    option.setPricingEngine(
+                        MakeMCBarrierEngine<PseudoRandom>(process).withSteps(50).withSamples(2000).withSeed(42));
+                    return option.NPV();
+                },
+                0.20);
+            checkOnEveryClock(
+                type == Option::Call ? "one-touch paying 10 at 110, 50 steps" : "one-touch paying 10 at 90, 50 steps",
+                [=](const ClockProcess& process)
+                {
+                    VanillaOption option(
+                        ext::make_shared<CashOrNothingPayoff>(type, type == Option::Call ? 110.0 : 90.0, 10.0),
+                        clockExercise(365, true));
+                    option.setPricingEngine(
+                        MakeMCDigitalEngine<PseudoRandom>(process).withSteps(50).withSamples(2000).withSeed(42));
+                    return option.NPV();
+                },
+                0.20);
+            for (bool controlVariate : {false, true})
+            {
+                checkOnEveryClock(
+                    std::string("arithmetic average at 100 over 12 monthly fixings") +
+                        (controlVariate ? ", with the geometric average as a control variate" : ""),
+                    [=](const ClockProcess& process)
+                    {
+                        DiscreteAveragingAsianOption option(Average::Arithmetic, 0.0, 0, fixings,
+                                                            clockPayoff(type, 100.0),
+                                                            ext::make_shared<EuropeanExercise>(fixings.back()));
+                        option.setPricingEngine(MakeMCDiscreteArithmeticAPEngine<PseudoRandom>(process)
+                                                    .withControlVariate(controlVariate)
+                                                    .withSamples(2000)
+                                                    .withSeed(42));
+                        return option.NPV();
+                    },
+                    0.20);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testBinomialAndMonteCarloEnginesOnDayCountersThatArentProportional)
+{
+    BOOST_TEST_MESSAGE("Testing the binomial and Monte Carlo engines on day counters that aren't proportional...");
+
+    // From 10 November 2027 the year to come holds 29 February 2028.  ActualActual(ISDA) counts it as 1.00039 years
+    // and Thirty360 as 1, where Actual365Fixed counts 1.00274.  Market A has every structure on Actual365Fixed; G has
+    // the curves on ActualActual(ISDA), set to discount to the expiry as A's do; H has the volatility on Thirty360, and
+    // H' a volatility on Actual365Fixed with H's variance to the expiry.  So an option on G is A's, and one on H is
+    // H''s, where the trees and a single Monte Carlo step take only what each structure gives the expiry.  The
+    // engines read the volatility on G, and the volatility on H, at the risk-free curve's time on their own day
+    // counters (#520): G's values were from 0.24 % below A's to 0.20 % above, relatively, and H's from 0.23 % below
+    // H''s to 0.29 % above.
+    Settings::instance().evaluationDate() = Date(10, November, 2027);
+    const Date today = Settings::instance().evaluationDate();
+    const Integer days = 366;
+    const Date expiry = today + days;
+    const DayCounter a365 = Actual365Fixed(), isda = ActualActual(ActualActual::ISDA),
+                     thirty = Thirty360(Thirty360::BondBasis);
+    const Volatility vol = 0.20;
+    const ClockProcess a = clockProcessTo(expiry, a365, a365, clockFlatVol(vol, a365));
+    const ClockProcess g = clockProcessTo(expiry, isda, isda, clockFlatVol(vol, a365));
+    const ClockProcess h = clockProcessTo(expiry, a365, a365, clockFlatVol(vol, thirty));
+    const ClockProcess hPrime = clockProcessTo(
+        expiry, a365, a365,
+        clockFlatVol(vol * std::sqrt(thirty.yearFraction(today, expiry) / a365.yearFraction(today, expiry)), a365));
+
+    std::vector<std::pair<std::string, ClockPricer>> pricers = binomialClockPricers(days);
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        pricers.emplace_back(
+            type == Option::Call ? "European call at 100, one Monte Carlo step" :
+                                   "European put at 100, one Monte Carlo step",
+            [=](const ClockProcess& process)
+            {
+                VanillaOption option(clockPayoff(type, 100.0), clockExercise(days, false));
+                option.setPricingEngine(
+                    MakeMCEuropeanEngine<PseudoRandom>(process).withSteps(1).withSamples(2000).withSeed(42));
+                return option.NPV();
+            });
+    }
+    for (const auto& [name, price] : pricers)
+    {
+        BOOST_TEST_CONTEXT(name)
+        {
+            // to 1e-10, as on every clock, for the trees' own rounding
+            BOOST_TEST_CONTEXT("the curves on ActualActual(ISDA)")
+            {
+                checkClockClose(price(g), price(a), 1.0e-10);
+            }
+            BOOST_TEST_CONTEXT("the volatility on Thirty360")
+            {
+                checkClockClose(price(h), price(hPrime));
+            }
+        }
+    }
+
+    // Over 12 monthly fixings the arithmetic average draws the same paths on H as on a market whose volatility, on
+    // Actual365Fixed, has H's variance to each fixing: the variance between two fixings is the one between their
+    // dates.  It drew H's paths with the variance between the fixings' times on Actual365Fixed (its call 0.063 % low
+    // and its put 0.091 %), while its geometric control variate's value, which reads the volatility at each fixing's
+    // date on its own day counter since #519, took the dates' (#520).
+    std::vector<Date> fixings;
+    std::vector<Volatility> fixingVols;
+    for (Integer month = 1; month <= 12; ++month)
+    {
+        fixings.push_back(today + Period(month, Months));
+        fixingVols.push_back(
+            vol * std::sqrt(thirty.yearFraction(today, fixings.back()) / a365.yearFraction(today, fixings.back())));
+    }
+    const ClockProcess hFixings = clockProcessTo(
+        expiry, a365, a365,
+        Handle<BlackVolTermStructure>(ext::make_shared<BlackVarianceCurve>(today, fixings, fixingVols, a365)));
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        BOOST_TEST_CONTEXT(type)
+        {
+            const auto asian = [=](const ClockProcess& process)
+            {
+                DiscreteAveragingAsianOption option(Average::Arithmetic, 0.0, 0, fixings, clockPayoff(type, 100.0),
+                                                    ext::make_shared<EuropeanExercise>(fixings.back()));
+                option.setPricingEngine(
+                    MakeMCDiscreteArithmeticAPEngine<PseudoRandom>(process).withSamples(2000).withSeed(42));
+                return option.NPV();
+            };
+            checkClockClose(asian(h), asian(hFixings));
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testProcessArrayGivesEachProcessItsOwnClock, *precondition(if_speed(Fast)))
+{
+    BOOST_TEST_MESSAGE("Testing a process array whose processes' curves count days otherwise...");
+
+    // StochasticProcessArray times its processes on the first one's risk-free curve, and passed that time to each
+    // process, which read it as its own risk-free curve's (#520): on these markets, two assets whose curves are on
+    // Actual360 or on Actual365Fixed and discount every date alike, under volatilities on Actual365Fixed, basket
+    // options were up to 0.91 % apart, relatively.  It now passes each process its own time of the same date,
+    // and takes the drift and the diffusion per unit of the array's time.  With the same seed each market draws the
+    // same paths.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const Date today = Settings::instance().evaluationDate();
+    const DayCounter a365 = Actual365Fixed(), a360 = Actual360();
+    Matrix correlation(2, 2, 0.5);
+    correlation[0][0] = correlation[1][1] = 1.0;
+    const auto array =
+        [&](const ext::shared_ptr<StochasticProcess1D>& first, const ext::shared_ptr<StochasticProcess1D>& second)
+    {
+        return ext::make_shared<StochasticProcessArray>(
+            std::vector<ext::shared_ptr<StochasticProcess1D>>{first, second}, correlation);
+    };
+    const auto onCurves = [&](const DayCounter& first, const DayCounter& second)
+    { return array(clockProcess(first, first, 0.20), clockProcess(second, second, 0.30)); };
+    const auto basketPayoff = [](Option::Type type) -> ext::shared_ptr<BasketPayoff>
+    {
+        if (type == Option::Call)
+            return ext::make_shared<MaxBasketPayoff>(clockPayoff(type, 100.0));
+        return ext::make_shared<MinBasketPayoff>(clockPayoff(type, 100.0));
+    };
+    const auto european = [&](const ext::shared_ptr<StochasticProcessArray>& processes, Option::Type type)
+    {
+        BasketOption option(basketPayoff(type), clockExercise(365));
+        option.setPricingEngine(
+            MakeMCEuropeanBasketEngine<PseudoRandom>(processes).withSteps(12).withSamples(2000).withSeed(42));
+        return option.NPV();
+    };
+    const auto american = [&](const ext::shared_ptr<StochasticProcessArray>& processes, Option::Type type)
+    {
+        BasketOption option(basketPayoff(type), clockExercise(365, true));
+        option.setPricingEngine(MakeMCAmericanBasketEngine<PseudoRandom>(processes)
+                                    .withSteps(50)
+                                    .withCalibrationSamples(1024)
+                                    .withSamples(2000)
+                                    .withSeed(42));
+        return option.NPV();
+    };
+    const std::vector<std::pair<DayCounter, DayCounter>> markets = {{a365, a360}, {a360, a365}, {a360, a360}};
+
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        BOOST_TEST_CONTEXT(type)
+        {
+            const auto reference = onCurves(a365, a365);
+            const Real expectedEuropean = european(reference, type);
+            const Real expectedAmerican = american(reference, type);
+            for (const auto& [first, second] : markets)
+            {
+                BOOST_TEST_CONTEXT("the first asset's curves on " << first.name() << " and the second's on "
+                                                                  << second.name())
+                {
+                    const auto processes = onCurves(first, second);
+                    checkClockClose(european(processes, type), expectedEuropean);
+                    checkClockClose(american(processes, type), expectedAmerican);
+                }
+            }
+        }
+    }
+
+    // Each read, against the market on Actual365Fixed curves: over a span from 0.3 into a day to another date, between
+    // the dates, and at an instant, per unit of the array's time.
+    const auto at = [](const ext::shared_ptr<StochasticProcessArray>& processes, const Date& d, Real fraction)
+    { return processes->time(d) + fraction * (processes->time(d + 1) - processes->time(d)); };
+    const auto reference = onCurves(a365, a365);
+    const Time r0 = at(reference, today + 30, 0.3), r1 = at(reference, today + 200, 0.0);
+    const Array x0 = reference->initialValues();
+    const Array dw = {0.7, -0.4};
+    for (const auto& [first, second] : markets)
+    {
+        BOOST_TEST_CONTEXT("the first asset's curves on " << first.name() << " and the second's on " << second.name())
+        {
+            const auto processes = onCurves(first, second);
+            const Time t0 = at(processes, today + 30, 0.3), t1 = at(processes, today + 200, 0.0);
+            // the array's time per year of the reference's, the same on every day for these day counters
+            const Real perYear = (t1 - t0) / (r1 - r0);
+            const Array expectation = processes->expectation(t0, x0, t1 - t0);
+            const Array evolved = processes->evolve(t0, x0, t1 - t0, dw);
+            const Array drift = processes->drift(t0, x0);
+            const Matrix deviation = processes->stdDeviation(t0, x0, t1 - t0);
+            const Matrix diffusion = processes->diffusion(t0, x0);
+            const Array expectedExpectation = reference->expectation(r0, x0, r1 - r0);
+            const Array expectedEvolved = reference->evolve(r0, x0, r1 - r0, dw);
+            const Array expectedDrift = reference->drift(r0, x0);
+            const Matrix expectedDeviation = reference->stdDeviation(r0, x0, r1 - r0);
+            const Matrix expectedDiffusion = reference->diffusion(r0, x0);
+            for (Size i = 0; i < 2; ++i)
+            {
+                checkClockClose(expectation[i], expectedExpectation[i], 1.0e-14);
+                checkClockClose(evolved[i], expectedEvolved[i], 1.0e-14);
+                checkClockClose(drift[i], expectedDrift[i] / perYear, 1.0e-9);
+                for (Size j = 0; j < 2; ++j)
+                {
+                    checkClockClose(deviation[i][j], expectedDeviation[i][j], 1.0e-14);
+                    checkClockClose(diffusion[i][j], expectedDiffusion[i][j] / std::sqrt(perYear), 1.0e-14);
+                }
+            }
+        }
+    }
+
+    // relinked to curves on another day counter, the array maps the second process's times from the next read
+    {
+        const auto curve = [&today](Rate rate, const DayCounter& dc)
+        {
+            return ext::shared_ptr<YieldTermStructure>(
+                ext::make_shared<FlatForward>(today, rate / dc.yearFraction(today, today + 365), dc, Continuous));
+        };
+        RelinkableHandle<YieldTermStructure> riskFree(curve(0.05, a365)), dividend(curve(0.02, a365));
+        const auto second = ext::make_shared<GeneralizedBlackScholesProcess>(
+            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), dividend, riskFree, clockFlatVol(0.30, a365));
+        const auto processes = array(clockProcess(a365, a365, 0.20), second);
+        const Real expected = european(processes, Option::Call);
+        riskFree.linkTo(curve(0.05, a360));
+        dividend.linkTo(curve(0.02, a360));
+        BOOST_TEST_CONTEXT("the second asset's curves relinked to Actual360 ones")
+        {
+            checkClockClose(european(processes, Option::Call), expected);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testBlackScholesProcessReadsEachStructureBetweenDates)
+{
+    BOOST_TEST_MESSAGE("Testing that the Black-Scholes process reads each structure between the dates of its "
+                       "times...");
+
+    // GeneralizedBlackScholesProcess's time is the risk-free curve's year fraction.  It read the dividend curve and the
+    // volatility at that time on their own day counters (#520).  It now reads them at the time each one's own day
+    // counter gives the same date, where the risk-free day counter's year fraction is strictly increasing in the date:
+    // a span's forwards and variance between its dates, and the dividend yield and the local volatility at an instant
+    // per year of the risk-free curve's day counter, where the structure counts each day of a calendar year alike.
+    Settings::instance().evaluationDate() = Date(10, November, 2027);
+    const Date today = Settings::instance().evaluationDate();
+    const DayCounter a365 = Actual365Fixed(), isda = ActualActual(ActualActual::ISDA),
+                     thirty = Thirty360(Thirty360::BondBasis);
+    const Volatility vol = 0.20;
+    const Date expiry = today + 366;
+    // whole days on each side of 29 February 2028, and the year to come
+    const std::pair<Date, Date> spans[] = {
+        {today, today + 30}, {Date(28, February, 2028), Date(1, March, 2028)}, {today + 30, expiry}};
+
+    const auto checkReads = [&](const ClockProcess& process, const Handle<BlackVolTermStructure>& volTS)
+    {
+        const Handle<YieldTermStructure>& riskFree = process->riskFreeRate();
+        const Handle<YieldTermStructure>& dividend = process->dividendYield();
+        for (const auto& [d0, d1] : spans)
+        {
+            BOOST_TEST_CONTEXT("from " << d0 << " to " << d1)
+            {
+                const Time t0 = process->time(d0), dt = process->time(d1) - t0;
+                const Real variance = volTS->blackVariance(d1, 100.0) - volTS->blackVariance(d0, 100.0);
+                const Real growth =
+                    riskFree->discount(d0) / riskFree->discount(d1) * dividend->discount(d1) / dividend->discount(d0);
+                checkClockClose(process->variance(t0, 100.0, dt), variance, 1.0e-14);
+                checkClockClose(process->expectation(t0, 100.0, dt), 100.0 * growth, 1.0e-14);
+                checkClockClose(process->evolve(t0, 100.0, dt, 0.7),
+                                100.0 * growth * std::exp(0.7 * std::sqrt(variance) - 0.5 * variance), 1.0e-14);
+                // halfway through the last day, the volatility's time halfway through it
+                const Time t = 0.5 * (process->time(d1 - 1) + process->time(d1));
+                checkClockClose(process->variance(0.0, 100.0, t),
+                                0.5 * (volTS->blackVariance(d1 - 1, 100.0) + volTS->blackVariance(d1, 100.0)), 1.0e-14);
+            }
+        }
+    };
+
+    // the volatility on Actual365Fixed and the curves on each day counter
+    for (const auto& [riskFree, dividend] :
+         {std::make_pair(a365, a365), std::make_pair(DayCounter(Actual360()), DayCounter(Actual360())),
+          std::make_pair(DayCounter(Actual360()), a365), std::make_pair(a365, DayCounter(Actual360())),
+          std::make_pair(isda, isda), std::make_pair(isda, a365)})
+    {
+        BOOST_TEST_CONTEXT("the risk-free curve on " << riskFree.name() << " and the dividend curve on "
+                                                     << dividend.name())
+        {
+            const Handle<BlackVolTermStructure> volTS = clockFlatVol(vol, a365);
+            const ClockProcess process = clockProcessTo(expiry, riskFree, dividend, volTS);
+            checkReads(process, volTS);
+            // per year of the risk-free curve's day counter, at an instant in 2028, where each day is 1/366 of a year
+            // on ActualActual(ISDA)
+            const Date d = Date(1, March, 2028);
+            const Time t = process->time(d) + 0.3 * (process->time(d + 1) - process->time(d));
+            const Real perYear = (riskFree.yearFraction(today, d + 1) - riskFree.yearFraction(today, d)) /
+                                 (a365.yearFraction(today, d + 1) - a365.yearFraction(today, d));
+            const Real dividendPerYear = (dividend.yearFraction(today, d + 1) - dividend.yearFraction(today, d)) /
+                                         (riskFree.yearFraction(today, d + 1) - riskFree.yearFraction(today, d));
+            const Rate q = process->dividendYield()->forwardRate(d, d + 1, dividend, Continuous).rate();
+            const Rate r = process->riskFreeRate()->forwardRate(d, d + 1, riskFree, Continuous).rate();
+            checkClockClose(process->diffusion(t, 100.0), vol / std::sqrt(perYear), 1.0e-14);
+            checkClockClose(process->drift(t, 100.0), r - q * dividendPerYear - 0.5 * vol * vol / perYear, 1.0e-9);
+        }
+    }
+
+    // a volatility curve on Actual365Fixed, which the process reads as a local volatility curve
+    {
+        const Handle<BlackVolTermStructure> volTS(
+            ext::make_shared<BlackVarianceCurve>(today, std::vector<Date>{today + 30, Date(1, March, 2028), expiry},
+                                                 std::vector<Volatility>{0.25, 0.21, 0.18}, a365));
+        BOOST_TEST_CONTEXT("a volatility curve, and the curves on Actual360")
+        {
+            const ClockProcess process = clockProcessTo(expiry, Actual360(), Actual360(), volTS);
+            checkReads(process, volTS);
+            // Three days before the expiry, a time on Actual360 would be past the curve's last date as a time on
+            // Actual365Fixed, where its local volatility is 0.18; at the date it is about 0.165.
+            const Date d = expiry - 3;
+            const Time t = process->time(d) + 0.3 * (process->time(d + 1) - process->time(d));
+            const Real localVariance = (volTS->blackVariance(d + 1, 100.0) - volTS->blackVariance(d, 100.0)) /
+                                       (Actual360().yearFraction(today, d + 1) - Actual360().yearFraction(today, d));
+            checkClockClose(process->diffusion(t, 100.0), std::sqrt(localVariance));
+        }
+    }
+
+    // relinked to a volatility on another day counter, the process maps times to that one's from the next read
+    {
+        RelinkableHandle<BlackVolTermStructure> volTS(clockFlatVol(vol, a365).currentLink());
+        const ClockProcess process = clockProcessTo(expiry, Actual360(), Actual360(), volTS);
+        for (const DayCounter& dc : {DayCounter(a365), thirty, DayCounter(Actual360()), DayCounter(a365)})
+        {
+            BOOST_TEST_CONTEXT("relinked to a volatility on " << dc.name())
+            {
+                volTS.linkTo(clockFlatVol(vol, dc).currentLink());
+                checkReads(process, volTS);
+            }
+        }
+    }
+
+    // The volatility on Thirty360, which counts days in lumps: 31 December and 31 January count nothing, and 29
+    // February 2028 two days.  An instantaneous read on it would jump from day to day, and a discretization that
+    // samples it once in a step would take the step's variance from one day; the process reads it at the risk-free
+    // time.
+    {
+        const Handle<BlackVolTermStructure> volTS = clockFlatVol(vol, thirty);
+        BOOST_TEST_CONTEXT("the volatility on Thirty360")
+        {
+            const ClockProcess process = clockProcessTo(expiry, a365, a365, volTS);
+            checkReads(process, volTS);
+            for (const Date& d : {Date(31, December, 2027), Date(29, February, 2028), Date(1, March, 2028)})
+            {
+                BOOST_TEST_CONTEXT("on " << d)
+                {
+                    BOOST_CHECK_EQUAL(process->diffusion(process->time(d), 100.0), vol);
+                }
+            }
+        }
+    }
+
+    // The dividend curve on Thirty360: its discount over a span is read between the span's dates, as on the others.
+    {
+        const Handle<BlackVolTermStructure> volTS = clockFlatVol(vol, a365);
+        BOOST_TEST_CONTEXT("the dividend curve on Thirty360")
+        {
+            checkReads(clockProcessTo(expiry, a365, thirty, volTS), volTS);
+        }
+    }
+
+    // Where the risk-free day counter's year fraction isn't strictly increasing in the date, a time can be the time of
+    // several dates, and where the structures count days as the risk-free curve does, there's nothing to map: the
+    // process reads every structure at its own time, as it did.  The same where a structure starts on another date.
+    {
+        const Handle<BlackVolTermStructure> volTS = clockFlatVol(vol, a365);
+        const Handle<YieldTermStructure> later(ext::make_shared<FlatForward>(today + 5, 0.02, a365, Continuous));
+        for (const ClockProcess& process :
+             {clockProcessTo(expiry, thirty, a365, volTS), clockProcessTo(expiry, Actual360(true), a365, volTS),
+              ext::make_shared<GeneralizedBlackScholesProcess>(
+                  Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), later,
+                  Handle<YieldTermStructure>(ext::make_shared<FlatForward>(today, 0.05, a365, Continuous)), volTS)})
+        {
+            BOOST_TEST_CONTEXT("the risk-free curve on " << process->riskFreeRate()->dayCounter().name()
+                                                         << ", the dividend curve from "
+                                                         << process->dividendYield()->referenceDate())
+            {
+                const Time t0 = 0.25, dt = 0.5;
+                BOOST_CHECK_EQUAL(process->variance(t0, 100.0, dt),
+                                  volTS->blackVariance(t0 + dt, 0.01) - volTS->blackVariance(t0, 0.01));
+                BOOST_CHECK_EQUAL(
+                    process->expectation(t0, 100.0, dt),
+                    100.0 *
+                        std::exp(
+                            dt *
+                            (process->riskFreeRate()->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate() -
+                             process->dividendYield()
+                                 ->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true)
+                                 .rate())));
+                BOOST_CHECK_EQUAL(process->diffusion(t0, 100.0), vol);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testClockMapTakesEachTimeToItsDate)
+{
+    BOOST_TEST_MESSAGE("Testing the map from the risk-free curve's time to another day counter's...");
+
+    Settings::instance().evaluationDate() = Date(10, November, 2027);
+    const Date today = Settings::instance().evaluationDate();
+    const DayCounter a365 = Actual365Fixed(), a360 = Actual360(), isda = ActualActual(ActualActual::ISDA),
+                     thirty = Thirty360(Thirty360::BondBasis);
+
+    // the identity where the day counters agree, and where the first one's year fraction isn't strictly increasing
+    BOOST_CHECK(detail::ClockMap(a365, today, Actual365Fixed()).isIdentity());
+    BOOST_CHECK(detail::ClockMap(thirty, today, a365).isIdentity());
+    BOOST_CHECK(detail::ClockMap(Actual360(true), today, a365).isIdentity());
+    BOOST_CHECK(detail::ClockMap(Actual365Fixed(Actual365Fixed::NoLeap), today, a365).isIdentity());
+    BOOST_CHECK(detail::ClockMap().isIdentity());
+    BOOST_CHECK(!detail::ClockMap(a365, today, a365).hasEvenSlope());
+    // an even slope where both count each day of a calendar year alike
+    BOOST_CHECK(detail::ClockMap(a360, today, a365).hasEvenSlope());
+    BOOST_CHECK(detail::ClockMap(isda, today, a360).hasEvenSlope());
+    BOOST_CHECK(!detail::ClockMap(a365, today, thirty).isIdentity());
+    BOOST_CHECK(!detail::ClockMap(a365, today, thirty).hasEvenSlope());
+    BOOST_CHECK(!detail::ClockMap(isda, today, Actual360(true)).hasEvenSlope());
+
+    // every whole day for three years, through 29 February 2028, to its date, and the time between two days linearly
+    for (const auto& [from, to] : {std::make_pair(a365, thirty), std::make_pair(a360, isda),
+                                   std::make_pair(isda, thirty), std::make_pair(isda, a365)})
+    {
+        BOOST_TEST_CONTEXT("from " << from.name() << " to " << to.name())
+        {
+            const detail::ClockMap map(from, today, to);
+            for (Date d = today; d < today + 3 * 365; ++d)
+            {
+                const Time t = from.yearFraction(today, d), next = from.yearFraction(today, d + 1);
+                const Time s = to.yearFraction(today, d), sNext = to.yearFraction(today, d + 1);
+                BOOST_CHECK_SMALL(map(t) - s, 1.0e-15);
+                BOOST_CHECK_SMALL(map(t + 0.25 * (next - t)) - (s + 0.25 * (sNext - s)), 1.0e-15);
+                BOOST_CHECK_SMALL(map.slope(t + 0.25 * (next - t)) - (sNext - s) / (next - t), 1.0e-12);
+            }
+        }
+    }
+
+    // A time within 1e-9 days of a whole day's is that day's, since a time computed from a date can round below it:
+    // just below 1 January 2028's time on Actual360, the slope to ActualActual(ISDA) is 2028's, not 2027's.
+    {
+        const detail::ClockMap map(a360, today, isda);
+        const Date newYear(1, January, 2028);
+        const Time t = a360.yearFraction(today, newYear) - 1.0e-12 / 360.0;
+        BOOST_CHECK_SMALL(map.slope(t) - 360.0 / 366.0, 1.0e-14);
+        BOOST_CHECK_SMALL(map(t) - isda.yearFraction(today, newYear), 1.0e-15);
+    }
+
+    // no date beyond the last one there is
+    BOOST_CHECK_THROW(detail::ClockMap(a360, today, a365)(500.0), Error);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

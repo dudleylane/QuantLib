@@ -26,13 +26,128 @@
 #include <ql/termstructures/volatility/equityfx/localvolsurface.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
 #include <ql/time/calendars/nullcalendar.hpp>
+#include <ql/time/daycounters/actual360.hpp>
+#include <ql/time/daycounters/actual364.hpp>
+#include <ql/time/daycounters/actual36525.hpp>
 #include <ql/time/daycounters/actual365fixed.hpp>
+#include <ql/time/daycounters/actual366.hpp>
+#include <ql/time/daycounters/actualactual.hpp>
+#include <cmath>
 #include <cstring>
 #include <utility>
 
 
 namespace QuantLib
 {
+
+    namespace detail
+    {
+
+        namespace
+        {
+            // The day counters whose year fraction is strictly increasing in the date, and counts every day of a
+            // calendar year alike: the Actual/N ones without the last day, a day being 1/N of a year, with N, and
+            // Actual/Actual (ISDA), with 0.
+            bool countsDaysEvenly(const DayCounter& dc, Real& daysPerYear)
+            {
+                const std::string name = dc.name();
+                const std::pair<DayCounter, Real> actualN[] = {{Actual360(), 360.0},
+                                                               {Actual364(), 364.0},
+                                                               {Actual36525(), 365.25},
+                                                               {Actual365Fixed(), 365.0},
+                                                               {Actual366(), 366.0}};
+                for (const auto& [actual, n] : actualN)
+                {
+                    if (name == actual.name())
+                    {
+                        daysPerYear = n;
+                        return true;
+                    }
+                }
+                daysPerYear = 0.0;
+                return name == ActualActual(ActualActual::ISDA).name();
+            }
+        }
+
+        ClockMap::ClockMap(const DayCounter& from, const Date& reference, DayCounter to)
+        : reference_(reference), from_(from), to_(std::move(to))
+        {
+            if (from_.empty() || to_.empty() || from_ == to_)
+                return;
+            Real daysPerYear;
+            if (!countsDaysEvenly(from_, daysPerYear))
+                return;
+            kind_ = daysPerYear > 0.0 ? ActualN : ActualActualISDA;
+            daysPerYear_ = daysPerYear;
+            Real unused;
+            evenSlope_ = countsDaysEvenly(to_, unused);
+        }
+
+        std::pair<Date, Real> ClockMap::date(Time t) const
+        {
+            Real days;
+            if (kind_ == ActualN)
+            {
+                days = t * daysPerYear_;
+            }
+            else
+            {
+                // Actual/Actual (ISDA) counts each day as a year's 1/365 or 1/366, by the calendar year it is in
+                Year y = reference_.year();
+                Date start = reference_;
+                Time left = t;
+                for (;;)
+                {
+                    const Real daysInYear = Date::isLeap(y) ? 366.0 : 365.0;
+                    if (y == Date::maxDate().year())
+                    {
+                        days = (start - reference_) + left * daysInYear;
+                        break;
+                    }
+                    const Date next(1, January, y + 1);
+                    const Time span = (next - start) / daysInYear;
+                    if (left < span)
+                    {
+                        days = (start - reference_) + left * daysInYear;
+                        break;
+                    }
+                    left -= span;
+                    start = next;
+                    ++y;
+                }
+            }
+            // a whole day and the next one within the dates there are
+            QL_REQUIRE(days > static_cast<Real>(Date::minDate() - reference_) - 1.0 &&
+                           days < static_cast<Real>(Date::maxDate() - reference_),
+                       "time " << t << " from " << reference_ << " is beyond the dates there are");
+            const Real whole = std::round(days);
+            if (std::fabs(days - whole) <= 1.0e-9)
+                return {reference_ + static_cast<Date::serial_type>(whole), 0.0};
+            const Real before = std::floor(days);
+            return {reference_ + static_cast<Date::serial_type>(before), days - before};
+        }
+
+        Time ClockMap::operator()(Time t) const
+        {
+            if (kind_ == Identity)
+                return t;
+            const auto [d, fraction] = date(t);
+            const Time s = to_.yearFraction(reference_, d);
+            if (fraction == 0.0)
+                return s;
+            return s + fraction * (to_.yearFraction(reference_, d + 1) - s);
+        }
+
+        Real ClockMap::slope(Time t) const
+        {
+            if (kind_ == Identity)
+                return 1.0;
+            const Date d = date(t).first;
+            return (to_.yearFraction(reference_, d + 1) - to_.yearFraction(reference_, d)) /
+                   (from_.yearFraction(reference_, d + 1) - from_.yearFraction(reference_, d));
+        }
+
+    }
 
     GeneralizedBlackScholesProcess::GeneralizedBlackScholesProcess(Handle<Quote> x0,
                                                                    Handle<YieldTermStructure> dividendTS,
@@ -79,13 +194,22 @@ namespace QuantLib
         // we could be more anticipatory if we know the right dt
         // for which the drift will be used
         Time t1 = t + 0.0001;
+        // an instantaneous read: mapped only where the map's slope is constant within each calendar year (#520)
+        if (!dividendClock().hasEvenSlope())
+            return riskFreeRate_->forwardRate(t, t1, Continuous, NoFrequency, true).rate() -
+                   dividendYield_->forwardRate(t, t1, Continuous, NoFrequency, true).rate() - 0.5 * sigma * sigma;
         return riskFreeRate_->forwardRate(t, t1, Continuous, NoFrequency, true).rate() -
-               dividendYield_->forwardRate(t, t1, Continuous, NoFrequency, true).rate() - 0.5 * sigma * sigma;
+               dividendLogGrowth(t, t1) / (t1 - t) - 0.5 * sigma * sigma;
     }
 
     Real GeneralizedBlackScholesProcess::diffusion(Time t, Real x) const
     {
-        return localVolatility()->localVol(t, x, true);
+        // an instantaneous read: mapped only where the map's slope is constant within each calendar year (#520)
+        const detail::ClockMap& clock = localVolClock();
+        if (!clock.hasEvenSlope())
+            return localVolatility()->localVol(t, x, true);
+        // the local volatility at the date's time on its own day counter, per year of the risk-free curve's
+        return localVolatility()->localVol(clock(t), x, true) * std::sqrt(clock.slope(t));
     }
 
     Real GeneralizedBlackScholesProcess::apply(Real x0, Real dx) const
@@ -99,8 +223,12 @@ namespace QuantLib
         if (isStrikeIndependent_ && !forceDiscretization_)
         {
             // exact value for curves
-            return x0 * std::exp(dt * (riskFreeRate_->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate() -
-                                       dividendYield_->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate()));
+            if (dividendClock().isIdentity())
+                return x0 *
+                       std::exp(dt * (riskFreeRate_->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate() -
+                                      dividendYield_->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate()));
+            return x0 * std::exp(dt * riskFreeRate_->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate() -
+                                 dividendLogGrowth(t0, t0 + dt));
         }
         else
         {
@@ -128,7 +256,11 @@ namespace QuantLib
         if (isStrikeIndependent_ && !forceDiscretization_)
         {
             // exact value for curves
-            return blackVolatility_->blackVariance(t0 + dt, 0.01) - blackVolatility_->blackVariance(t0, 0.01);
+            const detail::ClockMap& clock = volatilityClock();
+            if (clock.isIdentity())
+                return blackVolatility_->blackVariance(t0 + dt, 0.01) - blackVolatility_->blackVariance(t0, 0.01);
+            return blackVolatility_->blackVariance(clock(t0 + dt), 0.01) -
+                   blackVolatility_->blackVariance(clock(t0), 0.01);
         }
         else
         {
@@ -143,10 +275,15 @@ namespace QuantLib
         {
             // exact value for curves
             Real var = variance(t0, x0, dt);
-            Real drift = (riskFreeRate_->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate() -
-                          dividendYield_->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate()) *
-                             dt -
-                         0.5 * var;
+            Real drift;
+            if (dividendClock().isIdentity())
+                drift = (riskFreeRate_->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate() -
+                         dividendYield_->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate()) *
+                            dt -
+                        0.5 * var;
+            else
+                drift = riskFreeRate_->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate() * dt -
+                        dividendLogGrowth(t0, t0 + dt) - 0.5 * var;
             return apply(x0, std::sqrt(var) * dw + drift);
         }
         else
@@ -161,7 +298,59 @@ namespace QuantLib
     void GeneralizedBlackScholesProcess::update()
     {
         updated_ = false;
+        clocksUpdated_ = false;
         StochasticProcess1D::update();
+    }
+
+    void GeneralizedBlackScholesProcess::updateClocks() const
+    {
+        // An empty handle, which the reads would refuse anyway, keeps the identity, so that a read that doesn't
+        // need a structure doesn't fail on it.
+        dividendClock_ = volatilityClock_ = localVolClock_ = detail::ClockMap();
+        if (!riskFreeRate_.empty())
+        {
+            const DayCounter riskFreeDayCounter = riskFreeRate_->dayCounter();
+            const Date reference = riskFreeRate_->referenceDate();
+            if (!dividendYield_.empty())
+                dividendClock_ = detail::ClockMap(riskFreeDayCounter, reference, dividendYield_->dayCounter());
+            if (!blackVolatility_.empty())
+                volatilityClock_ = detail::ClockMap(riskFreeDayCounter, reference, blackVolatility_->dayCounter());
+            // the local volatility passed to the constructor, or the one derived from the Black volatility
+            if (hasExternalLocalVol_ || !blackVolatility_.empty())
+            {
+                const Handle<LocalVolTermStructure>& localVol = localVolatility();
+                if (!localVol.empty())
+                    localVolClock_ = detail::ClockMap(riskFreeDayCounter, reference, localVol->dayCounter());
+            }
+        }
+        clocksUpdated_ = true;
+    }
+
+    const detail::ClockMap& GeneralizedBlackScholesProcess::dividendClock() const
+    {
+        if (!clocksUpdated_)
+            updateClocks();
+        return dividendClock_;
+    }
+
+    const detail::ClockMap& GeneralizedBlackScholesProcess::volatilityClock() const
+    {
+        if (!clocksUpdated_)
+            updateClocks();
+        return volatilityClock_;
+    }
+
+    const detail::ClockMap& GeneralizedBlackScholesProcess::localVolClock() const
+    {
+        if (!clocksUpdated_)
+            updateClocks();
+        return localVolClock_;
+    }
+
+    Real GeneralizedBlackScholesProcess::dividendLogGrowth(Time t1, Time t2) const
+    {
+        const detail::ClockMap& clock = dividendClock();
+        return std::log(dividendYield_->discount(clock(t1), true) / dividendYield_->discount(clock(t2), true));
     }
 
     const Handle<Quote>& GeneralizedBlackScholesProcess::stateVariable() const

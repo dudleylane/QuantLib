@@ -25,6 +25,7 @@
 #ifndef quantlib_stochastic_process_array_hpp
 #define quantlib_stochastic_process_array_hpp
 
+#include <ql/processes/blackscholesprocess.hpp>
 #include <ql/stochasticprocess.hpp>
 #include <vector>
 
@@ -32,7 +33,15 @@ namespace QuantLib
 {
 
     //! %Array of correlated 1-D stochastic processes
-    /*! \ingroup processes */
+    /*! The array's time is the first process's, as time() gives it.  A Black-Scholes process whose risk-free curve
+        counts days otherwise than the first one's is passed its own time of the same date, from the first one's
+        reference date, as detail::ClockMap maps it where the first risk-free day counter has an inverse (#520): its
+        reads over a span between the dates of the span's ends, and its drift and diffusion, per unit of the array's
+        time, only where the map's slope is constant within each calendar year.  Every other process is passed the
+        array's time.
+
+        \ingroup processes
+    */
     class StochasticProcessArray : public StochasticProcess
     {
       public:
@@ -54,10 +63,20 @@ namespace QuantLib
         // inspectors
         const ext::shared_ptr<StochasticProcess1D>& process(Size i) const;
         Matrix correlation() const;
+        //! \name Observer interface
+        //@{
+        void update() override;
+        //@}
 
       protected:
         std::vector<ext::shared_ptr<StochasticProcess1D>> processes_;
         Matrix sqrtCorrelation_;
+
+      private:
+        // each process's time of the date of a time of the array's, built on first use after each update (#520)
+        mutable std::vector<detail::ClockMap> clocks_;
+        mutable bool clocksUpdated_ = false;
+        const detail::ClockMap& clock(Size i) const;
     };
 
 }
