@@ -318,8 +318,8 @@ BOOST_AUTO_TEST_CASE(testBarrierEnginesOnEveryClock)
     // volatility and the dividend curve at the risk-free curve's time (#468).  On these markets their prices were up to
     // 4.8e-3, 2.0e-2 and 1.8e-2 apart, relatively, and a barrier the spot can't reach was priced up to 4.4e-5 off the
     // European option.  A put on a partial-time barrier is priced as a call on the two curves exchanged.  At a cover
-    // date of today no span gives the volatility per year; the engine takes it per year of the span to the exercise
-    // date, and a volatility per year of no span had the prices up to 1.1e-2 apart.
+    // date of today no span gives the volatility per year, and one per year of no span had the prices up to 1.1e-2
+    // apart; the engine now takes the variance to each date, none to today (#529).
     Settings::instance().evaluationDate() = Date(10, November, 2026);
     Settings::instance().includeReferenceDateEvents() = true; // for the options exercised today
 
@@ -799,10 +799,11 @@ BOOST_AUTO_TEST_CASE(testPartialTimeBarrierAndPartialLookbackEnginesOnDayCounter
     // AnalyticPartialTimeBarrierOptionEngine reads the volatility at the cover date and at the exercise date, but took
     // the correlation between the underlying at the two on the risk-free curve's clock; both partial lookback engines
     // took one volatility per year of the risk-free curve's day counter over the span to the exercise date for the span
-    // to the start or the end of the lookback period too.  Now the three engines run on the volatility's clock (#526).
-    // On the markets of the case above, the partial-time barrier had been up to 5.9e-2 apart, relatively, and the
-    // lookbacks 1.9e-3.  The cover date, or the lookback period's start or end, is 91 or 182 days away, and the
-    // exercise 365.
+    // to the start or the end of the lookback period too.  Now the lookbacks run on the volatility's clock (#526), and
+    // the partial-time barrier takes each curve's discount factors and the volatility's variances where their own day
+    // counters put the two dates, and the correlation from the variances (#529).  On the markets of the case above,
+    // the partial-time barrier had been up to 5.9e-2 apart, relatively, and the lookbacks 1.9e-3.  The cover date, or
+    // the lookback period's start or end, is 91 or 182 days away, and the exercise 365.
     Settings::instance().evaluationDate() = Date(10, November, 2026);
     const Date today = Settings::instance().evaluationDate();
 
@@ -872,8 +873,8 @@ BOOST_AUTO_TEST_CASE(testPartialTimeBarrierAndPartialLookbackEnginesOnDayCounter
     }
 
     // A volatility that rises from 15 % at 91 days to 25 % at 365, on Thirty360: the partial-time barrier reads it
-    // where its own day counter puts the cover date and the exercise, so each window still has one price.  Its
-    // formulas take the volatility as flat (#529), so what this checks is that one price, not its value.
+    // where its own day counter puts the cover date and the exercise, so each window still has one price, which this
+    // checks.  With no rates the drift per unit of variance is -1/2 throughout, so that price is the value (#529).
     const Handle<BlackVolTermStructure> rising(ext::make_shared<BlackVarianceCurve>(
         today, std::vector<Date>{today + 91, today + 182, today + 365}, std::vector<Volatility>{0.15, 0.20, 0.25},
         Thirty360(Thirty360::BondBasis)));
