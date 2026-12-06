@@ -120,8 +120,6 @@ namespace QuantLib
                    "start date must be earlier than or equal to reference date");
 
         DayCounter rfdc = process_->riskFreeRate()->dayCounter();
-        DayCounter divdc = process_->dividendYield()->dayCounter();
-        DayCounter voldc = process_->blackVolatility()->dayCounter();
         Real spot = process_->stateVariable()->value();
 
         // payoff
@@ -136,16 +134,14 @@ namespace QuantLib
 
         Real strike = payoff->strike();
 
-        // The volatility and the dividend yield per year of T2's day counter, the risk-free curve's (#468).
-        const Date& riskFreeReference = process_->riskFreeRate()->referenceDate();
-        Volatility volatility = process_->blackVolatility()->blackVol(maturity, strike) *
-                                std::sqrt(detail::perYearOf(voldc.yearFraction(riskFreeReference, maturity), T2));
+        // The volatility and the dividend yield per year of T2's day counter, the risk-free curve's (#468), each read
+        // to the expiry from its own reference date, with none of it before (#518).
+        Volatility volatility = detail::blackVolOnClock(process_->blackVolatility(), maturity, strike, T2);
 
         CumulativeNormalDistribution N;
 
         Rate riskFreeRate = process_->riskFreeRate()->zeroRate(maturity, rfdc, Continuous, NoFrequency);
-        Rate dividendYield = process_->dividendYield()->zeroRate(maturity, divdc, Continuous, NoFrequency) *
-                             detail::perYearOf(divdc.yearFraction(riskFreeReference, maturity), T2);
+        Rate dividendYield = detail::zeroRateOnClock(process_->dividendYield(), maturity, T2);
         Real b = riskFreeRate - dividendYield;
 
         const Real meanFactor = expm1OverX(b * T2);

@@ -97,13 +97,14 @@ namespace QuantLib
         }
 
         const Handle<BlackVolTermStructure> volTS = process_->blackVolatility();
-        const Date volRefDate = volTS->referenceDate();
 
         const Handle<YieldTermStructure> zeroRateTS(
             ext::make_shared<FlatForward>(settlementDate, 0.0, rTS->dayCounter()));
 
         // Each underlying's volatility, its variance over maturity, is per year of maturity's day counter, the
-        // risk-free curve's, and counts on it (#468).
+        // risk-free curve's, and counts on it (#468) from the settlement date, where maturity starts, whatever the
+        // volatility's own reference date: the variance is the volatility's by date, with none of it before that
+        // (#518).
         std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>> processes;
         for (const auto& div : underlyings)
         {
@@ -116,7 +117,7 @@ namespace QuantLib
                     ext::make_shared<FlatForward>(settlementDate, q_mod - r_mod, rTS->dayCounter())),
                 zeroRateTS,
                 Handle<BlackVolTermStructure>(ext::make_shared<BlackConstantVol>(
-                    volRefDate, volTS->calendar(),
+                    settlementDate, volTS->calendar(),
                     Handle<Quote>(
                         ext::make_shared<SimpleQuote>(std::sqrt(volTS->blackVariance(div->date(), strike) / maturity))),
                     rTS->dayCounter()))));

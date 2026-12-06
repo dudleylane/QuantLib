@@ -69,7 +69,6 @@ namespace QuantLib
 
         Date referenceDate = process_->riskFreeRate()->referenceDate();
         DayCounter rfdc = process_->riskFreeRate()->dayCounter();
-        DayCounter divdc = process_->dividendYield()->dayCounter();
         DayCounter voldc = process_->blackVolatility()->dayCounter();
         std::vector<Time> fixingTimes;
         Size i;
@@ -91,7 +90,13 @@ namespace QuantLib
 
         Time timeSum = std::accumulate(fixingTimes.begin(), fixingTimes.end(), Real(0.0));
 
-        Volatility vola = process_->blackVolatility()->blackVol(arguments_.exercise->lastDate(), payoff->strike());
+        // The fixing times are the volatility's day counter's from the risk-free curve's reference date, so the
+        // volatility and the rates go per year of that clock, each read to the expiry from its own reference date,
+        // with none of it before (#518), and the fixing times onto each curve's clock for its sensitivity (#519).
+        Date exDate = arguments_.exercise->lastDate();
+        const Time volatilityTime = voldc.yearFraction(referenceDate, exDate);
+        const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
+        Volatility vola = detail::blackVolOnClock(vol, exDate, payoff->strike(), volatilityTime);
         Real temp = 0.0;
         for (i = pastFixings + 1; i < numberOfFixings; i++)
             temp += fixingTimes[i - pastFixings - 1] * (N - i);
@@ -100,16 +105,13 @@ namespace QuantLib
         Real sigG = vola * dsigG_dsig;
         Real dmuG_dsig = -(vola * timeSum) / N;
 
-        Date exDate = arguments_.exercise->lastDate();
-        // The fixing times are the volatility's, so the rates go per year of its day counter, and the fixing times
-        // onto each curve's clock for its sensitivity (#519).
-        const Time volatilityTime = voldc.yearFraction(referenceDate, exDate);
         const Real riskFreePerVolatilityYear =
             detail::perYearOf(rfdc.yearFraction(referenceDate, exDate), volatilityTime);
-        const Real dividendPerVolatilityYear =
-            detail::perYearOf(divdc.yearFraction(referenceDate, exDate), volatilityTime);
-        Rate dividendRate =
-            process_->dividendYield()->zeroRate(exDate, divdc, Continuous, NoFrequency) * dividendPerVolatilityYear;
+        // the dividend curve's own time of the expiry, over which its rate runs
+        const Handle<YieldTermStructure>& dividends = process_->dividendYield();
+        const Time tDiv = detail::ownTime(**dividends, exDate);
+        const Real dividendPerVolatilityYear = detail::perYearOf(tDiv, volatilityTime);
+        Rate dividendRate = detail::zeroRateOnClock(dividends, exDate, volatilityTime);
         Rate riskFreeRate =
             process_->riskFreeRate()->zeroRate(exDate, rfdc, Continuous, NoFrequency) * riskFreePerVolatilityYear;
         Rate nu = riskFreeRate - dividendRate - 0.5 * vola * vola;
@@ -149,14 +151,16 @@ namespace QuantLib
 
         if (payoff->optionType() == Option::Put)
             results_.vega -= riskFreeDiscount * forwardPrice * (dmuG_dsig + sigG * dsigG_dsig);
+        // per unit of the volatility over its own time of the expiry, which vola is per year of the clock's (#518)
+        results_.vega *= std::sqrt(detail::perYearOf(detail::ownTime(**vol, exDate), volatilityTime));
 
         Time tRho = rfdc.yearFraction(process_->riskFreeRate()->referenceDate(), arguments_.exercise->lastDate());
         const Time riskFreeTimeSum = timeSum * riskFreePerVolatilityYear;
         results_.rho = black.rho(tRho) * riskFreeTimeSum / (N * tRho) - (tRho - riskFreeTimeSum / N) * results_.value;
 
-        Time tDiv = divdc.yearFraction(process_->dividendYield()->referenceDate(), arguments_.exercise->lastDate());
-
-        results_.dividendRho = black.dividendRho(tDiv) * (timeSum * dividendPerVolatilityYear) / (N * tDiv);
+        // none where the dividend curve starts on or after the expiry, as its rate then runs over none of the span
+        results_.dividendRho =
+            tDiv > 0.0 ? black.dividendRho(tDiv) * (timeSum * dividendPerVolatilityYear) / (N * tDiv) : 0.0;
 
         results_.strikeSensitivity = black.strikeSensitivity();
 

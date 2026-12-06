@@ -198,13 +198,12 @@ namespace QuantLib
     // curve's reference date, as the risk-free curve is (#468).
     Real AnalyticHolderExtensibleOptionEngine::variance(const Date& d) const
     {
-        return detail::blackVarianceOnClock(process_->blackVolatility(), process_->riskFreeRate()->referenceDate(), d,
-                                            strike());
+        return detail::blackVarianceOnClock(process_->blackVolatility(), d, strike());
     }
 
     DiscountFactor AnalyticHolderExtensibleOptionEngine::dividendDiscount(const Date& d) const
     {
-        return detail::discountOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(), d);
+        return detail::discountOnClock(process_->dividendYield(), d);
     }
 
     DiscountFactor AnalyticHolderExtensibleOptionEngine::riskFreeDiscount(const Date& d) const

@@ -81,8 +81,6 @@ namespace QuantLib
     {
 
         DayCounter rfdc = process_->riskFreeRate()->dayCounter();
-        DayCounter divdc = process_->dividendYield()->dayCounter();
-        DayCounter voldc = process_->blackVolatility()->dayCounter();
         Calendar volcal = process_->blackVolatility()->calendar();
 
         Real s0 = process_->x0();
@@ -91,13 +89,11 @@ namespace QuantLib
         Date referenceDate = process_->riskFreeRate()->referenceDate();
         Rate riskFreeRate = process_->riskFreeRate()->zeroRate(maturityDate, rfdc, Continuous, NoFrequency);
         // The dividend yield and the volatility to the expiry per year of the risk-free curve's day counter, so that
-        // the flat process, the tree and the lattice run on one clock (#520): each times its own day counter's time
-        // of the span from the reference date over the risk-free one's, exactly 1 where the two count days alike.
+        // the flat process, the tree and the lattice run on one clock (#520): each read to the expiry from its own
+        // reference date, with none of it before (#518), and taken per year of the span on the risk-free one.
         const Time span = rfdc.yearFraction(referenceDate, maturityDate);
-        Rate q = process_->dividendYield()->zeroRate(maturityDate, divdc, Continuous, NoFrequency) *
-                 detail::perYearOf(divdc.yearFraction(referenceDate, maturityDate), span);
-        Volatility v = process_->blackVolatility()->blackVol(maturityDate, s0) *
-                       std::sqrt(detail::perYearOf(voldc.yearFraction(referenceDate, maturityDate), span));
+        Rate q = detail::zeroRateOnClock(process_->dividendYield(), maturityDate, span);
+        Volatility v = detail::blackVolOnClock(process_->blackVolatility(), maturityDate, s0, span);
 
         // subtract dividends
         Size i;
@@ -112,7 +108,7 @@ namespace QuantLib
         // forward for that date.  A dividend due before then has come off the
         // stock above and isn't added back, since the stock has gone ex by then.
         if (arguments_.settlementDate > referenceDate)
-            s0 *= process_->dividendYield()->discount(arguments_.settlementDate) /
+            s0 *= detail::discountOnClock(process_->dividendYield(), arguments_.settlementDate) /
                   process_->riskFreeRate()->discount(arguments_.settlementDate);
 
         // binomial trees with constant coefficient

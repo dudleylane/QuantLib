@@ -512,8 +512,8 @@ namespace QuantLib
     // year of residualTime()'s, the risk-free curve's (#468).
     Volatility AnalyticSoftBarrierEngine::volatility() const
     {
-        return detail::blackVolOnClock(process_->blackVolatility(), process_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate(), strike(), residualTime());
+        return detail::blackVolOnClock(process_->blackVolatility(), arguments_.exercise->lastDate(), strike(),
+                                       residualTime());
     }
 
     Real AnalyticSoftBarrierEngine::stdDeviation() const
@@ -543,14 +543,12 @@ namespace QuantLib
 
     Rate AnalyticSoftBarrierEngine::dividendYield() const
     {
-        return detail::zeroRateOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate(), residualTime());
+        return detail::zeroRateOnClock(process_->dividendYield(), arguments_.exercise->lastDate(), residualTime());
     }
 
     DiscountFactor AnalyticSoftBarrierEngine::dividendDiscount() const
     {
-        return detail::discountOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate());
+        return detail::discountOnClock(process_->dividendYield(), arguments_.exercise->lastDate());
     }
 
 

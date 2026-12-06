@@ -68,8 +68,8 @@ namespace QuantLib
     // year of residualTime()'s, the risk-free curve's (#468).
     Volatility AnalyticContinuousFloatingLookbackEngine::volatility() const
     {
-        return detail::blackVolOnClock(process_->blackVolatility(), process_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate(), minmax(), residualTime());
+        return detail::blackVolOnClock(process_->blackVolatility(), arguments_.exercise->lastDate(), minmax(),
+                                       residualTime());
     }
 
     Real AnalyticContinuousFloatingLookbackEngine::stdDeviation() const
@@ -89,14 +89,12 @@ namespace QuantLib
 
     Rate AnalyticContinuousFloatingLookbackEngine::dividendYield() const
     {
-        return detail::zeroRateOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate(), residualTime());
+        return detail::zeroRateOnClock(process_->dividendYield(), arguments_.exercise->lastDate(), residualTime());
     }
 
     DiscountFactor AnalyticContinuousFloatingLookbackEngine::dividendDiscount() const
     {
-        return detail::discountOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate());
+        return detail::discountOnClock(process_->dividendYield(), arguments_.exercise->lastDate());
     }
 
     Real AnalyticContinuousFloatingLookbackEngine::minmax() const

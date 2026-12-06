@@ -150,18 +150,18 @@ namespace QuantLib
         // flat volatility (#529, #530). The variances are read at the option's own strike: a put's too, though it is
         // priced as a call struck elsewhere.
         Real strike = payoff->strike();
-        Real variance1 = detail::blackVarianceOnClock(process_->blackVolatility(), today, cover, strike);
-        Real variance2 = detail::blackVarianceOnClock(process_->blackVolatility(), today, exercise, strike);
+        Real variance1 = detail::blackVarianceOnClock(process_->blackVolatility(), cover, strike);
+        Real variance2 = detail::blackVarianceOnClock(process_->blackVolatility(), exercise, strike);
         // A variance that falls between the dates would be an arbitrage; one that falls by rounding isn't.
         QL_REQUIRE(variance2 >= variance1 * (1.0 - 1.0e-12),
                    "the variance to the exercise (" << variance2 << ") is below the one to the cover date ("
                                                     << variance1 << ")");
         variance2 = std::max(variance2, variance1);
         Market market = {spot,
-                         detail::discountOnClock(process_->riskFreeRate(), today, cover),
-                         detail::discountOnClock(process_->riskFreeRate(), today, exercise),
-                         detail::discountOnClock(process_->dividendYield(), today, cover),
-                         detail::discountOnClock(process_->dividendYield(), today, exercise),
+                         detail::discountOnClock(process_->riskFreeRate(), cover),
+                         detail::discountOnClock(process_->riskFreeRate(), exercise),
+                         detail::discountOnClock(process_->dividendYield(), cover),
+                         detail::discountOnClock(process_->dividendYield(), exercise),
                          variance1,
                          variance2};
 

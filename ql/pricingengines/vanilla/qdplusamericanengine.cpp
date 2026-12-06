@@ -193,8 +193,7 @@ namespace QuantLib
         const Rate r = -std::log(process_->riskFreeRate()->discount(maturity)) / T;
         const Rate q = -std::log(process_->dividendYield()->discount(maturity)) / T;
         // per year of T's day counter, the risk-free curve's, as r and q are (#468)
-        const Volatility vol = detail::blackVolOnClock(process_->blackVolatility(),
-                                                       process_->riskFreeRate()->referenceDate(), maturity, K, T);
+        const Volatility vol = detail::blackVolOnClock(process_->blackVolatility(), maturity, K, T);
 
         QL_REQUIRE(S >= 0, "zero or positive underlying value is required");
         QL_REQUIRE(K >= 0, "zero or positive strike is required");

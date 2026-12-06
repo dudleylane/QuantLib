@@ -24,15 +24,15 @@
 namespace QuantLib::detail
 {
 
-    namespace
+    Time ownTime(const TermStructure& ts, const Date& d)
     {
+        const Date& reference = ts.referenceDate();
+        return d > reference ? ts.dayCounter().yearFraction(reference, d) : 0.0;
+    }
 
-        // the span from `from` to `to`, in years of ts's own day counter
-        Time ownTime(const TermStructure& ts, const Date& from, const Date& to)
-        {
-            return ts.dayCounter().yearFraction(from, to);
-        }
-
+    Time ownTime(const TermStructure& ts, const Date& from, const Date& d)
+    {
+        return from > ts.referenceDate() ? ts.dayCounter().yearFraction(from, d) : ownTime(ts, d);
     }
 
     Real perYearOf(Time s, Time t)
@@ -42,27 +42,37 @@ namespace QuantLib::detail
         return s == t || t == 0.0 ? 1.0 : s / t;
     }
 
-    Volatility
-    blackVolOnClock(const Handle<BlackVolTermStructure>& vol, const Date& from, const Date& to, Real strike, Time t)
+    // Each read below is the structure's from its reference date to d, as the plain read by date is, where d is on or
+    // after it; none of it has run before (#518).
+
+    Volatility blackVolOnClock(const Handle<BlackVolTermStructure>& vol, const Date& d, Real strike, Time t)
     {
-        Time s = ownTime(**vol, from, to);
+        if (d < vol->referenceDate())
+            return 0.0;
+        const Time s = ownTime(**vol, d);
         return vol->blackVol(s, strike) * std::sqrt(perYearOf(s, t));
     }
 
-    Real blackVarianceOnClock(const Handle<BlackVolTermStructure>& vol, const Date& from, const Date& to, Real strike)
+    Real blackVarianceOnClock(const Handle<BlackVolTermStructure>& vol, const Date& d, Real strike)
     {
-        return vol->blackVariance(ownTime(**vol, from, to), strike);
+        if (d < vol->referenceDate())
+            return 0.0;
+        return vol->blackVariance(ownTime(**vol, d), strike);
     }
 
-    Rate zeroRateOnClock(const Handle<YieldTermStructure>& curve, const Date& from, const Date& to, Time t)
+    Rate zeroRateOnClock(const Handle<YieldTermStructure>& curve, const Date& d, Time t)
     {
-        Time s = ownTime(**curve, from, to);
+        if (d < curve->referenceDate())
+            return 0.0;
+        const Time s = ownTime(**curve, d);
         return curve->zeroRate(s, Continuous, NoFrequency) * perYearOf(s, t);
     }
 
-    DiscountFactor discountOnClock(const Handle<YieldTermStructure>& curve, const Date& from, const Date& to)
+    DiscountFactor discountOnClock(const Handle<YieldTermStructure>& curve, const Date& d)
     {
-        return curve->discount(ownTime(**curve, from, to));
+        if (d < curve->referenceDate())
+            return 1.0;
+        return curve->discount(ownTime(**curve, d));
     }
 
 }

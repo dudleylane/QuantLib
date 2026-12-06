@@ -69,8 +69,8 @@ namespace QuantLib
         // discount factors and the volatility's variances there, each where its own day counter puts the date (#468,
         // #526), rather than flat rates and a flat volatility (#529, #530). The variances are read at the strike.
         Real strike = payoff->strike();
-        Real variance1 = detail::blackVarianceOnClock(process_->blackVolatility(), today, start, strike);
-        Real variance2 = detail::blackVarianceOnClock(process_->blackVolatility(), today, exercise, strike);
+        Real variance1 = detail::blackVarianceOnClock(process_->blackVolatility(), start, strike);
+        Real variance2 = detail::blackVarianceOnClock(process_->blackVolatility(), exercise, strike);
         // A variance that falls between the dates would be an arbitrage; one that falls by rounding isn't.
         QL_REQUIRE(variance2 >= variance1 * (1.0 - 1.0e-12),
                    "the variance to the exercise (" << variance2 << ") is below the one to the start of the lookback "
@@ -78,10 +78,10 @@ namespace QuantLib
         variance2 = std::max(variance2, variance1);
         Market market = {spot,
                          strike,
-                         detail::discountOnClock(process_->riskFreeRate(), today, start),
-                         detail::discountOnClock(process_->riskFreeRate(), today, exercise),
-                         detail::discountOnClock(process_->dividendYield(), today, start),
-                         detail::discountOnClock(process_->dividendYield(), today, exercise),
+                         detail::discountOnClock(process_->riskFreeRate(), start),
+                         detail::discountOnClock(process_->riskFreeRate(), exercise),
+                         detail::discountOnClock(process_->dividendYield(), start),
+                         detail::discountOnClock(process_->dividendYield(), exercise),
                          variance1,
                          variance2};
         results_.value = A(eta, market);

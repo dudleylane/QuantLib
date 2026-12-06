@@ -54,28 +54,35 @@ namespace QuantLib
         ext::shared_ptr<PlainVanillaPayoff> payoff = ext::dynamic_pointer_cast<PlainVanillaPayoff>(arguments_.payoff);
         QL_REQUIRE(payoff, "non-plain payoff given");
 
-        Volatility volatility = process_->blackVolatility()->blackVol(exercise, payoff->strike());
-        Real variance = process_->blackVolatility()->blackVariance(exercise, payoff->strike());
+        // Each structure is read to the exercise from its own reference date, with none of it before (#518): t_q and
+        // t_v are the dividend curve's and the volatility's own times of the exercise, and the volatility is the one
+        // over t_v.
+        const Handle<YieldTermStructure>& dividends = process_->dividendYield();
+        const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
+        const Date& riskFreeReference = process_->riskFreeRate()->referenceDate();
+        const Time t_q = detail::ownTime(**dividends, exercise);
+        const Time t_v = detail::ownTime(**vol, exercise);
+        Volatility volatility = detail::blackVolOnClock(vol, exercise, payoff->strike(), t_v);
+        Real variance = detail::blackVarianceOnClock(vol, exercise, payoff->strike());
         DiscountFactor riskFreeDiscount = process_->riskFreeRate()->discount(exercise);
 
         DayCounter rfdc = process_->riskFreeRate()->dayCounter();
-        DayCounter divdc = process_->dividendYield()->dayCounter();
-        DayCounter voldc = process_->blackVolatility()->dayCounter();
+        DayCounter divdc = dividends->dayCounter();
 
-        // The risk-free rate and the variance per year of t_q's day counter, the dividend curve's, as the dividend
-        // yield is (#519).
-        const Date& riskFreeReference = process_->riskFreeRate()->referenceDate();
+        // The three rates per year of s_q, the dividend curve's day counter's time of the span from the risk-free
+        // curve's reference date, as the dividend yield is (#519): s_q is t_q where the dividend curve starts with the
+        // risk-free curve.
         const Time s_q = divdc.yearFraction(riskFreeReference, exercise);
-        const Real perDividendYearOfRate = detail::perYearOf(rfdc.yearFraction(riskFreeReference, exercise), s_q);
-        const Real perDividendYearOfVariance = detail::perYearOf(voldc.yearFraction(riskFreeReference, exercise), s_q);
+        const Time t_r = rfdc.yearFraction(riskFreeReference, exercise);
+        const Real perDividendYearOfRate = detail::perYearOf(t_r, s_q);
+        const Real perDividendYearOfVariance = detail::perYearOf(t_v, s_q);
         Spread dividendYield =
             0.5 * (process_->riskFreeRate()->zeroRate(exercise, rfdc, Continuous, NoFrequency).rate() *
                        perDividendYearOfRate +
-                   process_->dividendYield()->zeroRate(exercise, divdc, Continuous, NoFrequency).rate() +
+                   detail::zeroRateOnClock(dividends, exercise, s_q) +
                    volatility * volatility * perDividendYearOfVariance / 6.0);
 
-        Time t_q = divdc.yearFraction(process_->dividendYield()->referenceDate(), exercise);
-        DiscountFactor dividendDiscount = std::exp(-dividendYield * t_q);
+        DiscountFactor dividendDiscount = std::exp(-dividendYield * s_q);
 
         Real spot = process_->stateVariable()->value();
         QL_REQUIRE(spot > 0.0, "negative or null underlying");
@@ -89,12 +96,10 @@ namespace QuantLib
 
         results_.dividendRho = black.dividendRho(t_q) / 2.0;
 
-        Time t_r = rfdc.yearFraction(process_->riskFreeRate()->referenceDate(), arguments_.exercise->lastDate());
-        results_.rho = black.rho(t_r) + 0.5 * black.dividendRho(t_q) * perDividendYearOfRate;
+        results_.rho = black.rho(t_r) + 0.5 * black.dividendRho(s_q) * perDividendYearOfRate;
 
-        Time t_v = voldc.yearFraction(process_->blackVolatility()->referenceDate(), arguments_.exercise->lastDate());
         results_.vega =
-            black.vega(t_v) / std::sqrt(3.0) + black.dividendRho(t_q) * volatility * perDividendYearOfVariance / 6.0;
+            black.vega(t_v) / std::sqrt(3.0) + black.dividendRho(s_q) * volatility * perDividendYearOfVariance / 6.0;
         try
         {
             results_.theta = black.theta(spot, t_v);

@@ -71,14 +71,13 @@ namespace QuantLib
         results_.delta = black.delta(spot);
         results_.gamma = black.gamma(spot);
 
-        DayCounter rfdc = process_->riskFreeRate()->dayCounter();
-        DayCounter dydc = process_->dividendYield()->dayCounter();
         DayCounter voldc = process_->blackVolatility()->dayCounter();
         Time t = voldc.yearFraction(process_->blackVolatility()->referenceDate(), arguments_.exercise->lastDate());
         results_.vega = black.vega(t);
 
         // Theta is per year of the volatility's day counter, as AnalyticEuropeanEngine's is, and so are the rates in
-        // its dividends' term; the dividend curve is read where its own day counter puts each dividend (#519).
+        // its dividends' term; the dividend curve is read where its own day counter puts each dividend (#519), and
+        // each curve's rate to it from its own reference date, with none of it before (#518).
         Real delta_theta = 0.0, delta_rho = 0.0;
         for (i = 0; i < dividends_.size(); i++)
         {
@@ -88,15 +87,13 @@ namespace QuantLib
             {
                 const Time volatilityTime = voldc.yearFraction(settlementDate, d);
                 delta_theta -= dividends_[i]->amount() *
-                               (process_->riskFreeRate()->zeroRate(d, rfdc, Continuous, Annual).rate() *
-                                    detail::perYearOf(rfdc.yearFraction(settlementDate, d), volatilityTime) -
-                                process_->dividendYield()->zeroRate(d, dydc, Continuous, Annual).rate() *
-                                    detail::perYearOf(dydc.yearFraction(settlementDate, d), volatilityTime)) *
+                               (detail::zeroRateOnClock(process_->riskFreeRate(), d, volatilityTime) -
+                                detail::zeroRateOnClock(process_->dividendYield(), d, volatilityTime)) *
                                process_->riskFreeRate()->discount(d) / process_->dividendYield()->discount(d);
 
                 Time t = process_->time(d);
                 delta_rho += dividends_[i]->amount() * t * process_->riskFreeRate()->discount(t) /
-                             detail::discountOnClock(process_->dividendYield(), settlementDate, d);
+                             detail::discountOnClock(process_->dividendYield(), d);
             }
         }
         t = process_->time(arguments_.exercise->lastDate());

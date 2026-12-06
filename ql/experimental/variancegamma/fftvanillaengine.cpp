@@ -44,7 +44,8 @@ namespace QuantLib
         ext::shared_ptr<GeneralizedBlackScholesProcess> process =
             ext::dynamic_pointer_cast<GeneralizedBlackScholesProcess>(process_);
 
-        dividendDiscount_ = process->dividendYield()->discount(d);
+        // from its own reference date, with none of it before (#518)
+        dividendDiscount_ = detail::discountOnClock(process->dividendYield(), d);
         riskFreeDiscount_ = process->riskFreeRate()->discount(d);
 
         DayCounter rfdc = process->riskFreeRate()->dayCounter();
@@ -54,9 +55,9 @@ namespace QuantLib
             ext::dynamic_pointer_cast<BlackConstantVol>(*(process->blackVolatility()));
         QL_REQUIRE(constVol, "Constant volatility required");
         Real vol = constVol->blackVol(0.0, 0.0);
-        // per year of t_'s day counter, the risk-free curve's, as the transform multiplies it by t_ (#519)
-        var_ = vol * vol *
-               detail::perYearOf(constVol->dayCounter().yearFraction(process->riskFreeRate()->referenceDate(), d), t_);
+        // per year of t_'s day counter, the risk-free curve's, as the transform multiplies it by t_ (#519), over the
+        // volatility's own time of the date, with none of it before its reference date (#518)
+        var_ = vol * vol * detail::perYearOf(detail::ownTime(*constVol, d), t_);
     }
 
     std::complex<Real> FFTVanillaEngine::complexFourierTransform(std::complex<Real> u) const
@@ -81,7 +82,8 @@ namespace QuantLib
     {
         ext::shared_ptr<GeneralizedBlackScholesProcess> process =
             ext::dynamic_pointer_cast<GeneralizedBlackScholesProcess>(process_);
-        return process->dividendYield()->discount(d);
+        // as dividendDiscount_ is read (#518)
+        return detail::discountOnClock(process->dividendYield(), d);
     }
 
 }

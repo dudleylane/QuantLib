@@ -20,15 +20,17 @@
     \brief A dividend curve or a volatility read on the clock of a Black-Scholes engine's times
 
     An engine on a GeneralizedBlackScholesProcess times a date d as process->time(d): the year fraction of the
-    risk-free curve's day counter from its reference date to d.  A dividend curve or a volatility on another day counter
-    counts the same span as another number of years.  Read at the engine's time, it is read at another date; and a rate
-    or a volatility it returns is per year of its own day counter, which the engine's formulas then take together with
-    the engine's time.  These functions read such a structure at the time its own day counter gives the span from the
-    risk-free curve's reference date to d, and give what they return per year of the engine's time of d.  Where the two
-    day counters agree, that time is the engine's own to the bit, and each function returns what the plain read does.
+    risk-free curve's day counter from its reference date to d.  A dividend curve or a volatility counts its own time
+    from its own reference date, on its own day counter; and a rate or a volatility it returns is per year of its own
+    day counter, which the engine's formulas then take together with the engine's time.  These functions read such a
+    structure by date, as AnalyticEuropeanEngine does: from its own reference date to the date, with none of it before
+    its reference date (#518).  They give a rate or a volatility per year of the engine's time of the date.  Where the
+    structure's reference date and day counter are the risk-free curve's, its time is the engine's to the bit, and
+    each function returns what the plain read does.
 
-    They convert between day counters only.  A structure whose reference date isn't the risk-free curve's is read as
-    the engine read it before: at the time of the span from the risk-free curve's reference date, on its own clock.
+    So a structure that starts after the risk-free curve has no rate and no variance until its reference date; and
+    one that starts before it has run some of them before the engine's time starts, which an engine that takes a rate
+    or a volatility per year of its time spreads over the span (#518).
 */
 
 #ifndef quantlib_risk_free_clock_hpp
@@ -42,6 +44,7 @@ namespace QuantLib
 
     class BlackVolTermStructure;
     class Date;
+    class TermStructure;
     class YieldTermStructure;
 
     namespace detail
@@ -53,23 +56,34 @@ namespace QuantLib
         */
         Real perYearOf(Time s, Time t);
 
-        /*! The Black volatility of \p vol for \p strike at the time its own day counter gives [\p from, \p to], per
-            year of the engine's time \p t of the same span: squared and multiplied by \p t, it is the variance there.
+        /*! The year fraction the day counter of \p ts gives from its reference date to \p d: its own time of \p d,
+            0 for a date on or before its reference date, before which none of it has run (#518).
         */
-        Volatility blackVolOnClock(
-            const Handle<BlackVolTermStructure>& vol, const Date& from, const Date& to, Real strike, Time t);
+        Time ownTime(const TermStructure& ts, const Date& d);
 
-        //! the Black variance of \p vol for \p strike at the time its own day counter gives [\p from, \p to]
-        Real
-        blackVarianceOnClock(const Handle<BlackVolTermStructure>& vol, const Date& from, const Date& to, Real strike);
-
-        /*! The continuous zero rate of \p curve at the time its own day counter gives [\p from, \p to], per year of the
-            engine's time \p t of the same span: multiplied by \p t, it is minus the logarithm of the discount there.
+        /*! Its own time of the span from \p from to \p d, for an engine that times an option from \p from:
+            ownTime(ts, d) where \p from is on or before its reference date, and the year fraction its day counter
+            gives from \p from to \p d otherwise.
         */
-        Rate zeroRateOnClock(const Handle<YieldTermStructure>& curve, const Date& from, const Date& to, Time t);
+        Time ownTime(const TermStructure& ts, const Date& from, const Date& d);
 
-        //! the discount of \p curve at the time its own day counter gives [\p from, \p to]
-        DiscountFactor discountOnClock(const Handle<YieldTermStructure>& curve, const Date& from, const Date& to);
+        /*! The Black volatility of \p vol for \p strike from its reference date to \p d, per year of the engine's
+            time \p t of the date: squared and multiplied by \p t, it is the variance to \p d.  0 for a date before
+            its reference date.
+        */
+        Volatility blackVolOnClock(const Handle<BlackVolTermStructure>& vol, const Date& d, Real strike, Time t);
+
+        //! the Black variance of \p vol for \p strike from its reference date to \p d, 0 for a date before it
+        Real blackVarianceOnClock(const Handle<BlackVolTermStructure>& vol, const Date& d, Real strike);
+
+        /*! The continuous zero rate of \p curve from its reference date to \p d, per year of the engine's time \p t
+            of the date: multiplied by \p t, it is minus the logarithm of the discount to \p d.  0 for a date before
+            its reference date.
+        */
+        Rate zeroRateOnClock(const Handle<YieldTermStructure>& curve, const Date& d, Time t);
+
+        //! the discount of \p curve from its reference date to \p d, 1 for a date before it
+        DiscountFactor discountOnClock(const Handle<YieldTermStructure>& curve, const Date& d);
 
     }
 

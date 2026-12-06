@@ -56,9 +56,8 @@ namespace QuantLib
         Time T = residualTime();
         // Each structure where its own day counter puts the expiry; times are the first process's risk-free curve's,
         // and the rates and volatilities below are per year of it (#519).
-        const Date& from = process1_->riskFreeRate()->referenceDate();
         const Date& expiry = arguments_.exercise->lastDate();
-        if (detail::blackVarianceOnClock(process2_->blackVolatility(), from, expiry, payoff->strike()) < QL_EPSILON)
+        if (detail::blackVarianceOnClock(process2_->blackVolatility(), expiry, payoff->strike()) < QL_EPSILON)
         {
             // The second asset follows its forward, which is monotonic, so it hits the barrier, if at all, now or at
             // expiry. A spot past the barrier was refused above, and one on it hits it now. The first asset's payoff is
@@ -69,7 +68,7 @@ namespace QuantLib
             bool knockIn = barrierType == Barrier::DownIn || barrierType == Barrier::UpIn;
             Real vanilla = blackFormula(
                 payoff->optionType(), payoff->strike(), underlying1() * std::exp(costOfCarry1() * T),
-                std::sqrt(detail::blackVarianceOnClock(process1_->blackVolatility(), from, expiry, payoff->strike())),
+                std::sqrt(detail::blackVarianceOnClock(process1_->blackVolatility(), expiry, payoff->strike())),
                 std::exp(-riskFreeRate() * T));
             results_.value = hit == knockIn ? vanilla : 0.0;
             return;
@@ -140,14 +139,14 @@ namespace QuantLib
 
     Volatility AnalyticTwoAssetBarrierEngine::volatility1() const
     {
-        return detail::blackVolOnClock(process1_->blackVolatility(), process1_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate(), strike(), residualTime());
+        return detail::blackVolOnClock(process1_->blackVolatility(), arguments_.exercise->lastDate(), strike(),
+                                       residualTime());
     }
 
     Volatility AnalyticTwoAssetBarrierEngine::volatility2() const
     {
-        return detail::blackVolOnClock(process2_->blackVolatility(), process1_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate(), strike(), residualTime());
+        return detail::blackVolOnClock(process2_->blackVolatility(), arguments_.exercise->lastDate(), strike(),
+                                       residualTime());
     }
 
     Real AnalyticTwoAssetBarrierEngine::barrier() const
@@ -168,14 +167,12 @@ namespace QuantLib
 
     Rate AnalyticTwoAssetBarrierEngine::dividendYield1() const
     {
-        return detail::zeroRateOnClock(process1_->dividendYield(), process1_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate(), residualTime());
+        return detail::zeroRateOnClock(process1_->dividendYield(), arguments_.exercise->lastDate(), residualTime());
     }
 
     Rate AnalyticTwoAssetBarrierEngine::dividendYield2() const
     {
-        return detail::zeroRateOnClock(process2_->dividendYield(), process1_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate(), residualTime());
+        return detail::zeroRateOnClock(process2_->dividendYield(), arguments_.exercise->lastDate(), residualTime());
     }
 
     Rate AnalyticTwoAssetBarrierEngine::costOfCarry1() const
