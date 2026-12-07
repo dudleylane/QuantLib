@@ -45,7 +45,13 @@ namespace QuantLib
             : payoff_(std::move(payoff)), s0_(s0), t_(t), riskFreeDiscount_(riskFreeDiscount),
               dividendDiscount_(dividendDiscount), sigma_(sigma), nu_(nu), theta_(theta)
             {
-                omega_ = std::log(1.0 - theta_ * nu_ - (sigma_ * sigma_ * nu_) / 2.0) / nu_;
+                // omega makes the asset's mean over the gamma time its forward: the mean of exp((theta + sigma^2/2) x)
+                // is (1 - nu (theta + sigma^2/2))^(-t/nu), which needs nu (theta + sigma^2/2) below 1.  At 1 omega is
+                // -infinity and the forward 0 wherever it is defined, which the Black-Scholes price's limit there would
+                // price (#586); above 1 omega isn't a number.
+                Real base = 1.0 - theta_ * nu_ - (sigma_ * sigma_ * nu_) / 2.0;
+                QL_REQUIRE(base > 0.0, "nu (theta + sigma^2/2) (" << 1.0 - base << ") must be below 1");
+                omega_ = std::log(base) / nu_;
                 // We can precompute the denominator of the gamma pdf (does not depend on x)
                 // shape = t_/nu_, scale = nu_
                 GammaFunction gf;
@@ -100,11 +106,32 @@ namespace QuantLib
                 return blackScholesPrice(x) * std::exp(logMass);
             }
 
+            // The forward the Black-Scholes price at x is taken on, as BlackScholesCalculator forms it: infinite where
+            // it overflows.
+            Real forward(Real x) const
+            {
+                return s0_ * std::exp(theta_ * x + omega_ * t_ + (sigma_ * sigma_ * x) / 2.0) * dividendDiscount_ /
+                       riskFreeDiscount_;
+            }
+
           private:
             Real blackScholesPrice(Real x) const
             {
                 // Compute adjusted black scholes price
                 Real s0_adj = s0_ * std::exp(theta_ * x + omega_ * t_ + (sigma_ * sigma_ * x) / 2.0);
+                // Where the forward underflows to 0 the asset is worth nothing at expiry, and the price is the payoff
+                // there, discounted: a put pays its strike, a call nothing.  Where it overflows, as at the bottom of
+                // the window around t near t/nu = 256 where nu (theta + sigma^2/2) is far below 0, a put's or a
+                // cash-or-nothing call's price is its limit there, the payoff at the largest price, discounted: a put
+                // pays nothing.  A call with an asset part, whose limit is infinite, is taken from its put wherever its
+                // forward overflows in its range (calculate()).  Until #586 BlackCalculator refused a forward of 0, and
+                // priced these at NaN on an infinite one; a forward that isn't a number is still left to it, which
+                // refuses it.
+                Real fwd = s0_adj * dividendDiscount_ / riskFreeDiscount_;
+                if (fwd == 0.0)
+                    return riskFreeDiscount_ * (*payoff_)(QL_MIN_POSITIVE_REAL);
+                if (std::isinf(fwd))
+                    return riskFreeDiscount_ * (*payoff_)(QL_MAX_REAL);
                 Real vol_adj = sigma_ * std::sqrt(x / t_);
                 vol_adj *= std::sqrt(t_);
 
@@ -126,6 +153,40 @@ namespace QuantLib
             Real logGammaOfShapePlusOne_;
             Real logNormFromTheMean_;
         };
+
+        // A vanilla, asset-or-nothing or gap call is terms + sign times the put on its strikes, by parity: with no
+        // put for any other payoff.
+        struct PutParity
+        {
+            ext::shared_ptr<StrikedTypePayoff> put;
+            Real sign = 1.0, terms = 0.0;
+        };
+
+        PutParity putParity(const ext::shared_ptr<StrikedTypePayoff>& payoff,
+                            Real discountedSpot,
+                            DiscountFactor riskFreeDiscount)
+        {
+            PutParity parity;
+            if (payoff->optionType() != Option::Call)
+                return parity;
+            if (auto vanilla = ext::dynamic_pointer_cast<PlainVanillaPayoff>(payoff))
+            {
+                parity.put = ext::make_shared<PlainVanillaPayoff>(Option::Put, vanilla->strike());
+                parity.terms = discountedSpot - vanilla->strike() * riskFreeDiscount;
+            }
+            else if (auto asset = ext::dynamic_pointer_cast<AssetOrNothingPayoff>(payoff))
+            {
+                parity.put = ext::make_shared<AssetOrNothingPayoff>(Option::Put, asset->strike());
+                parity.sign = -1.0;
+                parity.terms = discountedSpot;
+            }
+            else if (auto gap = ext::dynamic_pointer_cast<GapPayoff>(payoff))
+            {
+                parity.put = ext::make_shared<GapPayoff>(Option::Put, gap->strike(), gap->secondStrike());
+                parity.terms = discountedSpot - gap->secondStrike() * riskFreeDiscount;
+            }
+            return parity;
+        }
     }
 
 
@@ -147,6 +208,17 @@ namespace QuantLib
         DiscountFactor dividendDiscount = process_->dividendYield()->discount(arguments_.exercise->lastDate());
         DiscountFactor riskFreeDiscount = process_->riskFreeRate()->discount(arguments_.exercise->lastDate());
 
+        // Where the forward leaves a double's range the engine takes the Black-Scholes price's limits, and with a spot
+        // or a discount of 0, or infinite, the forward is 0 or infinite at every x, so the limits would price it:
+        // until #586 BlackCalculator refused such inputs, or the rule failed.  A spot or a discount that isn't
+        // positive and finite is refused here.
+        Real s0 = process_->x0();
+        QL_REQUIRE(s0 > 0.0 && std::isfinite(s0), "spot (" << s0 << ") must be positive and finite");
+        QL_REQUIRE(dividendDiscount > 0.0 && std::isfinite(dividendDiscount),
+                   "dividend discount (" << dividendDiscount << ") must be positive and finite");
+        QL_REQUIRE(riskFreeDiscount > 0.0 && std::isfinite(riskFreeDiscount),
+                   "risk-free discount (" << riskFreeDiscount << ") must be positive and finite");
+
         DayCounter rfdc = process_->riskFreeRate()->dayCounter();
         Time t = rfdc.yearFraction(process_->riskFreeRate()->referenceDate(), arguments_.exercise->lastDate());
 
@@ -166,29 +238,67 @@ namespace QuantLib
             // are at most a constant times the pdf, and that window holds them.  Any other call's integrand also grows
             // like exp((theta + sigma^2/2) x), as the discounted spot times the pdf at a scale of nu / (1 - nu (theta +
             // sigma^2/2)), and its window takes in that pdf's as well.  Only such a call takes the wider window: on it
-            // the rule can miss the pdf around t, and where nu (theta + sigma^2/2) nears 1 it reaches where the forward
-            // overflows.  One adaptive rule over the window takes the integral, its first estimates on its quarters.
+            // the rule can miss the pdf around t.  Where nu (theta + sigma^2/2) nears 1 its top reaches where the
+            // forward overflows, and where it is far below 0 its bottom does, from t/nu of about 1,900 at -1: the
+            // forward is monotone in x, so it is finite over the window wherever it is at both ends.  Until #586 the
+            // engine threw there.  There a vanilla, asset-or-nothing or gap call is taken from the put on its strikes,
+            // by parity, on the window around t: the call is worth about the discounted spot, so the put's error is
+            // small beside it.  Elsewhere parity would carry the put's absolute error into calls far out of the money,
+            // and price some below 0.  One adaptive rule over the window takes the integral, its first estimates on
+            // its quarters.
             Real nu = process_->nu(), stdDev = std::sqrt(nu * t);
             Real lower = t - 16.0 * stdDev, upper = t + 16.0 * stdDev;
+            PutParity parity;
             if (payoff->optionType() == Option::Call && !ext::dynamic_pointer_cast<CashOrNothingPayoff>(payoff))
             {
                 Real sigma = process_->sigma();
                 Real tilt = 1.0 / (1.0 - nu * (process_->theta() + sigma * sigma / 2.0));
-                lower *= std::min(1.0, tilt);
-                upper *= std::max(1.0, tilt);
+                Real bottom = lower * std::min(1.0, tilt), top = upper * std::max(1.0, tilt);
+                if (!std::isfinite(f.forward(std::max(0.0, bottom))) || !std::isfinite(f.forward(top)))
+                    parity = putParity(payoff, process_->x0() * dividendDiscount, riskFreeDiscount);
+                if (parity.put)
+                {
+                    f = Integrand(parity.put, process_->x0(), t, riskFreeDiscount, dividendDiscount, sigma, nu,
+                                  process_->theta());
+                }
+                else
+                {
+                    lower = bottom;
+                    upper = top;
+                }
             }
             GaussKronrodAdaptive integrator(absErr_, 2000, 2);
             results_.value = integrator([&f](Real x) { return f.fromTheMean(x); }, std::max(0.0, lower), upper);
+            if (parity.put)
+                results_.value = parity.terms + parity.sign * results_.value;
             return;
         }
 
-        Real infinity = 15.0 * std::sqrt(process_->nu() * t);
-        Real target = absErr_ * 1e-4;
-        Real val = f(infinity);
-        while (std::abs(val) > target)
+        auto upperLimit = [start = 15.0 * std::sqrt(process_->nu() * t), target = absErr_ * 1e-4](const Integrand& g)
         {
-            infinity *= 1.5;
-            val = f(infinity);
+            Real infinity = start;
+            Real val = g(infinity);
+            while (std::abs(val) > target)
+            {
+                infinity *= 1.5;
+                val = g(infinity);
+            }
+            return infinity;
+        };
+        Real infinity = upperLimit(f);
+        // Where nu (theta + sigma^2/2) nears 1 the search can step past where the forward overflows, and until #586 the
+        // rule above 0.1 then threw.  There a vanilla, asset-or-nothing or gap call is taken as from t/nu = 10: the put
+        // on its strikes, over the put's own range, and parity's terms.  Where theta + sigma^2/2 < 0 the forward is
+        // largest at 0, s0 D_q / D_r (1 - nu (theta + sigma^2/2))^(t/nu), which below t/nu = 10 overflows only where
+        // nu (theta + sigma^2/2) is of the order of -1e30 or below.
+        PutParity parity;
+        if (!std::isfinite(f.forward(infinity)))
+            parity = putParity(payoff, process_->x0() * dividendDiscount, riskFreeDiscount);
+        if (parity.put)
+        {
+            f = Integrand(parity.put, process_->x0(), t, riskFreeDiscount, dividendDiscount, process_->sigma(),
+                          process_->nu(), process_->theta());
+            infinity = upperLimit(f);
         }
         // the integration is split due to occasional singularities at 0
         Real split = 0.1;
@@ -228,6 +338,8 @@ namespace QuantLib
         GaussKronrodAdaptive integrator2(absErr_, 2000, 2);
         Real pvB = integrator2(f, split, infinity);
         results_.value = pvA + pvB;
+        if (parity.put)
+            results_.value = parity.terms + parity.sign * results_.value;
     }
 
 }

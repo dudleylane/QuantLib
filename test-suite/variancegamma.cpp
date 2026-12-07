@@ -397,6 +397,189 @@ BOOST_AUTO_TEST_CASE(testLargeShapes)
                                   3652, 1.68011725730e-4);
 }
 
+BOOST_AUTO_TEST_CASE(testForwardsOutOfRange)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma engine where the forward leaves a double's range...");
+
+    // Ten years out at sigma 0.2, where nu (theta + sigma^2/2) nears 1, a call's integrand is the discounted spot times
+    // the gamma pdf at the scale nu / (1 - nu (theta + sigma^2/2)), and the call's range reaches where the forward
+    // overflows: from t/nu = 10 the window that takes in that pdf, and below it the upper limit the search steps to.
+    // Until #586 the engine threw on the vanilla, asset-or-nothing and gap calls below: at nu 1 (t/nu 10.0055) and 0.5
+    // with nu (theta + sigma^2/2) at 0.97 and 0.9, and at nu 2 (t/nu 5.0027) with it at 0.95 and 0.99: at 0.99 a
+    // seventh of the call's value lies where the forward overflows.  Where nu (theta + sigma^2/2) is far below 0 the
+    // forward overflows at the bottom of the call's window instead, and on the call fifty years out at nu 0.01 and
+    // theta -100 (t/nu 5,003), checked after the rows, nearly all of its value lies there.  Below about -14.7, near
+    // t/nu 256, where the window around t starts at 0, it overflows there for every option, as on the put 9,344 days
+    // out at nu 0.1 and theta -200, checked after that call.  At nu 0.01, t/nu 1,000, and theta 79.98 the forward also
+    // underflows to 0 at the bottom of the window around t, where BlackCalculator refused it, and the engine threw on
+    // every option.  The expected values are the engine's own integral: the puts' as in testLargeShapes, the price
+    // where the forward underflows being the payoff at a price of 0, discounted, and where it overflows the payoff at
+    // the largest price; the calls' without put-call parity, as the discounted spot times the integral of N(d1) over
+    // the pdf at the scale above, less the discounted strike (the gap call's second) times that of N(d2) over the pdf,
+    // each by an adaptive Gauss-Kronrod rule at 1e-13 over its mean +- 40 standard deviations, d1 taken from the
+    // forward's logarithm.  By parity, from the puts, they agree to 1.6e-12.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    struct Row
+    {
+        Real nu, theta;
+        ext::shared_ptr<StrikedTypePayoff> payoff;
+        Real expected;
+    };
+    const Row rows[] = {
+        {1.0, 0.95, ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), 81.8640831438},
+        {1.0, 0.95, ext::make_shared<AssetOrNothingPayoff>(Option::Call, 100.0), 81.8640881826},
+        {1.0, 0.95, ext::make_shared<GapPayoff>(Option::Call, 100.0, 90.0), 81.8640836476},
+        {0.5, 1.78, ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), 81.8640560466},
+        {2.0, 0.455, ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), 81.7451997356},
+        {2.0, 0.455, ext::make_shared<AssetOrNothingPayoff>(Option::Call, 100.0), 81.7771924426},
+        {2.0, 0.455, ext::make_shared<GapPayoff>(Option::Call, 100.0, 90.0), 81.7483990063},
+        {2.0, 0.475, ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), 81.8637199899},
+        {0.01, 79.98, ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), 81.8641034076},
+        {0.01, 79.98, ext::make_shared<PlainVanillaPayoff>(Option::Put, 100.0), 60.6364509690},
+        {0.01, 79.98, ext::make_shared<AssetOrNothingPayoff>(Option::Put, 100.0), 3.42189282112e-137},
+        {0.01, 79.98, ext::make_shared<CashOrNothingPayoff>(Option::Put, 100.0, 10.0), 6.06364509690},
+        {0.01, 79.98, ext::make_shared<GapPayoff>(Option::Put, 100.0, 90.0), 54.5728058721},
+        {0.01, 79.98, ext::make_shared<CashOrNothingPayoff>(Option::Call, 100.0, 10.0), 3.93768248436e-138},
+    };
+    for (const Row& row : rows)
+        checkPayoffAgainstTheIntegral(row.payoff, 0.20, row.nu, row.theta, 3652, row.expected);
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), 0.20, 0.01, -100.0, 18262,
+                                  36.7637627349);
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Put, 100.0), 0.20, 0.1, -200.0, 9344,
+                                  27.8037300453);
+
+    // Where the forward stays in range the engine integrates a call itself.  By parity a call far out of the money
+    // would carry its put's error: struck at 400, 64 days out at nu 0.05 (t/nu 3.51), where the put's is -1.18e-8, the
+    // call, worth 2.14e-17, would price -1.18e-8.  Its value is the engine's own integral by 20-point Gauss-Legendre
+    // rules on 4,000 equal panels, over ln x below x = 0.1 and over x above it.
+    const Date today = Settings::instance().evaluationDate();
+    const Handle<YieldTermStructure> riskFree(ext::make_shared<FlatForward>(today, 0.05, Actual365Fixed()));
+    const Handle<YieldTermStructure> dividend(ext::make_shared<FlatForward>(today, 0.02, Actual365Fixed()));
+    const auto process = ext::make_shared<VarianceGammaProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
+                                                                dividend, riskFree, 0.20, 0.05, -0.10);
+    EuropeanOption farCall(ext::make_shared<PlainVanillaPayoff>(Option::Call, 400.0),
+                           ext::make_shared<EuropeanExercise>(today + 64));
+    farCall.setPricingEngine(ext::make_shared<VarianceGammaEngine>(process));
+    const Real expected = 2.13513115853e-17, tolerance = 1e-12, calculated = farCall.NPV();
+    if (std::fabs(calculated - expected) > tolerance)
+        BOOST_ERROR(std::setprecision(12) << "call struck at 400 expiring on " << today + 64
+                                          << ", at sigma 0.2, nu 0.05 and theta -0.1:\n    calculated: " << calculated
+                                          << "\n    expected:   " << expected << "\n    tolerance:  " << tolerance);
+
+    // Where the engine takes a call from the put on its strikes, the put is the engine's own price of it, over the
+    // put's own range, so the two satisfy put-call parity to rounding: from t/nu = 10 at nu 1 and theta 0.95 and at nu
+    // 0.01 and theta -100, and below it at nu 2 and theta 0.455.
+    struct ParityRow
+    {
+        Real nu, theta;
+        Integer days;
+        ext::shared_ptr<StrikedTypePayoff> call, put;
+    };
+    const ParityRow parityRows[] = {
+        {1.0, 0.95, 3652, ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+         ext::make_shared<PlainVanillaPayoff>(Option::Put, 100.0)},
+        {1.0, 0.95, 3652, ext::make_shared<AssetOrNothingPayoff>(Option::Call, 100.0),
+         ext::make_shared<AssetOrNothingPayoff>(Option::Put, 100.0)},
+        {1.0, 0.95, 3652, ext::make_shared<GapPayoff>(Option::Call, 100.0, 90.0),
+         ext::make_shared<GapPayoff>(Option::Put, 100.0, 90.0)},
+        {0.01, -100.0, 18262, ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+         ext::make_shared<PlainVanillaPayoff>(Option::Put, 100.0)},
+        {2.0, 0.455, 3652, ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+         ext::make_shared<PlainVanillaPayoff>(Option::Put, 100.0)},
+        {2.0, 0.455, 3652, ext::make_shared<AssetOrNothingPayoff>(Option::Call, 100.0),
+         ext::make_shared<AssetOrNothingPayoff>(Option::Put, 100.0)},
+        {2.0, 0.455, 3652, ext::make_shared<GapPayoff>(Option::Call, 100.0, 90.0),
+         ext::make_shared<GapPayoff>(Option::Put, 100.0, 90.0)},
+    };
+    for (const ParityRow& row : parityRows)
+    {
+        const auto engine = ext::make_shared<VarianceGammaEngine>(ext::make_shared<VarianceGammaProcess>(
+            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), dividend, riskFree, 0.20, row.nu, row.theta));
+        const Date expiry = today + row.days;
+        EuropeanOption call(row.call, ext::make_shared<EuropeanExercise>(expiry));
+        EuropeanOption put(row.put, ext::make_shared<EuropeanExercise>(expiry));
+        call.setPricingEngine(engine);
+        put.setPricingEngine(engine);
+        const Real discountedSpot = 100.0 * dividend->discount(expiry);
+        Real difference;
+        if (const auto gap = ext::dynamic_pointer_cast<GapPayoff>(row.call))
+            difference = call.NPV() - put.NPV() - (discountedSpot - gap->secondStrike() * riskFree->discount(expiry));
+        else if (ext::dynamic_pointer_cast<AssetOrNothingPayoff>(row.call))
+            difference = call.NPV() + put.NPV() - discountedSpot;
+        else
+            difference = call.NPV() - put.NPV() - (discountedSpot - row.call->strike() * riskFree->discount(expiry));
+        if (std::fabs(difference) > 1e-12)
+            BOOST_ERROR(std::setprecision(12)
+                        << row.call->name() << " call and put struck at " << row.call->strike() << " expiring on "
+                        << expiry << ", at sigma 0.2, nu " << row.nu << " and theta " << row.theta
+                        << ", miss put-call parity by " << difference);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testRefusesInvalidInputs)
+{
+    BOOST_TEST_MESSAGE("Testing that the variance-gamma engine refuses a spot or a discount that isn't positive and "
+                       "finite, and nu (theta + sigma^2/2) of 1 or more...");
+
+    // Where the forward leaves a double's range the engine takes the Black-Scholes price's limits
+    // (testForwardsOutOfRange).  With a spot or a discount of 0, or infinite, the forward is 0 or infinite at every
+    // gamma time, and at nu (theta + sigma^2/2) of 1, where omega is -infinity, it is 0 wherever it is defined, so the
+    // limits alone would price these options: at a spot of 0 a put at its discounted strike and a call at 0, and at
+    // nu (theta + sigma^2/2) of 1 below t/nu = 10 a call at 0 beside such a put.  Until #586 BlackCalculator refused
+    // each of them, or the rule failed, and it refused nu (theta + sigma^2/2) above 1, where omega isn't a number.
+    // Each option is struck at 100 ten years out, at nu 1 (t/nu 10.0055) and 2 (t/nu 5.0027); a flat rate of 1e300
+    // discounts to 0, and one of -1e300 to infinity.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dayCounter = Actual365Fixed();
+    const Real infinity = std::numeric_limits<Real>::infinity(), notANumber = std::numeric_limits<Real>::quiet_NaN();
+    struct Row
+    {
+        const char* what;
+        Real spot, riskFreeRate, dividendYield, sigma, a; // a = nu (theta + sigma^2/2)
+    };
+    const Row rows[] = {
+        {"a spot of 0", 0.0, 0.05, 0.02, 0.2, 0.12},
+        {"an infinite spot", infinity, 0.05, 0.02, 0.2, 0.12},
+        {"a spot that isn't a number", notANumber, 0.05, 0.02, 0.2, 0.12},
+        {"a dividend discount of 0", 100.0, 0.05, 1e300, 0.2, 0.12},
+        {"an infinite dividend discount", 100.0, 0.05, -1e300, 0.2, 0.12},
+        {"a risk-free discount of 0", 100.0, 1e300, 0.02, 0.2, 0.12},
+        {"an infinite risk-free discount", 100.0, -1e300, 0.02, 0.2, 0.12},
+        {"nu (theta + sigma^2/2) of 1", 100.0, 0.05, 0.02, 0.5, 1.0},
+        {"nu (theta + sigma^2/2) of 1.25", 100.0, 0.05, 0.02, 0.5, 1.25},
+    };
+    for (const Row& row : rows)
+    {
+        const Handle<YieldTermStructure> riskFree(ext::make_shared<FlatForward>(today, row.riskFreeRate, dayCounter));
+        const Handle<YieldTermStructure> dividend(ext::make_shared<FlatForward>(today, row.dividendYield, dayCounter));
+        for (Real nu : {1.0, 2.0})
+        {
+            // exact where the row's a is 1: 1 - 0.875 - 0.125 and 1 - 0.75 - 0.25
+            const Real theta = row.a / nu - row.sigma * row.sigma / 2.0;
+            const auto process = ext::make_shared<VarianceGammaProcess>(
+                Handle<Quote>(ext::make_shared<SimpleQuote>(row.spot)), dividend, riskFree, row.sigma, nu, theta);
+            for (Option::Type type : {Option::Put, Option::Call})
+            {
+                EuropeanOption option(ext::make_shared<PlainVanillaPayoff>(type, 100.0),
+                                      ext::make_shared<EuropeanExercise>(today + 3652));
+                option.setPricingEngine(ext::make_shared<VarianceGammaEngine>(process));
+                Real calculated = Null<Real>();
+                try
+                {
+                    calculated = option.NPV();
+                }
+                catch (Error&)
+                {
+                    continue;
+                }
+                BOOST_ERROR("the engine priced a " << type << " on " << row.what << " at nu " << nu << ": "
+                                                   << calculated);
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()
