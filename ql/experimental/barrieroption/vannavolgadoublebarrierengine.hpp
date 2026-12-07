@@ -382,15 +382,13 @@ namespace QuantLib
                 if (arguments_.rebate != 0.0)
                 {
                     // The foreign rate and the volatility per year of t's day counter, the domestic curve's, as that
-                    // engine takes them (#468).
-                    const Date& from = domesticTS_->referenceDate();
+                    // engine takes them (#468), each to the exercise date from its own reference date (#518).
                     const Time t = stochProcess->time(exerciseDate);
                     const Rate r = domesticTS_->zeroRate(t, Continuous).rate();
-                    const Rate q = detail::zeroRateOnClock(foreignTS_, from, exerciseDate, t);
-                    const Real stdDev =
-                        atmVolatility *
-                        std::sqrt(detail::perYearOf(blackVolTS->dayCounter().yearFraction(from, exerciseDate), t)) *
-                        std::sqrt(t);
+                    const Rate q = detail::zeroRateOnClock(foreignTS_, exerciseDate, t);
+                    const Real stdDev = atmVolatility *
+                                        std::sqrt(detail::perYearOf(detail::ownTime(*blackVolTS, exerciseDate), t)) *
+                                        std::sqrt(t);
                     rebate = detail::doubleBarrierRebate(arguments_.barrierType, arguments_.rebate, x0Quote->value(),
                                                          arguments_.barrier_lo, arguments_.barrier_hi, r, r - q, t,
                                                          stdDev * stdDev, domesticTS_->discount(t));

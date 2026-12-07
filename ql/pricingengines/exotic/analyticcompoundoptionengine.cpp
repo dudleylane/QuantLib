@@ -86,8 +86,11 @@ namespace QuantLib
         // curve's reference date, and its rates per year of it (#519). It works from discount factors and total
         // variances, since the option depends only on the underlying at the mother's expiry and on the forward and
         // the variance between the two expiries; so the curves and the volatility needn't be flat (#529, #530).
-        Time rTM = volatilityTimeMother();
-        Time rTD = volatilityTimeDaughter();
+        // The variances are the volatility's to each expiry from its own reference date, with none of it before
+        // (#518), and rTM and rTD, the times the vega and theta take them over, are its own times of the expiries.
+        const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
+        Time rTM = detail::ownTime(**vol, maturityMother());
+        Time rTD = detail::ownTime(**vol, maturityDaughter());
         Real varianceM = variance(maturityMother());
         Real varianceD = variance(maturityDaughter());
         // A variance that falls between the expiries would be an arbitrage; one that falls by rounding isn't.
@@ -230,8 +233,7 @@ namespace QuantLib
     // and the mother's strike is a premium, not a level of the underlying.
     Real AnalyticCompoundOptionEngine::variance(const Date& d) const
     {
-        return detail::blackVarianceOnClock(process_->blackVolatility(), process_->riskFreeRate()->referenceDate(), d,
-                                            strikeDaughter());
+        return detail::blackVarianceOnClock(process_->blackVolatility(), d, strikeDaughter());
     }
 
     ext::shared_ptr<PlainVanillaPayoff> AnalyticCompoundOptionEngine::payoffDaughter() const
@@ -272,14 +274,12 @@ namespace QuantLib
     // The dividend discounts, and the rates, where each curve's own day counter puts each maturity (#519).
     DiscountFactor AnalyticCompoundOptionEngine::dividendDiscountDaughter() const
     {
-        return detail::discountOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
-                                       maturityDaughter());
+        return detail::discountOnClock(process_->dividendYield(), maturityDaughter());
     }
 
     DiscountFactor AnalyticCompoundOptionEngine::dividendDiscountMother() const
     {
-        return detail::discountOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
-                                       maturityMother());
+        return detail::discountOnClock(process_->dividendYield(), maturityMother());
     }
 
     Real AnalyticCompoundOptionEngine::spot() const
@@ -302,8 +302,7 @@ namespace QuantLib
 
     Real AnalyticCompoundOptionEngine::dividendRateDaughter() const
     {
-        return detail::zeroRateOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
-                                       maturityDaughter(), volatilityTimeDaughter());
+        return detail::zeroRateOnClock(process_->dividendYield(), maturityDaughter(), volatilityTimeDaughter());
     }
 
 }

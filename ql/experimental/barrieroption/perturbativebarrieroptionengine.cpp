@@ -173,6 +173,13 @@ namespace QuantLib
 
             tt = 0.5 * integs(taumin, taumax);
 
+            // Each step's kernels divide by tt - p, half the variance from taumin to the step's middle, so they are
+            // undefined where the volatility has none there, as where it starts after the risk-free curve (#518).  That
+            // variance only grows, so the first step's middle decides.
+            QL_REQUIRE(tt - 0.5 * integs(taumin + 0.5 * dt, taumax) > 0.0,
+                       "the perturbative engine's orders 1 and 2 need variance from the risk-free curve's reference "
+                       "date on: the volatility has none over the first 2,000th of the option's life");
+
             x = log(s0);
             et = exp(0.5 * (1.0 - gm) * x);
 
@@ -1543,20 +1550,34 @@ namespace QuantLib
         };
 
         // The adapters below take times on the risk-free curve's clock. The dividend curve and the volatility are read
-        // at k t, their own time of the risk-free time t, and their rates and variances per year of it are taken times
-        // k, so per risk-free year (#519).
+        // at k t - c, their own time of the risk-free time t, and their rates and variances per year of it are taken
+        // times k, so per risk-free year (#519). c is the risk-free time of a structure's reference date where it
+        // starts after the risk-free curve, before which none of it has run (#518); where c is 0 each adapter
+        // computes what it did before, to the bit.
+
+        // a structure's own time of the risk-free time t
+        Time ownTimeOf(Real t, Real k, Time c)
+        {
+            return c == 0.0 ? k * t : std::max(k * t - c, 0.0);
+        }
 
         struct integalpha_adapter
         {
             ext::shared_ptr<YieldTermStructure> r;
             ext::shared_ptr<YieldTermStructure> q;
             Real k;
-            integalpha_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process, Real dividendScale)
-            : r(*(process->riskFreeRate())), q(*(process->dividendYield())), k(dividendScale)
+            Time c;
+            integalpha_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process,
+                               Real dividendScale,
+                               Time dividendOffset)
+            : r(*(process->riskFreeRate())), q(*(process->dividendYield())), k(dividendScale), c(dividendOffset)
             {
             }
             Real operator()(Real t1, Real t2) const
             {
+                if (c != 0.0)
+                    return r->forwardRate(t1, t2, Continuous).rate() * (t2 - t1) -
+                           std::log(q->discount(ownTimeOf(t1, k, c)) / q->discount(ownTimeOf(t2, k, c)));
                 Real alpha =
                     r->forwardRate(t1, t2, Continuous).rate() - q->forwardRate(k * t1, k * t2, Continuous).rate() * k;
                 return alpha * (t2 - t1);
@@ -1568,13 +1589,19 @@ namespace QuantLib
             ext::shared_ptr<YieldTermStructure> r;
             ext::shared_ptr<YieldTermStructure> q;
             Real k;
-            alpha_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process, Real dividendScale)
-            : r(*(process->riskFreeRate())), q(*(process->dividendYield())), k(dividendScale)
+            Time c;
+            alpha_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process,
+                          Real dividendScale,
+                          Time dividendOffset)
+            : r(*(process->riskFreeRate())), q(*(process->dividendYield())), k(dividendScale), c(dividendOffset)
             {
             }
             Real operator()(Real t) const
             {
-                return r->forwardRate(t, t, Continuous).rate() - q->forwardRate(k * t, k * t, Continuous).rate() * k;
+                const Time s = c == 0.0 ? k * t : k * t - c;
+                if (s < 0.0)
+                    return r->forwardRate(t, t, Continuous).rate();
+                return r->forwardRate(t, t, Continuous).rate() - q->forwardRate(s, s, Continuous).rate() * k;
             }
         };
 
@@ -1583,13 +1610,19 @@ namespace QuantLib
             ext::shared_ptr<BlackVolTermStructure> v;
             Real s;
             Real k;
-            sigmaq_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process, Real volatilityScale)
-            : v(*(process->blackVolatility())), s(process->x0()), k(volatilityScale)
+            Time c;
+            sigmaq_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process,
+                           Real volatilityScale,
+                           Time volatilityOffset)
+            : v(*(process->blackVolatility())), s(process->x0()), k(volatilityScale), c(volatilityOffset)
             {
             }
             Real operator()(Real t) const
             {
-                Real sigma = v->blackForwardVol(k * t, k * t, s, true);
+                const Time u = c == 0.0 ? k * t : k * t - c;
+                if (u < 0.0)
+                    return 0.0;
+                Real sigma = v->blackForwardVol(u, u, s, true);
                 return sigma * sigma * k;
             }
         };
@@ -1599,11 +1632,17 @@ namespace QuantLib
             ext::shared_ptr<BlackVolTermStructure> v;
             Real s;
             Real k;
-            integs_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process, Real volatilityScale)
-            : v(*(process->blackVolatility())), s(process->x0()), k(volatilityScale)
+            Time c;
+            integs_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process,
+                           Real volatilityScale,
+                           Time volatilityOffset)
+            : v(*(process->blackVolatility())), s(process->x0()), k(volatilityScale), c(volatilityOffset)
             {
             }
-            Real operator()(Real t1, Real t2) const { return v->blackForwardVariance(k * t1, k * t2, s, true); }
+            Real operator()(Real t1, Real t2) const
+            {
+                return v->blackForwardVariance(ownTimeOf(t1, k, c), ownTimeOf(t2, k, c), s, true);
+            }
         };
 
     }
@@ -1645,20 +1684,28 @@ namespace QuantLib
 
         int igm = zeroGamma_ ? 0 : 1;
 
-        // Each structure's own time of a risk-free time t is k t, with k its own year fraction to the expiry per the
-        // risk-free curve's: exact at every date where the two day counters are proportional, such as Actual360 and
-        // Actual365Fixed, and 1 where they agree (#519).
+        // Each structure's own time of a risk-free time t is k t - c, held at 0, and is its own time of the expiry at
+        // the expiry: c is its own year fraction from the risk-free curve's reference date to its own where it starts
+        // later, before which none of it has run, and 0 otherwise; k is 1 where the two day counters agree and the
+        // structure starts with the risk-free curve (#519). Exact at every date where the two day counters are
+        // proportional, such as Actual360 and Actual365Fixed, and the structure starts on or after the risk-free
+        // curve. One that starts before it is read from its own reference date, as AnalyticEuropeanEngine reads it,
+        // with what it ran before the risk-free curve's reference date spread over the option's life (#518).
         const Date& from = process_->riskFreeRate()->referenceDate();
         const Date& expiry = arguments_.exercise->lastDate();
-        const Real dividendScale =
-            detail::perYearOf(process_->dividendYield()->dayCounter().yearFraction(from, expiry), tauMax);
-        const Real volatilityScale =
-            detail::perYearOf(process_->blackVolatility()->dayCounter().yearFraction(from, expiry), tauMax);
+        const Handle<YieldTermStructure>& dividends = process_->dividendYield();
+        const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
+        const Time dividendOffset =
+            std::max(dividends->dayCounter().yearFraction(from, dividends->referenceDate()), 0.0);
+        const Real dividendScale = detail::perYearOf(detail::ownTime(**dividends, expiry) + dividendOffset, tauMax);
+        const Time volatilityOffset = std::max(vol->dayCounter().yearFraction(from, vol->referenceDate()), 0.0);
+        const Real volatilityScale = detail::perYearOf(detail::ownTime(**vol, expiry) + volatilityOffset, tauMax);
 
-        results_.value =
-            BarrierUPD(kprice, stock, hbarr, tauMin, tauMax, order_, igm, integr_adapter(process_),
-                       integalpha_adapter(process_, dividendScale), integs_adapter(process_, volatilityScale),
-                       alpha_adapter(process_, dividendScale), sigmaq_adapter(process_, volatilityScale));
+        results_.value = BarrierUPD(kprice, stock, hbarr, tauMin, tauMax, order_, igm, integr_adapter(process_),
+                                    integalpha_adapter(process_, dividendScale, dividendOffset),
+                                    integs_adapter(process_, volatilityScale, volatilityOffset),
+                                    alpha_adapter(process_, dividendScale, dividendOffset),
+                                    sigmaq_adapter(process_, volatilityScale, volatilityOffset));
     }
 
 }

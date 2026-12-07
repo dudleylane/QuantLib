@@ -54,8 +54,6 @@ namespace QuantLib
         QL_REQUIRE(arguments_.exercise->type() == Exercise::European, "not an European Option");
 
         DayCounter rfdc = process_->riskFreeRate()->dayCounter();
-        DayCounter divdc = process_->dividendYield()->dayCounter();
-        DayCounter voldc = process_->blackVolatility()->dayCounter();
         Real S_0 = process_->stateVariable()->value();
 
         // payoff
@@ -68,10 +66,7 @@ namespace QuantLib
         Real X = payoff->strike();
         QL_REQUIRE(z_min_ <= 0 && z_max_ >= 0, "strike (0 for vecer fixed strike asian)  not on Grid");
 
-        Volatility sigma = process_->blackVolatility()->blackVol(maturity, X);
-
         Rate r = process_->riskFreeRate()->zeroRate(maturity, rfdc, Continuous, NoFrequency);
-        Rate q = process_->dividendYield()->zeroRate(maturity, divdc, Continuous, NoFrequency);
 
         Date today(Settings::instance().evaluationDate());
 
@@ -79,9 +74,15 @@ namespace QuantLib
 
         // Expiry in Years
         Time T = rfdc.yearFraction(today, arguments_.exercise->lastDate());
-        // The volatility and the dividend yield per year of T's day counter, the risk-free curve's (#519).
-        sigma *= std::sqrt(detail::perYearOf(voldc.yearFraction(today, maturity), T));
-        q *= detail::perYearOf(divdc.yearFraction(today, maturity), T);
+        // The volatility and the dividend yield per year of T's day counter, the risk-free curve's (#519): each
+        // structure's own time of the span from today starts at its reference date where that is later, since none of
+        // it has run before (#518).
+        const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
+        const Handle<YieldTermStructure>& dividends = process_->dividendYield();
+        Volatility sigma = vol->blackVol(detail::ownTime(**vol, maturity), X) *
+                           std::sqrt(detail::perYearOf(detail::ownTime(**vol, today, maturity), T));
+        Rate q = dividends->zeroRate(detail::ownTime(**dividends, maturity), Continuous, NoFrequency).rate() *
+                 detail::perYearOf(detail::ownTime(**dividends, today, maturity), T);
         Time T1 = rfdc.yearFraction(today,
                                     startDate_); // Average Begin
         Time T2 = T;                             // Average End (In this version only Maturity...)

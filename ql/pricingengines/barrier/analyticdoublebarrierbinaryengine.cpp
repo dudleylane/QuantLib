@@ -435,8 +435,7 @@ namespace QuantLib
         Real cash = payoff->cashPayoff();
         Rate r = process_->riskFreeRate()->zeroRate(residualTime, Continuous, NoFrequency);
         // The dividend yield where the dividend curve's day counter puts the expiry, per year of residualTime (#519).
-        Rate q = detail::zeroRateOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
-                                         arguments_.exercise->lastDate(), residualTime);
+        Rate q = detail::zeroRateOnClock(process_->dividendYield(), arguments_.exercise->lastDate(), residualTime);
         Real x = std::log(spot / barrier_lo);
         Real Z = std::log(barrier_hi / barrier_lo);
         Real mu = r - q - 0.5 * variance / residualTime;

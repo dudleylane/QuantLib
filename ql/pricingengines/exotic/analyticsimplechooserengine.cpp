@@ -37,8 +37,6 @@ namespace QuantLib
     {
         Date today = Settings::instance().evaluationDate();
         DayCounter rfdc = process_->riskFreeRate()->dayCounter();
-        DayCounter divdc = process_->dividendYield()->dayCounter();
-        DayCounter voldc = process_->blackVolatility()->dayCounter();
         Real spot = process_->stateVariable()->value();
         auto payoff = ext::dynamic_pointer_cast<StrikedTypePayoff>(arguments_.payoff);
         QL_REQUIRE(payoff, "non-plain payoff given");
@@ -49,14 +47,19 @@ namespace QuantLib
         // The volatility and the dividend yield per year of the times' day counter, the risk-free curve's, so that
         // curves and a volatility that count days otherwise are priced rather than refused; the volatility to the
         // choosing date per year of that span, which is the same where the day counters are proportional (#519).
-        const Volatility flatVolatility = process_->blackVolatility()->blackVol(maturity, strike);
+        // Each structure's own time of a span from today starts at its reference date where that is later, since none
+        // of it has run before (#518).
+        const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
+        const Handle<YieldTermStructure>& dividends = process_->dividendYield();
+        const Volatility flatVolatility = vol->blackVol(detail::ownTime(**vol, maturity), strike);
         Volatility volatility =
-            flatVolatility * std::sqrt(detail::perYearOf(voldc.yearFraction(today, maturity), timeToMaturity));
+            flatVolatility * std::sqrt(detail::perYearOf(detail::ownTime(**vol, today, maturity), timeToMaturity));
         Volatility choosingVolatility =
             flatVolatility *
-            std::sqrt(detail::perYearOf(voldc.yearFraction(today, arguments_.choosingDate), timeToChoosing));
-        Rate dividendRate = process_->dividendYield()->zeroRate(maturity, divdc, Continuous, NoFrequency).rate() *
-                            detail::perYearOf(divdc.yearFraction(today, maturity), timeToMaturity);
+            std::sqrt(detail::perYearOf(detail::ownTime(**vol, today, arguments_.choosingDate), timeToChoosing));
+        Rate dividendRate =
+            dividends->zeroRate(detail::ownTime(**dividends, maturity), Continuous, NoFrequency).rate() *
+            detail::perYearOf(detail::ownTime(**dividends, today, maturity), timeToMaturity);
         Rate riskFreeRate = process_->riskFreeRate()->zeroRate(maturity, rfdc, Continuous, NoFrequency);
 
         QL_REQUIRE(spot > 0.0, "negative or null spot value");

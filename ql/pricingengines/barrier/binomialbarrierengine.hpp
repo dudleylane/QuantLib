@@ -135,8 +135,6 @@ namespace QuantLib
         QL_REQUIRE(!triggered(s0), "barrier touched");
 
         DayCounter rfdc = process_->riskFreeRate()->dayCounter();
-        DayCounter divdc = process_->dividendYield()->dayCounter();
-        DayCounter voldc = process_->blackVolatility()->dayCounter();
         Calendar volcal = process_->blackVolatility()->calendar();
 
         Date maturityDate = arguments_.exercise->lastDate();
@@ -144,12 +142,10 @@ namespace QuantLib
         Time maturity = rfdc.yearFraction(referenceDate, maturityDate);
         Rate r = process_->riskFreeRate()->zeroRate(maturityDate, rfdc, Continuous, NoFrequency);
         // The dividend yield and the volatility to the expiry per year of the risk-free curve's day counter, so that
-        // the flat process, and so the tree, runs on one clock (#520): each times its own day counter's time of the
-        // span over the risk-free one's, exactly 1 where the two count days alike.
-        Rate q = process_->dividendYield()->zeroRate(maturityDate, divdc, Continuous, NoFrequency) *
-                 detail::perYearOf(divdc.yearFraction(referenceDate, maturityDate), maturity);
-        Volatility v = process_->blackVolatility()->blackVol(maturityDate, s0) *
-                       std::sqrt(detail::perYearOf(voldc.yearFraction(referenceDate, maturityDate), maturity));
+        // the flat process, and so the tree, runs on one clock (#520): each read to the expiry from its own reference
+        // date, with none of it before (#518), and taken per year of the span on the risk-free one.
+        Rate q = detail::zeroRateOnClock(process_->dividendYield(), maturityDate, maturity);
+        Volatility v = detail::blackVolOnClock(process_->blackVolatility(), maturityDate, s0, maturity);
 
         // binomial trees with constant coefficient
         Handle<YieldTermStructure> flatRiskFree(

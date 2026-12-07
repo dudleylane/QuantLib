@@ -68,8 +68,8 @@ namespace QuantLib
         // (#468, #526), rather than flat rates and a flat volatility (#529, #530). The variances are read at the
         // extreme so far.
         Real minmax = arguments_.minmax;
-        Real variance1 = detail::blackVarianceOnClock(process_->blackVolatility(), today, end, minmax);
-        Real variance2 = detail::blackVarianceOnClock(process_->blackVolatility(), today, exercise, minmax);
+        Real variance1 = detail::blackVarianceOnClock(process_->blackVolatility(), end, minmax);
+        Real variance2 = detail::blackVarianceOnClock(process_->blackVolatility(), exercise, minmax);
         // A variance that falls between the dates would be an arbitrage; one that falls by rounding isn't.
         QL_REQUIRE(variance2 >= variance1 * (1.0 - 1.0e-12),
                    "the variance to the exercise (" << variance2 << ") is below the one to the end of the lookback "
@@ -78,10 +78,10 @@ namespace QuantLib
         Market market = {spot,
                          minmax,
                          arguments_.lambda,
-                         detail::discountOnClock(process_->riskFreeRate(), today, end),
-                         detail::discountOnClock(process_->riskFreeRate(), today, exercise),
-                         detail::discountOnClock(process_->dividendYield(), today, end),
-                         detail::discountOnClock(process_->dividendYield(), today, exercise),
+                         detail::discountOnClock(process_->riskFreeRate(), end),
+                         detail::discountOnClock(process_->riskFreeRate(), exercise),
+                         detail::discountOnClock(process_->dividendYield(), end),
+                         detail::discountOnClock(process_->dividendYield(), exercise),
                          variance1,
                          variance2};
         results_.value = A(eta, market);

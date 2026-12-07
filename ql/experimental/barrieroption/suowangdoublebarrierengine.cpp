@@ -171,8 +171,8 @@ namespace QuantLib
     // year of residualTime()'s, the risk-free curve's (#468).
     Volatility SuoWangDoubleBarrierEngine::volatility() const
     {
-        return detail::blackVolOnClock(process_->blackVolatility(), process_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate(), strike(), residualTime());
+        return detail::blackVolOnClock(process_->blackVolatility(), arguments_.exercise->lastDate(), strike(),
+                                       residualTime());
     }
 
     Rate SuoWangDoubleBarrierEngine::riskFreeRate() const
@@ -187,14 +187,12 @@ namespace QuantLib
 
     Rate SuoWangDoubleBarrierEngine::dividendYield() const
     {
-        return detail::zeroRateOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate(), residualTime());
+        return detail::zeroRateOnClock(process_->dividendYield(), arguments_.exercise->lastDate(), residualTime());
     }
 
     DiscountFactor SuoWangDoubleBarrierEngine::dividendDiscount() const
     {
-        return detail::discountOnClock(process_->dividendYield(), process_->riskFreeRate()->referenceDate(),
-                                       arguments_.exercise->lastDate());
+        return detail::discountOnClock(process_->dividendYield(), arguments_.exercise->lastDate());
     }
 
 }

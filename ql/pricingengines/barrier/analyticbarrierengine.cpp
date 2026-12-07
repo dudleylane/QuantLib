@@ -66,7 +66,8 @@ namespace QuantLib
 
         Barrier::Type barrierType = arguments_.barrierType;
 
-        Real variance = process_->blackVolatility()->blackVariance(arguments_.exercise->lastDate(), strike);
+        Real variance =
+            detail::blackVarianceOnClock(process_->blackVolatility(), arguments_.exercise->lastDate(), strike);
         if (variance < QL_EPSILON)
         {
             // The underlying follows its forward, and hits the barrier, if at all, when
@@ -172,18 +173,18 @@ namespace QuantLib
     }
 
     // The volatility and the dividend yield are per year of the risk-free curve's day counter, as riskFreeRate() is,
-    // so that mu() takes the three on one clock (#469).
+    // so that mu() takes the three on one clock (#469); each read to the exercise date from its own reference date, as
+    // the variance and the dividend discount are, with none of it before (#518).
     Volatility AnalyticBarrierEngine::volatility() const
     {
         const Date& d = arguments_.exercise->lastDate();
-        const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
-        Time s = vol->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(), d);
-        return vol->blackVol(d, strike()) * std::sqrt(detail::perYearOf(s, process_->time(d)));
+        return detail::blackVolOnClock(process_->blackVolatility(), d, strike(), process_->time(d));
     }
 
     Real AnalyticBarrierEngine::stdDeviation() const
     {
-        return std::sqrt(process_->blackVolatility()->blackVariance(arguments_.exercise->lastDate(), strike()));
+        return std::sqrt(
+            detail::blackVarianceOnClock(process_->blackVolatility(), arguments_.exercise->lastDate(), strike()));
     }
 
     Real AnalyticBarrierEngine::barrier() const
@@ -210,14 +211,12 @@ namespace QuantLib
     Rate AnalyticBarrierEngine::dividendYield() const
     {
         const Date& d = arguments_.exercise->lastDate();
-        const Handle<YieldTermStructure>& q = process_->dividendYield();
-        Time s = q->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(), d);
-        return q->zeroRate(d, q->dayCounter(), Continuous, NoFrequency) * detail::perYearOf(s, process_->time(d));
+        return detail::zeroRateOnClock(process_->dividendYield(), d, process_->time(d));
     }
 
     DiscountFactor AnalyticBarrierEngine::dividendDiscount() const
     {
-        return process_->dividendYield()->discount(arguments_.exercise->lastDate());
+        return detail::discountOnClock(process_->dividendYield(), arguments_.exercise->lastDate());
     }
 
     Rate AnalyticBarrierEngine::mu() const
