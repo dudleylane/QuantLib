@@ -23,6 +23,7 @@
 #include <ql/pricingengines/asian/choiasianengine.hpp>
 #include <ql/pricingengines/basket/choibasketengine.hpp>
 #include <ql/pricingengines/blackformula.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/quotes/simplequote.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
@@ -120,8 +121,11 @@ namespace QuantLib
         std::vector<Real> variances;
         for (const Date& fixingDate : fixingDates)
         {
-            const Real forward = weight * process_->x0() * qTS->discount(fixingDate) / rTS->discount(fixingDate);
-            const Real variance = strike > 0.0 ? Real(volTS->blackVariance(fixingDate, strike)) : 0.0;
+            // The dividend curve and the volatility from their own reference dates, with no dividend and no variance
+            // to a fixing before either starts (#555).
+            const Real forward =
+                weight * process_->x0() * detail::discountOnClock(qTS, fixingDate) / rTS->discount(fixingDate);
+            const Real variance = strike > 0.0 ? detail::blackVarianceOnClock(volTS, fixingDate, strike) : 0.0;
             if (variance < QL_EPSILON * QL_EPSILON)
             {
                 deterministicForwards += forward;
@@ -163,8 +167,8 @@ namespace QuantLib
                     volTS->blackVol(fixingDate, payoff->strike()) * std::sqrt(fixingTimes[i] / fixingTimes.back());
 
                 processes.emplace_back(ext::make_shared<GeneralizedBlackScholesProcess>(
-                    Handle<Quote>(ext::make_shared<SimpleQuote>(process_->x0() * qTS->discount(fixingDate) /
-                                                                rTS->discount(fixingDate))),
+                    Handle<Quote>(ext::make_shared<SimpleQuote>(
+                        process_->x0() * detail::discountOnClock(qTS, fixingDate) / rTS->discount(fixingDate))),
                     zeroTS, zeroTS,
                     Handle<BlackVolTermStructure>(ext::make_shared<BlackConstantVol>(
                         volRefDate, volTS->calendar(), Handle<Quote>(ext::make_shared<SimpleQuote>(sig)), volDc))));

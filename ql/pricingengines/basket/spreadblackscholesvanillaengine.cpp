@@ -19,6 +19,7 @@
 
 #include <ql/exercise.hpp>
 #include <ql/pricingengines/basket/spreadblackscholesvanillaengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 
 namespace QuantLib
 {
@@ -50,15 +51,16 @@ namespace QuantLib
         const Option::Type optionType = payoff->optionType();
 
 
+        // Each dividend curve and volatility from its own reference date, with none of it before it starts (#555).
         const Date maturityDate = exercise->lastDate();
         const Real f1 = process1_->stateVariable()->value() / process1_->riskFreeRate()->discount(maturityDate) *
-                        process1_->dividendYield()->discount(maturityDate);
+                        detail::discountOnClock(process1_->dividendYield(), maturityDate);
 
         const Real f2 = process2_->stateVariable()->value() / process2_->riskFreeRate()->discount(maturityDate) *
-                        process2_->dividendYield()->discount(maturityDate);
+                        detail::discountOnClock(process2_->dividendYield(), maturityDate);
 
-        const Real variance1 = process1_->blackVolatility()->blackVariance(maturityDate, f1);
-        const Real variance2 = process2_->blackVolatility()->blackVariance(maturityDate, f2);
+        const Real variance1 = detail::blackVarianceOnClock(process1_->blackVolatility(), maturityDate, f1);
+        const Real variance2 = detail::blackVarianceOnClock(process2_->blackVolatility(), maturityDate, f2);
 
         const DiscountFactor df = process1_->riskFreeRate()->discount(exercise->lastDate());
 

@@ -167,8 +167,9 @@ namespace QuantLib
             optionsValue += option.NPV() * weight;
         }
 
-        // By the date, for its day counter's sake, as the options read it.
-        DiscountFactor dividendDiscount = process_->dividendYield()->discount(arguments_.maturityDate);
+        // By the date, for its day counter's sake, as the options read it, and from its own reference date, with no
+        // dividend before it starts (#555).
+        DiscountFactor dividendDiscount = detail::discountOnClock(process_->dividendYield(), arguments_.maturityDate);
         // The carry, and the forward in the replication of the log contract, are net of the dividends.
         Real forward = underlying() * dividendDiscount / riskFreeDiscount();
         Real f = optionWeights.front().first->strike();

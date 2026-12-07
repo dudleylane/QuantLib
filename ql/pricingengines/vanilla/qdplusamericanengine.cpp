@@ -191,7 +191,8 @@ namespace QuantLib
         const Real S = process_->x0();
         const Real K = payoff->strike();
         const Rate r = -std::log(process_->riskFreeRate()->discount(maturity)) / T;
-        const Rate q = -std::log(process_->dividendYield()->discount(maturity)) / T;
+        // the dividend curve from its own reference date, with no dividend before it starts (#555)
+        const Rate q = -std::log(detail::discountOnClock(process_->dividendYield(), maturity)) / T;
         // per year of T's day counter, the risk-free curve's, as r and q are (#468)
         const Volatility vol = detail::blackVolOnClock(process_->blackVolatility(), maturity, K, T);
 

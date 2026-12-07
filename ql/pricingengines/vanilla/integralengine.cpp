@@ -20,6 +20,7 @@
 
 #include <ql/exercise.hpp>
 #include <ql/math/integrals/segmentintegral.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/integralengine.hpp>
 #include <utility>
 
@@ -65,9 +66,12 @@ namespace QuantLib
         ext::shared_ptr<StrikedTypePayoff> payoff = ext::dynamic_pointer_cast<StrikedTypePayoff>(arguments_.payoff);
         QL_REQUIRE(payoff, "non-striked payoff given");
 
-        Real variance = process_->blackVolatility()->blackVariance(arguments_.exercise->lastDate(), payoff->strike());
+        // the volatility and the dividend curve from their own reference dates, none of either before it starts (#555)
+        Real variance = detail::blackVarianceOnClock(process_->blackVolatility(), arguments_.exercise->lastDate(),
+                                                     payoff->strike());
 
-        DiscountFactor dividendDiscount = process_->dividendYield()->discount(arguments_.exercise->lastDate());
+        DiscountFactor dividendDiscount =
+            detail::discountOnClock(process_->dividendYield(), arguments_.exercise->lastDate());
         DiscountFactor riskFreeDiscount = process_->riskFreeRate()->discount(arguments_.exercise->lastDate());
         Rate drift = std::log(dividendDiscount / riskFreeDiscount) - 0.5 * variance;
 

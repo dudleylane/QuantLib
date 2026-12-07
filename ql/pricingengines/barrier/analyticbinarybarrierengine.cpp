@@ -21,6 +21,7 @@
 #include <ql/instruments/vanillaoption.hpp>
 #include <ql/math/distributions/normaldistribution.hpp>
 #include <ql/pricingengines/barrier/analyticbinarybarrierengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
 #include <utility>
 
@@ -71,7 +72,8 @@ namespace QuantLib
         Real spot = process_->stateVariable()->value();
         QL_REQUIRE(spot > 0.0, "negative or null underlying given");
 
-        Real variance = process_->blackVolatility()->blackVariance(ex->lastDate(), payoff->strike());
+        // the volatility and the dividend curve from their own reference dates, none of either before it starts (#555)
+        Real variance = detail::blackVarianceOnClock(process_->blackVolatility(), ex->lastDate(), payoff->strike());
         Real barrier = arguments_.barrier;
         QL_REQUIRE(barrier > 0.0, "positive barrier value required");
         Barrier::Type barrierType = arguments_.barrierType;
@@ -118,7 +120,7 @@ namespace QuantLib
 
     Real AnalyticBinaryBarrierEngine_helper::payoffAtExpiry(Real spot, Real variance, Real discount)
     {
-        Rate dividendDiscount = process_->dividendYield()->discount(exercise_->lastDate());
+        Rate dividendDiscount = detail::discountOnClock(process_->dividendYield(), exercise_->lastDate());
 
         QL_REQUIRE(spot > 0.0, "positive spot value required");
 

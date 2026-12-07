@@ -18,6 +18,7 @@
 #include <ql/exercise.hpp>
 #include <ql/pricingengines/asian/turnbullwakemanasianengine.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <cmath>
 
 using namespace QuantLib;
@@ -72,8 +73,10 @@ void TurnbullWakemanAsianEngine::calculate() const
             Real S_A_hat = accruedAverage;
             for (const auto& fd : arguments_.fixingDates)
             {
-                S_A_hat +=
-                    (spot * process_->dividendYield()->discount(fd) / process_->riskFreeRate()->discount(fd)) / m;
+                // the dividend curve from its own reference date, with no dividend before it starts (#555)
+                S_A_hat += (spot * detail::discountOnClock(process_->dividendYield(), fd) /
+                            process_->riskFreeRate()->discount(fd)) /
+                           m;
             }
             results_.value = discount * (S_A_hat - payoff->strike());
             results_.delta = discount * (S_A_hat - accruedAverage) / spot;
@@ -101,11 +104,13 @@ void TurnbullWakemanAsianEngine::calculate() const
 
     for (const auto& fd : arguments_.fixingDates)
     {
-        DiscountFactor dividendDiscount = process_->dividendYield()->discount(fd);
+        // The dividend curve and the volatility from their own reference dates, with no dividend and no variance to a
+        // fixing before either starts (#555).
+        DiscountFactor dividendDiscount = detail::discountOnClock(process_->dividendYield(), fd);
         DiscountFactor riskFreeDiscountForFwdEstimation = process_->riskFreeRate()->discount(fd);
 
         forwards.push_back(spot * dividendDiscount / riskFreeDiscountForFwdEstimation);
-        times.push_back(process_->blackVolatility()->timeFromReference(fd));
+        times.push_back(detail::ownTime(**process_->blackVolatility(), fd));
 
         spotVars.push_back(process_->blackVolatility()->blackVariance(times.back(), effectiveStrike));
         spotVolsVec.push_back(process_->blackVolatility()->blackVol(times.back(), effectiveStrike));

@@ -22,6 +22,7 @@
 #include <ql/exercise.hpp>
 #include <ql/pricingengines/americanpayoffatexpiry.hpp>
 #include <ql/pricingengines/americanpayoffathit.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/analyticdigitalamericanengine.hpp>
 #include <utility>
 
@@ -49,8 +50,9 @@ namespace QuantLib
         Real spot = process_->stateVariable()->value();
         QL_REQUIRE(spot > 0.0, "negative or null underlying given");
 
-        Real variance = process_->blackVolatility()->blackVariance(ex->lastDate(), payoff->strike());
-        Rate dividendDiscount = process_->dividendYield()->discount(ex->lastDate());
+        // the volatility and the dividend curve from their own reference dates, none of either before it starts (#555)
+        Real variance = detail::blackVarianceOnClock(process_->blackVolatility(), ex->lastDate(), payoff->strike());
+        Rate dividendDiscount = detail::discountOnClock(process_->dividendYield(), ex->lastDate());
         Rate riskFreeDiscount = process_->riskFreeRate()->discount(ex->lastDate());
 
         if (ex->payoffAtExpiry())

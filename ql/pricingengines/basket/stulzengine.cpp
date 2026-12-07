@@ -25,6 +25,7 @@
 #include <ql/pricingengines/basket/stulzengine.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
 #include <ql/pricingengines/blackformula.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <utility>
 
 namespace QuantLib
@@ -131,14 +132,15 @@ namespace QuantLib
 
         Real strike = payoff->strike();
 
-        Real variance1 = process1_->blackVolatility()->blackVariance(exercise->lastDate(), strike);
-        Real variance2 = process2_->blackVolatility()->blackVariance(exercise->lastDate(), strike);
+        // Each volatility and dividend curve from its own reference date, with none of it before it starts (#555).
+        Real variance1 = detail::blackVarianceOnClock(process1_->blackVolatility(), exercise->lastDate(), strike);
+        Real variance2 = detail::blackVarianceOnClock(process2_->blackVolatility(), exercise->lastDate(), strike);
 
         DiscountFactor riskFreeDiscount = process1_->riskFreeRate()->discount(exercise->lastDate());
 
         // cannot handle non zero dividends, so don't believe this...
-        DiscountFactor dividendDiscount1 = process1_->dividendYield()->discount(exercise->lastDate());
-        DiscountFactor dividendDiscount2 = process2_->dividendYield()->discount(exercise->lastDate());
+        DiscountFactor dividendDiscount1 = detail::discountOnClock(process1_->dividendYield(), exercise->lastDate());
+        DiscountFactor dividendDiscount2 = detail::discountOnClock(process2_->dividendYield(), exercise->lastDate());
 
         Real forward1 = process1_->stateVariable()->value() * dividendDiscount1 / riskFreeDiscount;
         Real forward2 = process2_->stateVariable()->value() * dividendDiscount2 / riskFreeDiscount;

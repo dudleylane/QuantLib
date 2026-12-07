@@ -24,6 +24,7 @@
 #include <ql/instruments/basketoption.hpp>
 #include <ql/payoff.hpp>
 #include <ql/pricingengines/basket/choibasketengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/analyticdividendeuropeanengine.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
 #include <ql/pricingengines/vanilla/cashdividendeuropeanengine.hpp>
@@ -104,12 +105,13 @@ namespace QuantLib
         // Each underlying's volatility, its variance over maturity, is per year of maturity's day counter, the
         // risk-free curve's, and counts on it (#468) from the settlement date, where maturity starts, whatever the
         // volatility's own reference date: the variance is the volatility's by date, with none of it before that
-        // (#518).
+        // (#518). The dividend curve and the volatility are read through the helpers, which hold either at no rate and
+        // no variance before it starts (#555).
         std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>> processes;
         for (const auto& div : underlyings)
         {
             const Rate r_mod = std::log(rTS->discount(div->date())) / maturity;
-            const Rate q_mod = std::log(qTS->discount(div->date())) / maturity;
+            const Rate q_mod = std::log(detail::discountOnClock(qTS, div->date())) / maturity;
 
             processes.emplace_back(ext::make_shared<GeneralizedBlackScholesProcess>(
                 Handle<Quote>(ext::make_shared<SimpleQuote>(div->amount())),
@@ -118,14 +120,14 @@ namespace QuantLib
                 zeroRateTS,
                 Handle<BlackVolTermStructure>(ext::make_shared<BlackConstantVol>(
                     settlementDate, volTS->calendar(),
-                    Handle<Quote>(
-                        ext::make_shared<SimpleQuote>(std::sqrt(volTS->blackVariance(div->date(), strike) / maturity))),
+                    Handle<Quote>(ext::make_shared<SimpleQuote>(
+                        std::sqrt(detail::blackVarianceOnClock(volTS, div->date(), strike) / maturity))),
                     rTS->dayCounter()))));
         }
 
         Array v(underlyings.size());
         for (Size i = 0; i < underlyings.size(); ++i)
-            v[i] = volTS->blackVariance(underlyings[i]->date(), strike);
+            v[i] = detail::blackVarianceOnClock(volTS, underlyings[i]->date(), strike);
 
         Matrix rho(underlyings.size(), underlyings.size());
         for (Size i = 0; i < underlyings.size(); ++i)
@@ -145,20 +147,22 @@ namespace QuantLib
 
         basketOption.setPricingEngine(ext::make_shared<ChoiBasketEngine>(processes, rho, 10, 2000, false, true));
 
+        const DiscountFactor dividendDiscount = detail::discountOnClock(qTS, maturityDate);
         if (payoff->optionType() == Option::Call)
-            results_.value = basketOption.NPV() * qTS->discount(maturityDate);
+            results_.value = basketOption.NPV() * dividendDiscount;
         else
         {
             const Real divDiscounted = std::accumulate(
                 dividends.begin(), dividends.end(), Real(0),
                 [&rTS, &qTS](Real acc, const ext::shared_ptr<Dividend>& div) -> Real
-                { return acc + div->amount() * rTS->discount(div->date()) / qTS->discount(div->date()); });
+                {
+                    return acc + div->amount() * rTS->discount(div->date()) / detail::discountOnClock(qTS, div->date());
+                });
 
-            const Real fwd =
-                (process_->x0() - divDiscounted) * qTS->discount(maturityDate) / rTS->discount(maturityDate);
+            const Real fwd = (process_->x0() - divDiscounted) * dividendDiscount / rTS->discount(maturityDate);
 
-            results_.value = basketOption.NPV() * qTS->discount(maturityDate) -
-                             (fwd - payoff->strike()) * rTS->discount(maturityDate);
+            results_.value =
+                basketOption.NPV() * dividendDiscount - (fwd - payoff->strike()) * rTS->discount(maturityDate);
         }
     }
 }

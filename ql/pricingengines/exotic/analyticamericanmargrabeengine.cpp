@@ -19,6 +19,7 @@
 
 #include <ql/exercise.hpp>
 #include <ql/pricingengines/exotic/analyticamericanmargrabeengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/bjerksundstenslandengine.hpp>
 #include <ql/quotes/simplequote.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
@@ -65,18 +66,19 @@ namespace QuantLib
 
         ext::shared_ptr<StrikedTypePayoff> payoff(new PlainVanillaPayoff(Option::Call, arguments_.Q2 * s2));
 
-        DiscountFactor dividendDiscount1 = process1_->dividendYield()->discount(exercise->lastDate());
+        // Each dividend curve and volatility from its own reference date, with none of it before it starts (#555).
+        DiscountFactor dividendDiscount1 = detail::discountOnClock(process1_->dividendYield(), exercise->lastDate());
         Rate q1 = -std::log(dividendDiscount1) / t;
 
-        DiscountFactor dividendDiscount2 = process2_->dividendYield()->discount(exercise->lastDate());
+        DiscountFactor dividendDiscount2 = detail::discountOnClock(process2_->dividendYield(), exercise->lastDate());
         Rate q2 = -std::log(dividendDiscount2) / t;
 
         ext::shared_ptr<YieldTermStructure> qTS(new FlatForward(today, q1, rfdc));
 
         ext::shared_ptr<YieldTermStructure> rTS(new FlatForward(today, q2, rfdc));
 
-        Real variance1 = process1_->blackVolatility()->blackVariance(exercise->lastDate(), s1);
-        Real variance2 = process2_->blackVolatility()->blackVariance(exercise->lastDate(), s2);
+        Real variance1 = detail::blackVarianceOnClock(process1_->blackVolatility(), exercise->lastDate(), s1);
+        Real variance2 = detail::blackVarianceOnClock(process2_->blackVolatility(), exercise->lastDate(), s2);
         Real variance = variance1 + variance2 - 2 * rho_ * std::sqrt(variance1) * std::sqrt(variance2);
         Volatility volatility = std::sqrt(variance / t);
 
