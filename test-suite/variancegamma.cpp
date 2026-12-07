@@ -257,21 +257,26 @@ void checkAgainstTheIntegral(const DayCounter& dayCounter,
                     << ":\n    call less put: " << npv[0] - npv[1] << "\n    forward:       " << forward);
 }
 
-// The engine's price of one payoff against the integral, to the engine's default absolute accuracy: spot 100, flat
-// rates of 5 % and 2 % on Actual365Fixed.
-void checkPayoffAgainstTheIntegral(
-    const ext::shared_ptr<StrikedTypePayoff>& payoff, Real sigma, Real nu, Real theta, Integer days, Real expected)
+// The engine's price of one payoff against the integral, to the absolute accuracy the engine is given, by default its
+// default: spot 100, flat rates of 5 % and 2 % on Actual365Fixed.
+void checkPayoffAgainstTheIntegral(const ext::shared_ptr<StrikedTypePayoff>& payoff,
+                                   Real sigma,
+                                   Real nu,
+                                   Real theta,
+                                   Integer days,
+                                   Real expected,
+                                   Real accuracy = 1e-5)
 {
     const Date today = Settings::instance().evaluationDate();
     const DayCounter dayCounter = Actual365Fixed();
-    const Real tolerance = 1e-5; // the engine's default absolute accuracy
+    const Real tolerance = accuracy;
     const Handle<YieldTermStructure> riskFree(ext::make_shared<FlatForward>(today, 0.05, dayCounter));
     const Handle<YieldTermStructure> dividend(ext::make_shared<FlatForward>(today, 0.02, dayCounter));
     const auto process = ext::make_shared<VarianceGammaProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
                                                                 dividend, riskFree, sigma, nu, theta);
     const Date expiry = today + days;
     EuropeanOption option(payoff, ext::make_shared<EuropeanExercise>(expiry));
-    option.setPricingEngine(ext::make_shared<VarianceGammaEngine>(process));
+    option.setPricingEngine(ext::make_shared<VarianceGammaEngine>(process, accuracy));
     const Real calculated = option.NPV();
     if (std::fabs(calculated - expected) > tolerance)
         BOOST_ERROR(std::setprecision(12)
@@ -535,6 +540,44 @@ BOOST_AUTO_TEST_CASE(testCallsBeyondTheSearchStart)
                                   98.0198673287);
     checkPayoffAgainstTheIntegral(ext::make_shared<GapPayoff>(Option::Call, 100.0, 90.0), 0.20, 0.01, 99.48, 30,
                                   99.8357514684);
+}
+
+BOOST_AUTO_TEST_CASE(testNarrowPartsOfTheIntegrand)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma engine where its integrand has narrow parts...");
+
+    // The engine's integrands have up to three narrow parts: the gamma pdf around t, a call's asset part around
+    // t / (1 - nu (theta + sigma^2/2)), and the step where the forward crosses the strike.  An adaptive rule can accept
+    // a panel that holds one or two of them with its value several times its tolerance off, and the engine cuts its
+    // ranges at them.  Over the window from t/nu = 10, until #593 the engine priced the call struck at 50 a month out
+    // at nu 0.001 (t/nu 82.2) 5.24 times its accuracy too high and the put struck at 200 ten years out at nu 0.2 1.07
+    // times; cut only at the two means, the gap call a month out at nu 0.005 is 4.82 times off, and cut without t, the
+    // call struck at 100 at nu 0.001 and nu (theta + sigma^2/2) = -1 2.67 times.  Above x = 0.1 below t/nu = 10, until
+    // #591 the engine priced the gap call struck at 50 a year out at nu 0.2 1.88 times its accuracy too high; cut only
+    // at the two means, the gap call a month out at nu 0.01 is 3.36 times off, cut without the call's mean the
+    // asset-or-nothing call 129 times, and at minimum depths of 0 and 1 on each piece the call at nu 0.0085 1.83 times.
+    // The expected values are the engine's own integral, as in testForwardsOutOfRange, the calls' parts at 1e-12 below
+    // t/nu = 10; by parity, from the puts, the calls' agree to 8.5e-14.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+
+    // over the window from t/nu = 10
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Call, 50.0), 0.20, 0.001, 199.98, 30,
+                                  78.0854948469, 0.1);
+    checkPayoffAgainstTheIntegral(ext::make_shared<GapPayoff>(Option::Call, 50.0, 45.0), 0.20, 0.005, 179.98, 30,
+                                  99.8351993442);
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Put, 200.0), 0.20, 0.2, -5.02, 3652,
+                                  119.828763641, 0.1);
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), 0.20, 0.001, -1000.02, 30,
+                                  99.6606191070);
+    // above x = 0.1, below t/nu = 10
+    checkPayoffAgainstTheIntegral(ext::make_shared<GapPayoff>(Option::Call, 50.0, 45.0), 0.20, 0.2, 4.48, 365,
+                                  96.9485766870, 0.1);
+    checkPayoffAgainstTheIntegral(ext::make_shared<GapPayoff>(Option::Call, 50.0, 45.0), 0.20, 0.01, 89.98, 30,
+                                  99.7131641897, 0.001);
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Call, 200.0), 0.20, 0.0085,
+                                  105.86235294117647, 30, 99.7617800687);
+    checkPayoffAgainstTheIntegral(ext::make_shared<AssetOrNothingPayoff>(Option::Call, 200.0), 0.20, 0.04, 22.48, 30,
+                                  88.5702790797, 0.001);
 }
 
 BOOST_AUTO_TEST_CASE(testRefusesInvalidInputs)
