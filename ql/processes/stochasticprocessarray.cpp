@@ -53,26 +53,42 @@ namespace QuantLib
         return tmp;
     }
 
+    void StochasticProcessArray::updateClocks() const
+    {
+        clocks_.assign(processes_.size(), detail::ClockMap());
+        instantClocks_.assign(processes_.size(), detail::ClockMap());
+        const auto first = ext::dynamic_pointer_cast<GeneralizedBlackScholesProcess>(processes_[0]);
+        if (first && !first->riskFreeRate().empty())
+        {
+            const DayCounter dayCounter = first->riskFreeRate()->dayCounter();
+            const Date reference = first->riskFreeRate()->referenceDate();
+            for (Size j = 1; j < processes_.size(); ++j)
+            {
+                const auto process = ext::dynamic_pointer_cast<GeneralizedBlackScholesProcess>(processes_[j]);
+                if (process && !process->riskFreeRate().empty())
+                {
+                    const Handle<YieldTermStructure>& riskFree = process->riskFreeRate();
+                    clocks_[j] =
+                        detail::ClockMap(dayCounter, reference, riskFree->dayCounter(), riskFree->referenceDate());
+                    instantClocks_[j] = detail::ClockMap(dayCounter, reference, riskFree->dayCounter(), reference);
+                }
+            }
+        }
+        clocksUpdated_ = true;
+    }
+
     const detail::ClockMap& StochasticProcessArray::clock(Size i) const
     {
         if (!clocksUpdated_)
-        {
-            clocks_.assign(processes_.size(), detail::ClockMap());
-            const auto first = ext::dynamic_pointer_cast<GeneralizedBlackScholesProcess>(processes_[0]);
-            if (first && !first->riskFreeRate().empty())
-            {
-                for (Size j = 1; j < processes_.size(); ++j)
-                {
-                    const auto process = ext::dynamic_pointer_cast<GeneralizedBlackScholesProcess>(processes_[j]);
-                    if (process && !process->riskFreeRate().empty())
-                        clocks_[j] = detail::ClockMap(first->riskFreeRate()->dayCounter(),
-                                                      first->riskFreeRate()->referenceDate(),
-                                                      process->riskFreeRate()->dayCounter());
-                }
-            }
-            clocksUpdated_ = true;
-        }
+            updateClocks();
         return clocks_[i];
+    }
+
+    const detail::ClockMap& StochasticProcessArray::instantClock(Size i) const
+    {
+        if (!clocksUpdated_)
+            updateClocks();
+        return instantClocks_[i];
     }
 
     void StochasticProcessArray::update()
@@ -86,8 +102,9 @@ namespace QuantLib
         Array tmp(size());
         for (Size i = 0; i < size(); ++i)
         {
-            // an instantaneous read: mapped only where the map's slope is constant within each calendar year (#520)
-            const detail::ClockMap& c = clock(i);
+            // an instantaneous read: mapped only where the map's slope is constant within each calendar year (#520),
+            // from the first process's reference date (#569)
+            const detail::ClockMap& c = instantClock(i);
             if (!c.hasEvenSlope())
                 tmp[i] = processes_[i]->drift(t, x[i]);
             else
@@ -101,7 +118,7 @@ namespace QuantLib
         Matrix tmp = sqrtCorrelation_;
         for (Size i = 0; i < size(); ++i)
         {
-            const detail::ClockMap& c = clock(i);
+            const detail::ClockMap& c = instantClock(i);
             Real sigma = !c.hasEvenSlope() ? processes_[i]->diffusion(t, x[i]) :
                                              processes_[i]->diffusion(c(t), x[i]) * std::sqrt(c.slope(t));
             std::transform(tmp.row_begin(i), tmp.row_end(i), tmp.row_begin(i),

@@ -32,6 +32,7 @@
 #include <ql/time/daycounters/actual365fixed.hpp>
 #include <ql/time/daycounters/actual366.hpp>
 #include <ql/time/daycounters/actualactual.hpp>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -69,10 +70,10 @@ namespace QuantLib
             }
         }
 
-        ClockMap::ClockMap(const DayCounter& from, const Date& reference, DayCounter to)
-        : reference_(reference), from_(from), to_(std::move(to))
+        ClockMap::ClockMap(const DayCounter& from, const Date& reference, DayCounter to, const Date& start)
+        : reference_(reference), start_(std::max(reference, start)), from_(from), to_(std::move(to))
         {
-            if (from_.empty() || to_.empty() || from_ == to_)
+            if (from_.empty() || to_.empty() || (from_ == to_ && start_ == reference_))
                 return;
             Real daysPerYear;
             if (!countsDaysEvenly(from_, daysPerYear))
@@ -127,15 +128,23 @@ namespace QuantLib
             return {reference_ + static_cast<Date::serial_type>(before), days - before};
         }
 
+        Time ClockMap::otherTime(const Date& d) const
+        {
+            // a structure that starts later has run nothing before its start (#559)
+            if (start_ > reference_ && d < start_)
+                return 0.0;
+            return to_.yearFraction(start_, d);
+        }
+
         Time ClockMap::operator()(Time t) const
         {
             if (kind_ == Identity)
                 return t;
             const auto [d, fraction] = date(t);
-            const Time s = to_.yearFraction(reference_, d);
+            const Time s = otherTime(d);
             if (fraction == 0.0)
                 return s;
-            return s + fraction * (to_.yearFraction(reference_, d + 1) - s);
+            return s + fraction * (otherTime(d + 1) - s);
         }
 
         Real ClockMap::slope(Time t) const
@@ -143,7 +152,7 @@ namespace QuantLib
             if (kind_ == Identity)
                 return 1.0;
             const Date d = date(t).first;
-            return (to_.yearFraction(reference_, d + 1) - to_.yearFraction(reference_, d)) /
+            return (otherTime(d + 1) - otherTime(d)) /
                    (from_.yearFraction(reference_, d + 1) - from_.yearFraction(reference_, d));
         }
 
@@ -203,18 +212,24 @@ namespace QuantLib
         // we could be more anticipatory if we know the right dt
         // for which the drift will be used
         Time t1 = t + 0.0001;
-        // an instantaneous read: mapped only where the map's slope is constant within each calendar year (#520)
-        if (!dividendClock().hasEvenSlope())
+        // an instantaneous read: mapped only where the map's slope is constant within each calendar year (#520),
+        // from the risk-free curve's reference date (#569)
+        if (!clocksUpdated_)
+            updateClocks();
+        if (!dividendInstantClock_.hasEvenSlope())
             return riskFreeRate_->forwardRate(t, t1, Continuous, NoFrequency, true).rate() -
                    dividendYield_->forwardRate(t, t1, Continuous, NoFrequency, true).rate() - 0.5 * sigma * sigma;
         return riskFreeRate_->forwardRate(t, t1, Continuous, NoFrequency, true).rate() -
-               dividendLogGrowth(t, t1) / (t1 - t) - 0.5 * sigma * sigma;
+               dividendLogGrowth(dividendInstantClock_, t, t1) / (t1 - t) - 0.5 * sigma * sigma;
     }
 
     Real GeneralizedBlackScholesProcess::diffusion(Time t, Real x) const
     {
-        // an instantaneous read: mapped only where the map's slope is constant within each calendar year (#520)
-        const detail::ClockMap& clock = localVolClock();
+        // an instantaneous read: mapped only where the map's slope is constant within each calendar year (#520),
+        // from the risk-free curve's reference date (#569)
+        if (!clocksUpdated_)
+            updateClocks();
+        const detail::ClockMap& clock = localVolInstantClock_;
         if (!clock.hasEvenSlope())
             return localVolatility()->localVol(t, x, true);
         // the local volatility at the date's time on its own day counter, per year of the risk-free curve's
@@ -237,7 +252,7 @@ namespace QuantLib
                        std::exp(dt * (riskFreeRate_->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate() -
                                       dividendYield_->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate()));
             return x0 * std::exp(dt * riskFreeRate_->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate() -
-                                 dividendLogGrowth(t0, t0 + dt));
+                                 dividendLogGrowth(dividendClock(), t0, t0 + dt));
         }
         else
         {
@@ -292,7 +307,7 @@ namespace QuantLib
                         0.5 * var;
             else
                 drift = riskFreeRate_->forwardRate(t0, t0 + dt, Continuous, NoFrequency, true).rate() * dt -
-                        dividendLogGrowth(t0, t0 + dt) - 0.5 * var;
+                        dividendLogGrowth(dividendClock(), t0, t0 + dt) - 0.5 * var;
             return apply(x0, std::sqrt(var) * dw + drift);
         }
         else
@@ -316,20 +331,34 @@ namespace QuantLib
         // An empty handle, which the reads would refuse anyway, keeps the identity, so that a read that doesn't
         // need a structure doesn't fail on it.
         dividendClock_ = volatilityClock_ = localVolClock_ = detail::ClockMap();
+        dividendInstantClock_ = localVolInstantClock_ = detail::ClockMap();
         if (!riskFreeRate_.empty())
         {
+            // Over a span, a structure that starts after the risk-free curve is read from its own reference date
+            // (#559); at an instant, every structure is read from the risk-free curve's (#569).
             const DayCounter riskFreeDayCounter = riskFreeRate_->dayCounter();
             const Date reference = riskFreeRate_->referenceDate();
             if (!dividendYield_.empty())
-                dividendClock_ = detail::ClockMap(riskFreeDayCounter, reference, dividendYield_->dayCounter());
+            {
+                const DayCounter dayCounter = dividendYield_->dayCounter();
+                dividendClock_ =
+                    detail::ClockMap(riskFreeDayCounter, reference, dayCounter, dividendYield_->referenceDate());
+                dividendInstantClock_ = detail::ClockMap(riskFreeDayCounter, reference, dayCounter, reference);
+            }
             if (!blackVolatility_.empty())
-                volatilityClock_ = detail::ClockMap(riskFreeDayCounter, reference, blackVolatility_->dayCounter());
+                volatilityClock_ = detail::ClockMap(riskFreeDayCounter, reference, blackVolatility_->dayCounter(),
+                                                    blackVolatility_->referenceDate());
             // the local volatility passed to the constructor, or the one derived from the Black volatility
             if (hasExternalLocalVol_ || !blackVolatility_.empty())
             {
                 const Handle<LocalVolTermStructure>& localVol = localVolatility();
                 if (!localVol.empty())
-                    localVolClock_ = detail::ClockMap(riskFreeDayCounter, reference, localVol->dayCounter());
+                {
+                    const DayCounter dayCounter = localVol->dayCounter();
+                    localVolClock_ =
+                        detail::ClockMap(riskFreeDayCounter, reference, dayCounter, localVol->referenceDate());
+                    localVolInstantClock_ = detail::ClockMap(riskFreeDayCounter, reference, dayCounter, reference);
+                }
             }
         }
         clocksUpdated_ = true;
@@ -356,9 +385,8 @@ namespace QuantLib
         return localVolClock_;
     }
 
-    Real GeneralizedBlackScholesProcess::dividendLogGrowth(Time t1, Time t2) const
+    Real GeneralizedBlackScholesProcess::dividendLogGrowth(const detail::ClockMap& clock, Time t1, Time t2) const
     {
-        const detail::ClockMap& clock = dividendClock();
         return std::log(dividendYield_->discount(clock(t1), true) / dividendYield_->discount(clock(t2), true));
     }
 

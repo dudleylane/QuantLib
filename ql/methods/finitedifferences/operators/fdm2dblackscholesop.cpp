@@ -46,8 +46,10 @@ namespace QuantLib
       x_((localVol) ? Array(Exp(mesher->locations(0))) : Array()),
       y_((localVol) ? Array(Exp(mesher->locations(1))) : Array()),
 
-      riskFreeClock2_(
-          p1->riskFreeRate()->dayCounter(), p1->riskFreeRate()->referenceDate(), p2->riskFreeRate()->dayCounter()),
+      riskFreeClock2_(p1->riskFreeRate()->dayCounter(),
+                      p1->riskFreeRate()->referenceDate(),
+                      p2->riskFreeRate()->dayCounter(),
+                      p2->riskFreeRate()->referenceDate()),
 
       opX_(mesher, p1, p1->x0(), localVol, illegalLocalVolOverwrite, 0),
       opY_(mesher, p2, p2->x0(), localVol, illegalLocalVolOverwrite, 1, nullptr, riskFreeClock2_),

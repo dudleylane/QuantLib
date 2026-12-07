@@ -34,11 +34,12 @@ namespace QuantLib
 
     //! %Array of correlated 1-D stochastic processes
     /*! The array's time is the first process's, as time() gives it.  A Black-Scholes process whose risk-free curve
-        counts days otherwise than the first one's is passed its own time of the same date, from the first one's
-        reference date, as detail::ClockMap maps it where the first risk-free day counter has an inverse (#520): its
-        reads over a span between the dates of the span's ends, and its drift and diffusion, per unit of the array's
-        time, only where the map's slope is constant within each calendar year.  Every other process is passed the
-        array's time.
+        counts days otherwise than the first one's, or starts later, is passed its own time of the same date, as
+        detail::ClockMap maps it where the first risk-free day counter has an inverse (#520): for its reads over a
+        span, between the dates of the span's ends, from its risk-free curve's reference date where that is the
+        later, with none of the span before it (#559), and from the first one's otherwise; for its drift and
+        diffusion, per unit of the array's time, from the first one's reference date, only where the map's slope is
+        constant within each calendar year (#569).  Every other process is passed the array's time.
 
         \ingroup processes
     */
@@ -73,10 +74,13 @@ namespace QuantLib
         Matrix sqrtCorrelation_;
 
       private:
-        // each process's time of the date of a time of the array's, built on first use after each update (#520)
-        mutable std::vector<detail::ClockMap> clocks_;
+        // each process's time of the date of a time of the array's, built on first use after each update (#520):
+        // for the reads over a span and, from the first process's reference date, for those at an instant (#559)
+        mutable std::vector<detail::ClockMap> clocks_, instantClocks_;
         mutable bool clocksUpdated_ = false;
+        void updateClocks() const;
         const detail::ClockMap& clock(Size i) const;
+        const detail::ClockMap& instantClock(Size i) const;
     };
 
 }
