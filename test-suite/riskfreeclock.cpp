@@ -3333,6 +3333,151 @@ BOOST_AUTO_TEST_CASE(testSimpleChooserOnStructuresThatStartLater)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testSimpleChooserOnStructuresThatStartBeforeTheRiskFreeCurveOrToday)
+{
+    BOOST_TEST_MESSAGE("Testing the simple chooser on structures that start before the risk-free curve or before "
+                       "today...");
+
+    // The engine timed the option from the evaluation date (#556).  Where the dividend curve and the volatility start
+    // two days before the risk-free curve, it took the curve's rate over a span two days longer than the curve's own:
+    // at no volatility 0.91 % apart from the market with every structure from today and no risk-free rate over the
+    // first two days, which it now prices alike, chosen before the risk-free curve starts too.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const Date today = Settings::instance().evaluationDate();
+    for (Integer days : {1, 2, 3, 182})
+    {
+        const ClockPricer chooser = [=](const ClockProcess& process)
+        {
+            SimpleChooserOption option(today + days, 100.0, clockExercise(365));
+            option.setPricingEngine(ext::make_shared<AnalyticSimpleChooserEngine>(process));
+            return option.NPV();
+        };
+        for (Volatility vol : {0.20, 0.0})
+            checkWhereTheRiskFreeCurveStartsLater("simple chooser chosen in " + std::to_string(days) + " days", chooser,
+                                                  vol);
+    }
+
+    // A dividend curve and a volatility that start two days after the risk-free curve have none of their rate or
+    // variance before then, as on the market with every structure from today and none over the first two days.
+    const auto market = [&](bool fromToday)
+    {
+        const Date far = today + 3 * 365;
+        Handle<YieldTermStructure> dividends;
+        Handle<BlackVolTermStructure> volatility;
+        if (fromToday)
+        {
+            dividends = Handle<YieldTermStructure>(ext::make_shared<ForwardCurve>(
+                std::vector<Date>{today, today + 2, far}, std::vector<Rate>{0.0, 0.0, 0.02}, Actual365Fixed()));
+            const Real fromStart = Actual365Fixed().yearFraction(today + 2, far);
+            const Real fromTodayToFar = Actual365Fixed().yearFraction(today, far);
+            volatility = Handle<BlackVolTermStructure>(ext::make_shared<BlackVarianceCurve>(
+                today, std::vector<Date>{today + 2, far},
+                std::vector<Volatility>{0.0, 0.20 * std::sqrt(fromStart / fromTodayToFar)}, Actual365Fixed()));
+        }
+        else
+        {
+            dividends = Handle<YieldTermStructure>(
+                ext::make_shared<FlatForward>(today + 2, 0.02, Actual365Fixed(), Continuous));
+            volatility = Handle<BlackVolTermStructure>(
+                ext::make_shared<BlackConstantVol>(today + 2, NullCalendar(), 0.20, Actual365Fixed()));
+        }
+        return ext::make_shared<GeneralizedBlackScholesProcess>(
+            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), dividends,
+            Handle<YieldTermStructure>(ext::make_shared<FlatForward>(today, 0.05, Actual365Fixed(), Continuous)),
+            volatility);
+    };
+    for (Integer days : {1, 2, 3, 182})
+    {
+        BOOST_TEST_CONTEXT("simple chooser chosen in " << days
+                                                       << " days, the dividend curve and the volatility from "
+                                                          "two days on")
+        {
+            const auto price = [&](const ClockProcess& process)
+            {
+                SimpleChooserOption option(today + days, 100.0, clockExercise(365));
+                option.setPricingEngine(ext::make_shared<AnalyticSimpleChooserEngine>(process));
+                return option.NPV();
+            };
+            try
+            {
+                checkClockClose(price(market(false)), price(market(true)));
+            }
+            catch (std::exception& e)
+            {
+                BOOST_ERROR(e.what());
+            }
+        }
+    }
+
+    // A dividend curve and a volatility that start after the expiry hold none of their rate or variance over the
+    // option's life, which is then the one on no dividend yield and no volatility.
+    const auto fromAfterTheExpiry = [&](bool none)
+    {
+        const Date start = today + 400;
+        return ext::make_shared<GeneralizedBlackScholesProcess>(
+            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
+            Handle<YieldTermStructure>(
+                ext::make_shared<FlatForward>(none ? today : start, none ? 0.0 : 0.02, Actual365Fixed(), Continuous)),
+            Handle<YieldTermStructure>(ext::make_shared<FlatForward>(today, 0.05, Actual365Fixed(), Continuous)),
+            Handle<BlackVolTermStructure>(ext::make_shared<BlackConstantVol>(none ? today : start, NullCalendar(),
+                                                                             none ? 0.0 : 0.20, Actual365Fixed())));
+    };
+    for (Integer days : {1, 182})
+    {
+        BOOST_TEST_CONTEXT("simple chooser chosen in " << days
+                                                       << " days, the dividend curve and the volatility from "
+                                                          "after the expiry")
+        {
+            const auto price = [&](const ClockProcess& process)
+            {
+                SimpleChooserOption option(today + days, 100.0, clockExercise(365));
+                option.setPricingEngine(ext::make_shared<AnalyticSimpleChooserEngine>(process));
+                return option.NPV();
+            };
+            try
+            {
+                checkClockClose(price(fromAfterTheExpiry(false)), price(fromAfterTheExpiry(true)));
+            }
+            catch (std::exception& e)
+            {
+                BOOST_ERROR(e.what());
+            }
+        }
+    }
+
+    // And where every structure starts two days before the evaluation date, it left out the two days that
+    // AnalyticEuropeanEngine counts, and missed put-call parity against it by 6.2e-2 and 5.0e-2.
+    Settings::instance().evaluationDate() = Date(12, November, 2026);
+    const Date curveDate(10, November, 2026);
+    const ClockProcess earlier = ext::make_shared<GeneralizedBlackScholesProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
+        Handle<YieldTermStructure>(ext::make_shared<FlatForward>(curveDate, 0.02, Actual365Fixed(), Continuous)),
+        Handle<YieldTermStructure>(ext::make_shared<FlatForward>(curveDate, 0.05, Actual365Fixed(), Continuous)),
+        Handle<BlackVolTermStructure>(
+            ext::make_shared<BlackConstantVol>(curveDate, NullCalendar(), 0.20, Actual365Fixed())));
+    const Date expiry(10, November, 2027);
+    const auto european = [&](Option::Type type, Real strike, const Date& exercise)
+    {
+        EuropeanOption option(clockPayoff(type, strike), ext::make_shared<EuropeanExercise>(exercise));
+        option.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(earlier));
+        return option.NPV();
+    };
+    for (const Date& choosing : {Date(10, February, 2027), Date(11, May, 2027)})
+    {
+        BOOST_TEST_CONTEXT("simple chooser chosen on " << choosing << ", every structure from two days before today")
+        {
+            SimpleChooserOption option(choosing, 100.0, ext::make_shared<EuropeanExercise>(expiry));
+            option.setPricingEngine(ext::make_shared<AnalyticSimpleChooserEngine>(earlier));
+            const DiscountFactor riskFree =
+                earlier->riskFreeRate()->discount(expiry) / earlier->riskFreeRate()->discount(choosing);
+            const DiscountFactor dividend =
+                earlier->dividendYield()->discount(expiry) / earlier->dividendYield()->discount(choosing);
+            checkClockClose(option.NPV(), european(Option::Call, 100.0, expiry) +
+                                              dividend * european(Option::Put, 100.0 * riskFree / dividend, choosing));
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testPerturbativeBarrierEngineOnStructuresThatStartLater)
 {
     BOOST_TEST_MESSAGE("Testing the perturbative barrier engine on a dividend curve and a volatility that start "

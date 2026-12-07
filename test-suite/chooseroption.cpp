@@ -20,13 +20,19 @@
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
 #include <ql/instruments/complexchooseroption.hpp>
+#include <ql/instruments/europeanoption.hpp>
 #include <ql/instruments/simplechooseroption.hpp>
 #include <ql/pricingengines/blackformula.hpp>
 #include <ql/pricingengines/exotic/analyticcomplexchooserengine.hpp>
 #include <ql/pricingengines/exotic/analyticsimplechooserengine.hpp>
+#include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
+#include <ql/quotes/simplequote.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
 #include <ql/termstructures/volatility/equityfx/blackvariancecurve.hpp>
+#include <ql/termstructures/volatility/equityfx/blackvariancesurface.hpp>
+#include <ql/termstructures/yield/flatforward.hpp>
 #include <ql/termstructures/yield/zerocurve.hpp>
+#include <ql/time/calendars/nullcalendar.hpp>
 #include <ql/time/daycounters/actual360.hpp>
 #include <ql/utilities/dataformatters.hpp>
 #include <algorithm>
@@ -430,6 +436,94 @@ BOOST_AUTO_TEST_CASE(testComplexChooserWithNoVarianceBeforeChoosing)
                               1e-12);
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(testSimpleChooserOnAVolatilityTermStructure)
+{
+    BOOST_TEST_MESSAGE("Testing the analytic simple chooser on a volatility term structure and on a smile...");
+
+    // On the choosing date the holder takes the better of the call and the put, so by put-call parity the option is
+    // the call to the expiry plus the dividend curve's discount from the choosing date to the expiry times a put
+    // expiring on the choosing date, struck at the strike times the risk-free curve's discount over that span divided
+    // by the dividend curve's: exactly, with deterministic rates, whatever the volatility.  The engine took the
+    // expiry's volatility over the span to the choosing date as well (#554): with no variance for the first 30 days and
+    // 20 % a year after them, chosen in 30 days, it was 10.9 % above this, and with none for 60 days, chosen in 90,
+    // 12.3 %.  On the smile, where the put's variance is read at the put's own strike, it was up to 5.4 % above.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const Date today = Settings::instance().evaluationDate();
+    const DayCounter dayCounter = Actual365Fixed();
+    const Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0));
+    const Handle<YieldTermStructure> riskFree(ext::make_shared<FlatForward>(today, 0.05, dayCounter, Continuous));
+    const Handle<YieldTermStructure> dividends(ext::make_shared<FlatForward>(today, 0.02, dayCounter, Continuous));
+    const Date expiry = today + 365;
+    const Real tolerance = 1.0e-12;
+
+    const auto european = [](const ext::shared_ptr<GeneralizedBlackScholesProcess>& process, Option::Type type,
+                             Real strike, const Date& exercise)
+    {
+        EuropeanOption option(ext::make_shared<PlainVanillaPayoff>(type, strike),
+                              ext::make_shared<EuropeanExercise>(exercise));
+        option.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+        return option.NPV();
+    };
+    const auto check = [&](const Handle<BlackVolTermStructure>& volatility, Integer choosingDays, Real strike)
+    {
+        const auto process = ext::make_shared<GeneralizedBlackScholesProcess>(spot, dividends, riskFree, volatility);
+        const Date choosing = today + choosingDays;
+        SimpleChooserOption option(choosing, strike, ext::make_shared<EuropeanExercise>(expiry));
+        option.setPricingEngine(ext::make_shared<AnalyticSimpleChooserEngine>(process));
+        const DiscountFactor r = riskFree->discount(expiry) / riskFree->discount(choosing);
+        const DiscountFactor q = dividends->discount(expiry) / dividends->discount(choosing);
+        const Real expected = european(process, Option::Call, strike, expiry) +
+                              q * european(process, Option::Put, strike * r / q, choosing);
+        BOOST_CHECK_SMALL(option.NPV() - expected, tolerance * expected);
+    };
+
+    // no variance for the first days, and 20 % a year after them
+    for (Integer days : {2, 30, 60})
+    {
+        const Date far = today + 3 * 365;
+        const Real fromStart = dayCounter.yearFraction(today + days, far);
+        const Real fromToday = dayCounter.yearFraction(today, far);
+        const Handle<BlackVolTermStructure> volatility(ext::make_shared<BlackVarianceCurve>(
+            today, std::vector<Date>{today + days, far},
+            std::vector<Volatility>{0.0, 0.20 * std::sqrt(fromStart / fromToday)}, dayCounter));
+        for (Integer choosingDays : {30, 90, 182})
+        {
+            BOOST_TEST_CONTEXT("no variance for " << days << " days, chosen in " << choosingDays << " days")
+            {
+                check(volatility, choosingDays, 100.0);
+            }
+        }
+    }
+
+    // a skew that flattens with the expiry, on a volatility rising with it
+    const std::vector<Date> dates = {today + 30, today + 91, today + 182, today + 365, today + 730};
+    const std::vector<Real> strikes = {50.0, 70.0, 85.0, 100.0, 115.0, 130.0, 160.0};
+    Matrix vols(strikes.size(), dates.size());
+    for (Size i = 0; i < strikes.size(); ++i)
+        for (Size j = 0; j < dates.size(); ++j)
+            vols[i][j] = 0.15 + 0.02 * j + (0.25 - 0.03 * j) * (100.0 - strikes[i]) / 100.0;
+    const Handle<BlackVolTermStructure> smile(
+        ext::make_shared<BlackVarianceSurface>(today, NullCalendar(), dates, strikes, vols, dayCounter));
+    for (Integer choosingDays : {30, 91, 182, 300})
+    {
+        for (Real strike : {80.0, 100.0, 120.0})
+        {
+            BOOST_TEST_CONTEXT("on the smile, struck at " << strike << " and chosen in " << choosingDays << " days")
+            {
+                check(smile, choosingDays, strike);
+            }
+        }
+    }
+
+    // a choice made today, or before, is the call or the put, which the option doesn't say
+    const auto process = ext::make_shared<GeneralizedBlackScholesProcess>(
+        spot, dividends, riskFree,
+        Handle<BlackVolTermStructure>(ext::make_shared<BlackConstantVol>(today, NullCalendar(), 0.20, dayCounter)));
+    SimpleChooserOption chosenToday(today, 100.0, ext::make_shared<EuropeanExercise>(expiry));
+    chosenToday.setPricingEngine(ext::make_shared<AnalyticSimpleChooserEngine>(process));
+    BOOST_CHECK_THROW(chosenToday.NPV(), Error);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
