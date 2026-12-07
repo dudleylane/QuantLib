@@ -127,7 +127,8 @@ namespace QuantLib
         Real strike_, forward_, stdDev_, discount_, variance_;
         Real d_;                                 // Single d parameter for Bachelier model
         Real alpha_, beta_, DalphaDd_, DbetaDd_; // Simplified derivative names
-        Real n_d_, cum_d_;                       // Single normal distribution values
+        // cum_d_ is the probability on the option's own side of the strike: N(d) for a call, N(-d) for a put.
+        Real n_d_, cum_d_;
         Real x_, DxDs_, DxDstrike_;
         // In the money the payoff is slope_ * F_T + intercept_, and jump_ is what it pays at the strike.
         Real slope_, intercept_, DinterceptDstrike_, jump_;
@@ -144,16 +145,8 @@ namespace QuantLib
     {
         // For Bachelier model:
         // Call ITM probability: P(F > K) = N(d) where d = (F-K)/σ
-        // Put ITM probability:  P(F < K) = N(-d) = 1 - N(d) where d = (F-K)/σ
-
-        if (type_ == Option::Call)
-        {
-            return cum_d_; // N(d)
-        }
-        else
-        {
-            return 1.0 - cum_d_; // N(-d) = 1 - N(d)
-        }
+        // Put ITM probability:  P(F < K) = N(-d), which initialize() takes from -d itself
+        return cum_d_;
     }
 
     inline Real BachelierCalculator::itmAssetProbability() const

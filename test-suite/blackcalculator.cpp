@@ -859,6 +859,71 @@ BOOST_AUTO_TEST_CASE(testEnginesReportAPutsOwnInTheMoneyProbability)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testBlackCalculatorPutsFarOutOfTheMoney)
+{
+    BOOST_TEST_MESSAGE("Testing BlackCalculator on puts far out of the money...");
+
+    // #561: a put's alpha and beta were N(d1) - 1 and 1 - N(d2), and its digital puts took 1 - N(d2) and 1 - N(d1),
+    // which keep only the rounding of N(d1) and N(d2) near 1. Struck at 100 on a forward of 100 e^0.03, discounted at
+    // e^-0.05, a put was 5.8e-5 off, relatively, at a standard deviation of 0.005, below zero at 0.0036742 and 0 at
+    // 0.003; on a forward of 110 at 0.01 the put, both digital puts and the forward delta were all 0. The expected
+    // values are the formulas' in quad precision on these inputs; blackFormula and blackFormulaForwardDerivative take
+    // N(-d1) and N(-d2) themselves.
+    //
+    // Each tolerance is about ten times the largest error measured on these rows: 8.3e-12 on the values, 2.0e-13 on
+    // the digital puts and 1.8e-11 on the forward delta, whose terms in the density cancel.
+    const Real valueTolerance = 1.0e-10, digitalTolerance = 2.0e-12, deltaTolerance = 2.0e-10;
+    const Real strike = 100.0, discount = std::exp(-0.05), cash = 10.0, forward = 100.0 * std::exp(0.03);
+    struct Row
+    {
+        Real forward, stdDev, put, cashOrNothing, assetOrNothing, deltaForward;
+    };
+    const Row rows[] = {
+        {forward, 0.005, 7.5489348363741999e-11, 9.5302898954807464e-09, 9.5227409606443732e-08,
+         -9.2413014323967603e-10},
+        {forward, 0.0036742, 6.7856787541025412e-18, 1.5516854282358716e-15, 1.5510068603604613e-14,
+         -1.5051676801399043e-16},
+        {forward, 0.003, 2.165240369502546e-25, 7.3588458517414288e-23, 7.3566806113719262e-22,
+         -7.1392578410487934e-24},
+        {110.0, 0.02, 3.654813707228638e-07, 9.4146529504524499e-06, 9.3781048133801634e-05, -8.5255498303456029e-07},
+        {110.0, 0.01, 7.981051506154402e-23, 7.7730748956950821e-21, 7.765093844188927e-20, -7.0591762219899336e-22}};
+    for (const Row& row : rows)
+    {
+        const BlackCalculator put(Option::Put, strike, row.forward, row.stdDev, discount);
+        const BlackCalculator cashOrNothing(ext::make_shared<CashOrNothingPayoff>(Option::Put, strike, cash),
+                                            row.forward, row.stdDev, discount);
+        const BlackCalculator assetOrNothing(ext::make_shared<AssetOrNothingPayoff>(Option::Put, strike), row.forward,
+                                             row.stdDev, discount);
+        BOOST_TEST_CONTEXT("forward " << row.forward << ", stdDev " << row.stdDev)
+        {
+            BOOST_CHECK_CLOSE_FRACTION(put.value(), row.put, valueTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(
+                put.value(), blackFormula(Option::Put, strike, row.forward, row.stdDev, discount), valueTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(cashOrNothing.value(), row.cashOrNothing, digitalTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(assetOrNothing.value(), row.assetOrNothing, digitalTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(put.deltaForward(), row.deltaForward, deltaTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(
+                put.deltaForward(),
+                blackFormulaForwardDerivative(Option::Put, strike, row.forward, row.stdDev, discount), deltaTolerance);
+        }
+    }
+
+    // AnalyticEuropeanEngine prices through it: the second row's put, on a spot of 100 with r 5 % and q 2 % continuous
+    // on Actual/365 (Fixed) over a year, at a volatility of 0.36742 %.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dayCounter = Actual365Fixed();
+    const auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
+        Handle<YieldTermStructure>(flatRate(today, 0.02, dayCounter)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dayCounter)),
+        Handle<BlackVolTermStructure>(flatVol(today, 0.0036742, dayCounter)));
+    VanillaOption option(ext::make_shared<PlainVanillaPayoff>(Option::Put, strike),
+                         ext::make_shared<EuropeanExercise>(today + 365));
+    option.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+    BOOST_CHECK_CLOSE_FRACTION(option.NPV(), rows[1].put, valueTolerance);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()

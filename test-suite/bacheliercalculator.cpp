@@ -23,6 +23,7 @@
 #include <ql/math/distributions/normaldistribution.hpp>
 #include <ql/pricingengines/bacheliercalculator.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
+#include <ql/pricingengines/blackformula.hpp>
 #include <cmath>
 
 using namespace QuantLib;
@@ -910,6 +911,62 @@ BOOST_AUTO_TEST_CASE(testItmAssetProbability)
     BOOST_CHECK_THROW(BachelierCalculator(Option::Call, 0.0, 0.0, 20.0).itmAssetProbability(), Error);
 }
 
+BOOST_AUTO_TEST_CASE(testBachelierCalculatorPutsFarOutOfTheMoney)
+{
+    BOOST_TEST_MESSAGE("Testing BachelierCalculator on puts far out of the money...");
+
+    // #565: wherever BachelierCalculator used a put's probability, in its value, its forward delta, its digital puts
+    // and its in-the-money probability, it took it as 1 - N(d), which keeps only the rounding of N(d) near 1. Struck
+    // at 100 on a forward 8 standard deviations above, discounted at e^-0.05, a put came out as 0, and from 9 standard
+    // deviations as 84 to 147 times its value, with its cash-or-nothing put at 0 and its asset-or-nothing put below
+    // zero. The expected values are the formulas' in quad precision on these inputs; bachelierBlackFormula and
+    // bachelierBlackFormulaForwardDerivative take N(-d) itself.
+    //
+    // Each tolerance is about ten times the largest error measured on these rows: 2.6e-12 on the puts' values, and
+    // 2.0e-14 on the digital puts, on the forward delta, which is the discounted probability, and on alpha() and
+    // beta(), the coefficients of the forward and of the strike in the value less its time value.
+    const Real valueTolerance = 3.0e-11, digitalTolerance = 2.0e-13;
+    const Real strike = 100.0, discount = std::exp(-0.05), cash = 10.0;
+    struct Row
+    {
+        Real forward, stdDev, put, cashOrNothing, assetOrNothing, deltaForward;
+    };
+    const Row rows[] = {
+        {107.0, 1.0, 1.6744738989835603e-13, 1.2173953495893177e-11, 1.2157208756903341e-10, -1.2173953495893175e-12},
+        {108.0, 1.0, 7.182031768945241e-17, 5.9175607469061803e-15, 5.910378715137235e-14, -5.9175607469061801e-16},
+        {109.0, 1.0, 1.1650459953342086e-20, 1.0735464998936501e-18, 1.0723814538983158e-17, -1.07354649989365e-19},
+        {110.0, 1.0, 7.1100216493689173e-25, 7.2482284069522429e-23, 7.2411183853028737e-22, -7.2482284069522432e-24},
+        {112.0, 1.0, 1.3892897103509336e-34, 1.6898420571074636e-32, 1.6884527673971125e-31, -1.6898420571074635e-33},
+        {120.0, 2.0, 1.4220043298737835e-24, 7.2482284069522429e-23, 7.2340083636535042e-22, -7.2482284069522432e-24}};
+    for (const Row& row : rows)
+    {
+        const BachelierCalculator put(Option::Put, strike, row.forward, row.stdDev, discount);
+        const BachelierCalculator cashOrNothing(ext::make_shared<CashOrNothingPayoff>(Option::Put, strike, cash),
+                                                row.forward, row.stdDev, discount);
+        const BachelierCalculator assetOrNothing(ext::make_shared<AssetOrNothingPayoff>(Option::Put, strike),
+                                                 row.forward, row.stdDev, discount);
+        const Real probability = row.cashOrNothing / (cash * discount);
+        BOOST_TEST_CONTEXT("forward " << row.forward << ", stdDev " << row.stdDev)
+        {
+            BOOST_CHECK_CLOSE_FRACTION(put.value(), row.put, valueTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(put.value(),
+                                       bachelierBlackFormula(Option::Put, strike, row.forward, row.stdDev, discount),
+                                       valueTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(cashOrNothing.value(), row.cashOrNothing, digitalTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(assetOrNothing.value(), row.assetOrNothing, digitalTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(put.itmCashProbability(), probability, digitalTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(put.deltaForward(), row.deltaForward, digitalTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(
+                put.deltaForward(),
+                bachelierBlackFormulaForwardDerivative(Option::Put, strike, row.forward, row.stdDev, discount),
+                digitalTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(put.alpha(), -probability, digitalTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(put.beta(), probability, digitalTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(cashOrNothing.beta(), probability, digitalTolerance);
+            BOOST_CHECK_CLOSE_FRACTION(assetOrNothing.alpha(), probability, digitalTolerance);
+        }
+    }
+}
 
 BOOST_AUTO_TEST_SUITE_END()
 

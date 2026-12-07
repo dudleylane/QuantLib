@@ -67,6 +67,11 @@ namespace QuantLib
         // alpha_ can't tell them apart: an out-of-the-money put's is 0 at zero volatility.
         type_ = p->optionType();
 
+        // cum_d_ is the probability on the option's own side of the strike, N(d) for a call and N(-d) for a put, taken
+        // from its own argument.  As 1 - N(d) a put's kept only the rounding of N(d) near 1, and far out of the money
+        // its value came out as 0, or as a hundred times what it is worth (#565).
+        const bool put = type_ == Option::Put;
+
         // For Bachelier model, we use d = (F - K) / σ instead of the Black-Scholes d1, d2
         if (stdDev_ >= QL_EPSILON)
         {
@@ -74,7 +79,7 @@ namespace QuantLib
             d_ = (forward_ - strike_) / stdDev_;
 
             CumulativeNormalDistribution f;
-            cum_d_ = f(d_);
+            cum_d_ = f(put ? -d_ : d_);
             n_d_ = f.derivative(d_);
         }
         else
@@ -89,13 +94,13 @@ namespace QuantLib
             else if (forward_ > strike_)
             {
                 d_ = QL_MAX_REAL;
-                cum_d_ = 1.0;
+                cum_d_ = put ? 0.0 : 1.0;
                 n_d_ = 0.0;
             }
             else
             {
                 d_ = QL_MIN_REAL;
-                cum_d_ = 0.0;
+                cum_d_ = put ? 1.0 : 0.0;
                 n_d_ = 0.0;
             }
         }
@@ -116,9 +121,9 @@ namespace QuantLib
                 DbetaDd_ = -n_d_; // -n(d)
                 break;
             case Option::Put:
-                alpha_ = cum_d_ - 1.0; // N(d) - 1 = -N(-d)
+                alpha_ = 0.0 - cum_d_; // -N(-d), and +0 where that vanishes
                 DalphaDd_ = n_d_;      // n(d)
-                beta_ = 1.0 - cum_d_;  // 1 - N(d) = N(-d)
+                beta_ = cum_d_;        // N(-d)
                 DbetaDd_ = -n_d_;      // -n(d)
                 break;
             default:
@@ -162,7 +167,7 @@ namespace QuantLib
                 bachelier_.DbetaDd_ = bachelier_.n_d_;
                 break;
             case Option::Put:
-                bachelier_.beta_ = 1.0 - bachelier_.cum_d_;
+                bachelier_.beta_ = bachelier_.cum_d_; // N(-d)
                 bachelier_.DbetaDd_ = -bachelier_.n_d_;
                 break;
             default:
@@ -183,7 +188,7 @@ namespace QuantLib
                 bachelier_.DalphaDd_ = bachelier_.n_d_;
                 break;
             case Option::Put:
-                bachelier_.alpha_ = 1.0 - bachelier_.cum_d_;
+                bachelier_.alpha_ = bachelier_.cum_d_; // N(-d)
                 bachelier_.DalphaDd_ = -bachelier_.n_d_;
                 break;
             default:
