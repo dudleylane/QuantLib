@@ -51,17 +51,13 @@ namespace QuantLib
                 // shape = t_/nu_, scale = nu_
                 GammaFunction gf;
                 gammaDenom_ = std::exp(gf.logValue(t_ / nu_)) * std::pow(nu_, t_ / nu_);
+                logGammaDenom_ = gf.logValue(t_ / nu_) + t_ / nu_ * std::log(nu_);
+                logGammaOfShapePlusOne_ = gf.logValue(t_ / nu_ + 1.0);
             }
 
             Real operator()(Real x) const
             {
-                // Compute adjusted black scholes price
-                Real s0_adj = s0_ * std::exp(theta_ * x + omega_ * t_ + (sigma_ * sigma_ * x) / 2.0);
-                Real vol_adj = sigma_ * std::sqrt(x / t_);
-                vol_adj *= std::sqrt(t_);
-
-                BlackScholesCalculator bs(payoff_, s0_adj, dividendDiscount_, vol_adj, riskFreeDiscount_);
-                Real bsprice = bs.value();
+                Real bsprice = blackScholesPrice(x);
 
                 // Multiply by gamma distribution
                 Real gamp = (std::pow(x, t_ / nu_ - 1.0) * std::exp(-x / nu_)) / gammaDenom_;
@@ -69,7 +65,35 @@ namespace QuantLib
                 return result;
             }
 
+            // The integrand over u = ln x, on which the gamma pdf times dx is x^(t/nu) exp(-x/nu) / (Gamma(t/nu)
+            // nu^(t/nu)) du: bounded, where below a shape of 1 the pdf is not (#570).
+            Real overLogX(Real u) const
+            {
+                Real x = std::exp(u);
+                return blackScholesPrice(x) * std::exp(t_ / nu_ * u - x / nu_ - logGammaDenom_);
+            }
+
+            // The integral up to x = e^u with the Black-Scholes price taken at x throughout: that price times the
+            // gamma distribution's mass below x, (x/nu)^(t/nu) e^(-x/nu) / Gamma(t/nu + 1) to within x/nu of itself.
+            Real upTo(Real u) const
+            {
+                Real x = std::exp(u);
+                Real logMass = t_ / nu_ * (u - std::log(nu_)) - x / nu_ - logGammaOfShapePlusOne_;
+                return blackScholesPrice(x) * std::exp(logMass);
+            }
+
           private:
+            Real blackScholesPrice(Real x) const
+            {
+                // Compute adjusted black scholes price
+                Real s0_adj = s0_ * std::exp(theta_ * x + omega_ * t_ + (sigma_ * sigma_ * x) / 2.0);
+                Real vol_adj = sigma_ * std::sqrt(x / t_);
+                vol_adj *= std::sqrt(t_);
+
+                BlackScholesCalculator bs(payoff_, s0_adj, dividendDiscount_, vol_adj, riskFreeDiscount_);
+                return bs.value();
+            }
+
             ext::shared_ptr<StrikedTypePayoff> payoff_;
             Real s0_;
             Real t_;
@@ -80,6 +104,8 @@ namespace QuantLib
             Real theta_;
             Real omega_;
             Real gammaDenom_;
+            Real logGammaDenom_;
+            Real logGammaOfShapePlusOne_;
         };
     }
 
@@ -118,8 +144,26 @@ namespace QuantLib
         }
         // the integration is split due to occasional singularities at 0
         Real split = 0.1;
-        GaussKronrodNonAdaptive integrator1(absErr_, 1000, 0);
-        Real pvA = integrator1(f, 0, split);
+        Real shape = t / process_->nu();
+        Real pvA;
+        if (shape < 1.0)
+        {
+            // Below a shape of 1 the gamma pdf is infinite at 0, and much of its mass lies closer to 0 than any node
+            // of a rule on x: until #570 an in-the-money call a day out priced at a quarter of its value.  Over
+            // u = ln x the integrand is bounded.  Below x = 0.1 e^-64, about 1.6e-29, the Black-Scholes price is
+            // its value at 0 to within 2e-15 sigma times the forward, so that part is the price there times the pdf's
+            // mass below it, which a day out at nu 1 is 84 % of the pdf's mass.  A minimum depth of 3 splits the
+            // range into eight before any estimate is taken, so no two nodes are more than 0.83 apart in u; with a
+            // depth of 1, options measured for #570 missed by up to 4.3e-4.
+            Real top = std::log(split), bottom = top - 64.0;
+            GaussKronrodAdaptive integrator1(absErr_, Null<Size>(), 3);
+            pvA = integrator1([&f](Real u) { return f.overLogX(u); }, bottom, top) + f.upTo(bottom);
+        }
+        else
+        {
+            GaussKronrodNonAdaptive integrator1(absErr_, 1000, 0);
+            pvA = integrator1(f, 0, split);
+        }
         GaussLobattoIntegral integrator2(2000, absErr_);
         Real pvB = integrator2(f, split, infinity);
         results_.value = pvA + pvB;

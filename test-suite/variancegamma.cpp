@@ -26,6 +26,7 @@ FOR A PARTICULAR PURPOSE.  See the license for more details.
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
 #include <ql/time/daycounters/actual360.hpp>
+#include <ql/time/daycounters/actual365fixed.hpp>
 #include <ql/time/daycounters/thirty360.hpp>
 #include <ql/utilities/dataformatters.hpp>
 #include <map>
@@ -202,9 +203,82 @@ BOOST_AUTO_TEST_CASE(testSingularityAtZero)
 
     option.setPricingEngine(ext::make_shared<VarianceGammaEngine>(process));
     // without the fix, the call below goes into an infinite loop,
-    // which is hard to test for.  We're just happy to see the test
-    // case finish, hence the lack of an assertion.
-    option.NPV();
+    // which is hard to test for.  Until #570 it then returned 1.80574453975, 23 % below the option's value: the
+    // engine's own integral, taken as in testExpiriesShorterThanNu.
+    const Real expected = 2.35984229076;
+    const Real tolerance = 1e-5; // the engine's default absolute accuracy
+    const Real calculated = option.NPV();
+    if (std::fabs(calculated - expected) > tolerance)
+        BOOST_ERROR("call struck at 98 nine days out:" << std::setprecision(12) << "\n    calculated: " << calculated
+                                                       << "\n    expected:   " << expected
+                                                       << "\n    tolerance:  " << tolerance);
+}
+
+BOOST_AUTO_TEST_CASE(testExpiriesShorterThanNu)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma engine on expiries shorter than nu...");
+
+    // Where t < nu the gamma density is infinite at 0, and much of its mass lies very close to it.  The expected
+    // values are the engine's own integral, taken over y = x^(t/nu), on which the density has no singularity, by an
+    // adaptive Gauss-Kronrod rule to 1e-12 and by a 2,000,000-segment rule, and with its part below x = 0.1 taken
+    // over ln x by an adaptive Gauss-Kronrod rule: the three agree to 4.1e-10.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const Real spot = 100.0;
+    const Real tolerance = 1e-5; // the engine's default absolute accuracy
+
+    const auto check = [&](const DayCounter& dayCounter, Real sigma, Real nu, Real theta, Integer days, Real strike,
+                           Real expectedCall, Real expectedPut)
+    {
+        const Handle<YieldTermStructure> riskFree(ext::make_shared<FlatForward>(today, 0.05, dayCounter));
+        const Handle<YieldTermStructure> dividend(ext::make_shared<FlatForward>(today, 0.02, dayCounter));
+        const auto process = ext::make_shared<VarianceGammaProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(spot)),
+                                                                    dividend, riskFree, sigma, nu, theta);
+        const Date expiry = today + days;
+        Real npv[2];
+        for (Option::Type type : {Option::Call, Option::Put})
+        {
+            EuropeanOption option(ext::make_shared<PlainVanillaPayoff>(type, strike),
+                                  ext::make_shared<EuropeanExercise>(expiry));
+            option.setPricingEngine(ext::make_shared<VarianceGammaEngine>(process));
+            const Real expected = type == Option::Call ? expectedCall : expectedPut;
+            const Real calculated = npv[type == Option::Call ? 0 : 1] = option.NPV();
+            if (std::fabs(calculated - expected) > tolerance)
+                BOOST_ERROR(std::setprecision(12)
+                            << type << " struck at " << strike << " expiring on " << expiry << ", on "
+                            << dayCounter.name() << " at sigma " << sigma << ", nu " << nu << " and theta " << theta
+                            << ":\n    calculated: " << calculated << "\n    expected:   " << expected
+                            << "\n    tolerance:  " << tolerance);
+        }
+        // the integral keeps put-call parity exactly
+        const Real forward = spot * dividend->discount(expiry) - strike * riskFree->discount(expiry);
+        if (std::fabs(npv[0] - npv[1] - forward) > 2.0 * tolerance)
+            BOOST_ERROR(std::setprecision(12)
+                        << "put-call parity struck at " << strike << " expiring on " << expiry << ", on "
+                        << dayCounter.name() << " at sigma " << sigma << ", nu " << nu << " and theta " << theta
+                        << ":\n    call less put: " << npv[0] - npv[1] << "\n    forward:       " << forward);
+    };
+
+    // Until #570 the engine priced the call struck at 90 a day out at 2.60, a quarter of its value, and its call less
+    // its put missed the forward by 7.41.
+    struct Row
+    {
+        Integer days;
+        Real strike, call, put;
+    };
+    const Row rows[] = {
+        {1, 90.0, 10.0108082828, 0.00395966199104},  {1, 100.0, 0.133563224370, 0.125344834388},
+        {1, 110.0, 0.00296649526176, 9.99337833609}, {7, 90.0, 10.0791826057, 0.0312714093455},
+        {7, 100.0, 0.748053117800, 0.690557476351},  {7, 110.0, 0.0252644068182, 9.95818432029},
+        {30, 90.0, 10.3850337292, 0.180178193885},   {30, 100.0, 2.12974501607, 1.88387791836},
+        {30, 110.0, 0.182525460856, 9.89564680079},
+    };
+    for (const Row& row : rows)
+        check(Actual365Fixed(), 0.20, 0.10, -0.10, row.days, row.strike, row.call, row.put);
+
+    // At t/nu = 0.49, a put whose part below 0.1 is 4.3e-4 off where the rule there takes its first estimates on the
+    // whole range or its halves, not its eighths; until #570 the engine priced it 0.037 low.
+    check(Thirty360(Thirty360::BondBasis), 0.80, 0.50, -0.30, 91, 130.0, 6.02049257519, 34.9166632236);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
