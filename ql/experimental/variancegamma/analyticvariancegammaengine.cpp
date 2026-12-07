@@ -52,6 +52,13 @@ namespace QuantLib
                 gammaDenom_ = std::exp(gf.logValue(t_ / nu_)) * std::pow(nu_, t_ / nu_);
                 logGammaDenom_ = gf.logValue(t_ / nu_) + t_ / nu_ * std::log(nu_);
                 logGammaOfShapePlusOne_ = gf.logValue(t_ / nu_ + 1.0);
+                // For the pdf taken from its mean t, with k = t/nu: ln(Gamma(k) nu^k) - (k - 1) ln t + k, which is
+                // c(k) + ln(sqrt(2 pi k) nu), c(k) the remainder of Stirling's series for ln Gamma(k), here to its
+                // fifth term: within 1.9e-14 from k = 10, where the engine takes it.
+                Real k = t_ / nu_, k2 = k * k;
+                Real c = 1.0 / 1680.0 - 1.0 / (1188.0 * k2);
+                c = (1.0 / 12.0 - (1.0 / 360.0 - (1.0 / 1260.0 - c / k2) / k2) / k2) / k;
+                logNormFromTheMean_ = c + std::log(std::sqrt(2.0 * M_PI * k) * nu_);
             }
 
             Real operator()(Real x) const
@@ -62,6 +69,18 @@ namespace QuantLib
                 Real gamp = (std::pow(x, t_ / nu_ - 1.0) * std::exp(-x / nu_)) / gammaDenom_;
                 Real result = bsprice * gamp;
                 return result;
+            }
+
+            // The integrand with the gamma pdf taken from its mean t: with k = t/nu and e = x/t - 1 the pdf is
+            // exp(k (ln(1 + e) - e) - ln(1 + e) - c(k)) / (sqrt(2 pi k) nu).  Near t, where a narrow pdf's mass is, no
+            // term is much larger than the result, where in logarithms terms of order k ln k cancel: at t/nu = 1e7 that
+            // cost 2.6e-8 of the price, 9.7e-5 on a call worth 3,778 at a spot of 10,000 (#580).
+            Real fromTheMean(Real x) const
+            {
+                Real e = x / t_ - 1.0;
+                Real logOnePlusE = std::log1p(e);
+                Real logPdf = t_ / nu_ * (logOnePlusE - e) - logOnePlusE - logNormFromTheMean_;
+                return blackScholesPrice(x) * std::exp(logPdf);
             }
 
             // The integrand over u = ln x, on which the gamma pdf times dx is x^(t/nu) exp(-x/nu) / (Gamma(t/nu)
@@ -105,6 +124,7 @@ namespace QuantLib
             Real gammaDenom_;
             Real logGammaDenom_;
             Real logGammaOfShapePlusOne_;
+            Real logNormFromTheMean_;
         };
     }
 
@@ -133,6 +153,35 @@ namespace QuantLib
         Integrand f(payoff, process_->x0(), t, riskFreeDiscount, dividendDiscount, process_->sigma(), process_->nu(),
                     process_->theta());
 
+        Real shape = t / process_->nu();
+        if (shape >= 10.0)
+        {
+            // From t/nu = 10 the engine integrates over a window around the gamma pdf's mean t.  The rules below and
+            // above 0.1 and the search for the upper limit suit a pdf spread from 0: the rules stop where their first
+            // estimates agree, as two that both miss a pdf narrow beside their nodes can, and from t/nu of about 500
+            // the search stops below the pdf.  Until #580 a put worth 0.117 three days out at t/nu = 16 priced 1.8e-3
+            // low, and on the pdf in logarithms options a year out at t/nu = 1e4 priced 0.  Beyond 16 standard
+            // deviations, sqrt(nu t), of t the pdf has at most 1.7e-16 of its mass from t/nu = 10, and less as t/nu
+            // grows.  A put pays only below a strike and a cash-or-nothing call at most its cash, so their integrands
+            // are at most a constant times the pdf, and that window holds them.  Any other call's integrand also grows
+            // like exp((theta + sigma^2/2) x), as the discounted spot times the pdf at a scale of nu / (1 - nu (theta +
+            // sigma^2/2)), and its window takes in that pdf's as well.  Only such a call takes the wider window: on it
+            // the rule can miss the pdf around t, and where nu (theta + sigma^2/2) nears 1 it reaches where the forward
+            // overflows.  One adaptive rule over the window takes the integral, its first estimates on its quarters.
+            Real nu = process_->nu(), stdDev = std::sqrt(nu * t);
+            Real lower = t - 16.0 * stdDev, upper = t + 16.0 * stdDev;
+            if (payoff->optionType() == Option::Call && !ext::dynamic_pointer_cast<CashOrNothingPayoff>(payoff))
+            {
+                Real sigma = process_->sigma();
+                Real tilt = 1.0 / (1.0 - nu * (process_->theta() + sigma * sigma / 2.0));
+                lower *= std::min(1.0, tilt);
+                upper *= std::max(1.0, tilt);
+            }
+            GaussKronrodAdaptive integrator(absErr_, 2000, 2);
+            results_.value = integrator([&f](Real x) { return f.fromTheMean(x); }, std::max(0.0, lower), upper);
+            return;
+        }
+
         Real infinity = 15.0 * std::sqrt(process_->nu() * t);
         Real target = absErr_ * 1e-4;
         Real val = f(infinity);
@@ -143,7 +192,6 @@ namespace QuantLib
         }
         // the integration is split due to occasional singularities at 0
         Real split = 0.1;
-        Real shape = t / process_->nu();
         Real pvA = 0.0;
         bool reachedOnX = false;
         if (shape >= 1.0)
