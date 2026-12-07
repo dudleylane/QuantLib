@@ -144,8 +144,22 @@ namespace QuantLib
         // the integration is split due to occasional singularities at 0
         Real split = 0.1;
         Real shape = t / process_->nu();
-        Real pvA;
-        if (shape < 1.0)
+        Real pvA = 0.0;
+        bool reachedOnX = false;
+        if (shape >= 1.0)
+        {
+            // From a shape of 1 the gamma pdf is finite at 0, and a rule on x is the cheapest, but its estimate is
+            // taken only where the rule reports reaching absErr.  Between shapes of 1 and 2 the pdf's derivative is
+            // infinite at 0, and the rule falls short: until #581 the engine took its last estimate whatever its error,
+            // 3.2e-4 off a put struck at 400 twenty days out at nu 0.05.  Where it falls short, the rule over u = ln x
+            // below takes the part instead, as NumericHaganPricer falls back from the same rule.  A bound on the shape
+            // wouldn't do: above 2 the rule's error doesn't shrink with absErr, and at 1e-6 it was 4.6e-6 off options
+            // at a shape of 2.74.
+            GaussKronrodNonAdaptive integrator1(absErr_, 1000, 0);
+            pvA = integrator1(f, 0, split);
+            reachedOnX = integrator1.integrationSuccess();
+        }
+        if (!reachedOnX)
         {
             // Below a shape of 1 the gamma pdf is infinite at 0, and much of its mass lies closer to 0 than any node
             // of a rule on x: until #570 an in-the-money call a day out priced at a quarter of its value.  Over
@@ -157,11 +171,6 @@ namespace QuantLib
             Real top = std::log(split), bottom = top - 64.0;
             GaussKronrodAdaptive integrator1(absErr_, Null<Size>(), 3);
             pvA = integrator1([&f](Real u) { return f.overLogX(u); }, bottom, top) + f.upTo(bottom);
-        }
-        else
-        {
-            GaussKronrodNonAdaptive integrator1(absErr_, 1000, 0);
-            pvA = integrator1(f, 0, split);
         }
         // Above 0.1 the integrand can lie in a small part of a long range, as a far out-of-the-money option's does,
         // and a rule whose first estimate spans the whole range can miss it: until #578 the Gauss-Lobatto rule here

@@ -311,6 +311,20 @@ BOOST_AUTO_TEST_CASE(testAbsoluteAccuracy)
                             2.92745390506);
 }
 
+BOOST_AUTO_TEST_CASE(testShapesJustAboveOne)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma engine where t/nu is just above 1...");
+
+    // Twenty days out at nu 0.05, t/nu = 1.096: the gamma pdf's derivative is infinite at 0, and below x = 0.1 the
+    // rule on x falls short of the engine's accuracy.  Until #581 the engine took its last estimate anyway, and priced
+    // the puts struck at 150 and 400 5.27e-5 and 3.19e-4 too high.  The expected values are the engine's own integral,
+    // taken over x^(t/nu) by an adaptive rule at 1e-10; taken over ln x below 0.1 and over x above it, it agrees to
+    // 1.1e-13.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.30, 0.05, -0.10, 20, 150.0, 0.000558029676058, 49.6996905834);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.30, 0.05, -0.10, 20, 400.0, 6.434e-13, 299.015138453);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()
