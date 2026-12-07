@@ -215,7 +215,8 @@ BOOST_AUTO_TEST_CASE(testSingularityAtZero)
 }
 
 // Checks a call and a put struck at strike, days after the evaluation date, against their expected values at the
-// engine's default absolute accuracy, and put-call parity: spot 100, flat rates of 5 % and 2 % on the day counter.
+// engine's default absolute accuracy, and put-call parity: spot 100 unless given, flat rates of 5 % and 2 % on the day
+// counter.
 void checkAgainstTheIntegral(const DayCounter& dayCounter,
                              Real sigma,
                              Real nu,
@@ -223,10 +224,10 @@ void checkAgainstTheIntegral(const DayCounter& dayCounter,
                              Integer days,
                              Real strike,
                              Real expectedCall,
-                             Real expectedPut)
+                             Real expectedPut,
+                             Real spot = 100.0)
 {
     const Date today = Settings::instance().evaluationDate();
-    const Real spot = 100.0;
     const Real tolerance = 1e-5; // the engine's default absolute accuracy
     const Handle<YieldTermStructure> riskFree(ext::make_shared<FlatForward>(today, 0.05, dayCounter));
     const Handle<YieldTermStructure> dividend(ext::make_shared<FlatForward>(today, 0.02, dayCounter));
@@ -254,6 +255,30 @@ void checkAgainstTheIntegral(const DayCounter& dayCounter,
                     << "put-call parity struck at " << strike << " expiring on " << expiry << ", on "
                     << dayCounter.name() << " at sigma " << sigma << ", nu " << nu << " and theta " << theta
                     << ":\n    call less put: " << npv[0] - npv[1] << "\n    forward:       " << forward);
+}
+
+// The engine's price of one payoff against the integral, to the engine's default absolute accuracy: spot 100, flat
+// rates of 5 % and 2 % on Actual365Fixed.
+void checkPayoffAgainstTheIntegral(
+    const ext::shared_ptr<StrikedTypePayoff>& payoff, Real sigma, Real nu, Real theta, Integer days, Real expected)
+{
+    const Date today = Settings::instance().evaluationDate();
+    const DayCounter dayCounter = Actual365Fixed();
+    const Real tolerance = 1e-5; // the engine's default absolute accuracy
+    const Handle<YieldTermStructure> riskFree(ext::make_shared<FlatForward>(today, 0.05, dayCounter));
+    const Handle<YieldTermStructure> dividend(ext::make_shared<FlatForward>(today, 0.02, dayCounter));
+    const auto process = ext::make_shared<VarianceGammaProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
+                                                                dividend, riskFree, sigma, nu, theta);
+    const Date expiry = today + days;
+    EuropeanOption option(payoff, ext::make_shared<EuropeanExercise>(expiry));
+    option.setPricingEngine(ext::make_shared<VarianceGammaEngine>(process));
+    const Real calculated = option.NPV();
+    if (std::fabs(calculated - expected) > tolerance)
+        BOOST_ERROR(std::setprecision(12)
+                    << payoff->name() << " " << payoff->optionType() << " struck at " << payoff->strike()
+                    << " expiring on " << expiry << ", at sigma " << sigma << ", nu " << nu << " and theta " << theta
+                    << ":\n    calculated: " << calculated << "\n    expected:   " << expected
+                    << "\n    tolerance:  " << tolerance);
 }
 
 BOOST_AUTO_TEST_CASE(testExpiriesShorterThanNu)
@@ -309,6 +334,67 @@ BOOST_AUTO_TEST_CASE(testAbsoluteAccuracy)
     checkAgainstTheIntegral(Actual365Fixed(), 0.20, 1.00, -0.10, 9, 130.0, 0.00623063026945, 29.8953583267);
     checkAgainstTheIntegral(Thirty360(Thirty360::BondBasis), 0.20, 1.00, -0.10, 182, 95.0, 9.28536329205,
                             2.92745390506);
+}
+
+BOOST_AUTO_TEST_CASE(testShapesJustAboveOne)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma engine where t/nu is just above 1...");
+
+    // Twenty days out at nu 0.05, t/nu = 1.096: the gamma pdf's derivative is infinite at 0, and below x = 0.1 the
+    // rule on x falls short of the engine's accuracy.  Until #581 the engine took its last estimate anyway, and priced
+    // the puts struck at 150 and 400 5.27e-5 and 3.19e-4 too high.  The expected values are the engine's own integral,
+    // taken over x^(t/nu) by an adaptive rule at 1e-10; taken over ln x below 0.1 and over x above it, it agrees to
+    // 1.1e-13.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.30, 0.05, -0.10, 20, 150.0, 0.000558029676058, 49.6996905834);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.30, 0.05, -0.10, 20, 400.0, 6.434e-13, 299.015138453);
+}
+
+BOOST_AUTO_TEST_CASE(testLargeShapes)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma engine where t/nu is large...");
+
+    // From t/nu = 10 the engine integrates over a window around the gamma pdf's mean t, on the pdf taken from it. Until
+    // #580 it took the pdf's denominator, Gamma(t/nu) nu^(t/nu), factor by factor, and where t/nu is large the factors
+    // leave a double's range: at nu 0.01 the options 584 days out, t/nu = 160, priced 1.33e-4 and 8.26e-5 high, where
+    // nu^(t/nu) is subnormal, and 591 days out they threw, where it is 0; at nu 0.02 the options 1,256 days out,
+    // t/nu = 172.1, priced 0, where Gamma(t/nu) is infinite; and the next four rows' options threw.  With the pdf in
+    // logarithms alone the structure still missed three of them: from t/nu of about 500 the search for the integral's
+    // upper limit stopped below the pdf, so the call struck at 80 a week out at nu 1e-5 priced 21.30, worth 20.04, and
+    // the options a year out at nu 1e-4 priced 0; and the rules below x = 0.1 stopped on estimates that agreed beside a
+    // narrow pdf, so the put struck at 95 two days out at nu 5e-5, t/nu = 109.6, worth 1.11e-4, priced 1.0e-6.  The
+    // next two rows' options, whose denominators were in range, missed the same way: three days out at t/nu = 16 the
+    // put struck at 98, worth 0.117, priced 1.78e-3 low, and a day out at nu 4e-5, t/nu = 68.5, the call struck at 102,
+    // worth 0.0125, priced 1.34e-4 (before #581, 7.5e-5 high, and the put 5.9e-4 high).  At sigma 0.8, nu 1 and theta
+    // 0.28 ten years out a call's integrand is at most the pdf at 2.5 times its scale, nu / (1 - nu (theta +
+    // sigma^2/2)), times the discounted spot: a window around the pdf alone misses 0.030 of the call, and one around
+    // the pdf at the scale without sigma^2/2 4.0e-5; at a spot of 10,000 ten years out at nu 1e-6, t/nu = 1e7, the
+    // window on the pdf in logarithms priced the call 7.7e-5 low.  The expected values are the engine's own integral
+    // over t +- 40 sqrt(nu t), from 0 where that is below it, by an adaptive Gauss-Kronrod rule at 1e-12 (1e-8 at the
+    // spot of 10,000) on the pdf taken from its mean; by 2,000 20-point Gauss-Legendre panels on it they agree to
+    // 6.2e-11, and with the pdf in logarithms to 6.5e-11 below t/nu = 25.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.20, 0.01, -0.10, 584, 100.0, 11.9609047653, 7.42188119602);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.20, 0.01, -0.10, 591, 100.0, 12.0398108895, 7.44945281529);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.20, 0.02, -0.10, 1256, 100.0, 18.1518782286, 8.99589171340);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.20, 1e-4, -0.10, 3, 100.0, 0.734441575391, 0.709791133325);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.20, 1e-5, -0.10, 7, 80.0, 20.0383267513, 1.3125e-16);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.20, 1e-4, -0.10, 365, 100.0, 9.22698016327, 6.33005528266);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.20, 5e-5, -0.10, 2, 95.0, 5.01517687336, 1.11344816963e-4);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.20, 3.0 / 365.0 / 16.0, 0.10, 3, 98.0, 2.14051557414, 0.116686881013);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.20, 4e-5, -0.10, 1, 102.0, 0.0124963154532, 2.00400397163);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.80, 1.0, 0.28, 3652, 100.0, 79.0341136738, 57.8064612353);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.20, 1e-6, -0.10, 3650, 10000.0, 3016.67624489, 894.675314686, 10000.0);
+
+    // A put pays only below its strike and a cash-or-nothing call at most its cash, so the engine takes them on the
+    // window around t alone.  On the window that takes in a call's pdf at the larger scale as well, at nu 1 ten years
+    // out, the put struck at 100 throws at theta 0.97, where nu (theta + sigma^2/2) is 0.99 and the window reaches
+    // where the forward overflows, and at theta 0.9 the rule misses the narrow pdf around t, and the cash-or-nothing
+    // call struck at 200, worth 1.68e-4, prices 2.6e-6.  The expected values are taken as above.
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Put, 100.0), 0.20, 1.0, 0.97, 3652,
+                                  60.6364509620);
+    checkPayoffAgainstTheIntegral(ext::make_shared<CashOrNothingPayoff>(Option::Call, 200.0, 10.0), 0.20, 1.0, 0.90,
+                                  3652, 1.68011725730e-4);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
