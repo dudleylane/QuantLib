@@ -516,6 +516,27 @@ BOOST_AUTO_TEST_CASE(testForwardsOutOfRange)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testCallsBeyondTheSearchStart)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma engine on calls whose value lies beyond its search's start...");
+
+    // Below t/nu = 10, where nu (theta + sigma^2/2) nears 1, a vanilla, asset-or-nothing or gap call's integrand is
+    // about the discounted spot times the gamma pdf at a scale of nu / (1 - nu (theta + sigma^2/2)), whose mean lies
+    // far past 15 sqrt(nu t), where the search for the upper limit starts: at nu (theta + sigma^2/2) = 0.999 and nu 2
+    // ten years out (t/nu 5.0027), 0.9995 and nu 0.2 a year out (t/nu 5), and 0.995 and nu 0.01 30 days out (t/nu
+    // 8.2192), 10,006, 2,000 and 16.4 against 67.1, 6.71 and 0.430.  The integrand at the start is below the target
+    // there, and until #589 the engine priced each call at about 0.  The expected values are the engine's own
+    // integral, as in testForwardsOutOfRange, without parity; by parity, from the puts, they agree to 7.1e-14.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), 0.20, 2.0, 0.4795, 3652,
+                                  81.8641033771);
+    checkPayoffAgainstTheIntegral(ext::make_shared<AssetOrNothingPayoff>(Option::Call, 100.0), 0.20, 0.2, 4.9775, 365,
+                                  98.0198673287);
+    checkPayoffAgainstTheIntegral(ext::make_shared<GapPayoff>(Option::Call, 100.0, 90.0), 0.20, 0.01, 99.48, 30,
+                                  99.8357514684);
+}
+
 BOOST_AUTO_TEST_CASE(testRefusesInvalidInputs)
 {
     BOOST_TEST_MESSAGE("Testing that the variance-gamma engine refuses a spot or a discount that isn't positive and "

@@ -274,18 +274,32 @@ namespace QuantLib
             return;
         }
 
-        auto upperLimit = [start = 15.0 * std::sqrt(process_->nu() * t), target = absErr_ * 1e-4](const Integrand& g)
+        // The search for the upper limit steps from 15 sqrt(nu t), at least 4.7 times the pdf's mean t below t/nu =
+        // 10, until the integrand is below the target.  A vanilla, asset-or-nothing or gap call's integrand also grows
+        // like exp((theta + sigma^2/2) x), as the discounted spot times the pdf at a scale of nu / (1 - nu (theta +
+        // sigma^2/2)), whose mean t / (1 - nu (theta + sigma^2/2)) lies far past the start where nu (theta +
+        // sigma^2/2) nears 1.  There the integrand at the start can be below the target, and until #589 the search
+        // stopped at its start, short of the call's value, and priced the call at about 0.  Such a call's search
+        // steps past that mean before it stops; the stop can still leave part of the call's value beyond it (#590).
+        auto upperLimit =
+            [start = 15.0 * std::sqrt(process_->nu() * t), target = absErr_ * 1e-4](const Integrand& g, Real past)
         {
             Real infinity = start;
             Real val = g(infinity);
-            while (std::abs(val) > target)
+            while (std::abs(val) > target || infinity < past)
             {
                 infinity *= 1.5;
                 val = g(infinity);
             }
             return infinity;
         };
-        Real infinity = upperLimit(f);
+        Real tiltedMean = 0.0;
+        if (payoff->optionType() == Option::Call && !ext::dynamic_pointer_cast<CashOrNothingPayoff>(payoff))
+        {
+            Real sigma = process_->sigma();
+            tiltedMean = t / (1.0 - process_->nu() * (process_->theta() + sigma * sigma / 2.0));
+        }
+        Real infinity = upperLimit(f, tiltedMean);
         // Where nu (theta + sigma^2/2) nears 1 the search can step past where the forward overflows, and until #586 the
         // rule above 0.1 then threw.  There a vanilla, asset-or-nothing or gap call is taken as from t/nu = 10: the put
         // on its strikes, over the put's own range, and parity's terms.  Where theta + sigma^2/2 < 0 the forward is
@@ -298,7 +312,7 @@ namespace QuantLib
         {
             f = Integrand(parity.put, process_->x0(), t, riskFreeDiscount, dividendDiscount, process_->sigma(),
                           process_->nu(), process_->theta());
-            infinity = upperLimit(f);
+            infinity = upperLimit(f, 0.0);
         }
         // the integration is split due to occasional singularities at 0
         Real split = 0.1;
