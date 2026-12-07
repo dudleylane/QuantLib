@@ -19,7 +19,7 @@
 
 #include <ql/exercise.hpp>
 #include <ql/instruments/payoffs.hpp>
-#include <ql/math/distributions/normaldistribution.hpp>
+#include <ql/pricingengines/blackcalculator.hpp>
 #include <ql/pricingengines/exotic/analyticsimplechooserengine.hpp>
 #include <ql/pricingengines/riskfreeclock.hpp>
 #include <utility>
@@ -35,62 +35,39 @@ namespace QuantLib
 
     void AnalyticSimpleChooserEngine::calculate() const
     {
-        Date today = Settings::instance().evaluationDate();
-        DayCounter rfdc = process_->riskFreeRate()->dayCounter();
-        Real spot = process_->stateVariable()->value();
+        const Date today = Settings::instance().evaluationDate();
+        const Real spot = process_->stateVariable()->value();
         auto payoff = ext::dynamic_pointer_cast<StrikedTypePayoff>(arguments_.payoff);
         QL_REQUIRE(payoff, "non-plain payoff given");
-        Real strike = payoff->strike();
-        Date maturity = arguments_.exercise->lastDate();
-        Real timeToMaturity = rfdc.yearFraction(today, maturity);
-        Real timeToChoosing = rfdc.yearFraction(today, arguments_.choosingDate);
-        // The volatility and the dividend yield per year of the times' day counter, the risk-free curve's, so that
-        // curves and a volatility that count days otherwise are priced rather than refused; the volatility to the
-        // choosing date per year of that span, which is the same where the day counters are proportional (#519).
-        // Each structure's own time of a span from today starts at its reference date where that is later, since none
-        // of it has run before (#518).
-        const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
-        const Handle<YieldTermStructure>& dividends = process_->dividendYield();
-        const Volatility flatVolatility = vol->blackVol(detail::ownTime(**vol, maturity), strike);
-        Volatility volatility =
-            flatVolatility * std::sqrt(detail::perYearOf(detail::ownTime(**vol, today, maturity), timeToMaturity));
-        Volatility choosingVolatility =
-            flatVolatility *
-            std::sqrt(detail::perYearOf(detail::ownTime(**vol, today, arguments_.choosingDate), timeToChoosing));
-        Rate dividendRate =
-            dividends->zeroRate(detail::ownTime(**dividends, maturity), Continuous, NoFrequency).rate() *
-            detail::perYearOf(detail::ownTime(**dividends, today, maturity), timeToMaturity);
-        Rate riskFreeRate = process_->riskFreeRate()->zeroRate(maturity, rfdc, Continuous, NoFrequency);
+        const Real strike = payoff->strike();
+        const Date& maturity = arguments_.exercise->lastDate();
+        const Date& choosingDate = arguments_.choosingDate;
 
         QL_REQUIRE(spot > 0.0, "negative or null spot value");
         QL_REQUIRE(strike > 0.0, "negative or null strike value");
-        QL_REQUIRE(volatility >= 0.0, "negative volatility");
-        QL_REQUIRE(timeToChoosing > 0.0, "choosing date earlier than or equal to evaluation date");
+        QL_REQUIRE(choosingDate > today, "choosing date earlier than or equal to evaluation date");
 
-        if (volatility == 0.0)
-        {
-            // At the choosing date the holder takes whichever option is in the money, so the value is D(T) |F(T) - K|
-            // (#523).
-            results_.value = std::fabs(spot * std::exp(-dividendRate * timeToMaturity) -
-                                       strike * std::exp(-riskFreeRate * timeToMaturity));
-            return;
-        }
-
-        Real d = (std::log(spot / strike) +
-                  ((riskFreeRate - dividendRate) + volatility * volatility * 0.5) * timeToMaturity) /
-                 (volatility * std::sqrt(timeToMaturity));
-
-        Real y = (std::log(spot / strike) + (riskFreeRate - dividendRate) * timeToMaturity +
-                  (choosingVolatility * choosingVolatility * timeToChoosing / 2)) /
-                 (choosingVolatility * std::sqrt(timeToChoosing));
-
-        CumulativeNormalDistribution f;
+        // On the choosing date the holder takes the better of the call and the put, which by put-call parity is the
+        // call plus max(0, K D_r(t, T) - S(t) D_q(t, T)): so the option is the call to the expiry plus D_q(t, T) times
+        // a put to the choosing date struck at K' = K D_r(t, T) / D_q(t, T), whatever the volatility.  That put's
+        // forward over K' is the expiry's forward F over K, so it is Black's put on F, struck at K and discounted to
+        // the expiry, with the variance to the choosing date, read at K'.  The engine had taken the expiry's
+        // volatility over both spans (#554), and timed the option from the evaluation date (#556).  The curves and the
+        // volatility are read by date, each from its own reference date as AnalyticEuropeanEngine reads them, and hold
+        // no rate or variance before it (#518).
+        const Handle<YieldTermStructure>& riskFree = process_->riskFreeRate();
+        const Handle<YieldTermStructure>& dividends = process_->dividendYield();
+        const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
+        const DiscountFactor riskFreeDiscount = riskFree->discount(maturity);
+        const DiscountFactor dividendDiscount = detail::discountOnClock(dividends, maturity);
+        const Real forward = spot * dividendDiscount / riskFreeDiscount;
+        const Real putStrike = strike * (riskFreeDiscount / detail::discountOnClock(riskFree, choosingDate)) /
+                               (dividendDiscount / detail::discountOnClock(dividends, choosingDate));
+        const Real variance = detail::blackVarianceOnClock(vol, maturity, strike);
+        const Real choosingVariance = detail::blackVarianceOnClock(vol, choosingDate, putStrike);
 
         results_.value =
-            spot * std::exp(-dividendRate * timeToMaturity) * f(d) -
-            strike * std::exp(-riskFreeRate * timeToMaturity) * f(d - volatility * std::sqrt(timeToMaturity)) -
-            spot * std::exp(-dividendRate * timeToMaturity) * f(-y) +
-            strike * std::exp(-riskFreeRate * timeToMaturity) * f(-y + choosingVolatility * std::sqrt(timeToChoosing));
+            BlackCalculator(Option::Call, strike, forward, std::sqrt(variance), riskFreeDiscount).value() +
+            BlackCalculator(Option::Put, strike, forward, std::sqrt(choosingVariance), riskFreeDiscount).value();
     }
-
 }

@@ -31,6 +31,14 @@ namespace QuantLib
 {
 
     //! Pricing engine for European simple chooser option
+    /*! On the choosing date the holder takes the better of the call and the put.  With deterministic rates and
+        dividend yields, put-call parity makes the option the call to the expiry plus the dividend curve's
+        discount from the choosing date to the expiry times a put expiring on the choosing date, struck at the
+        strike times the risk-free curve's discount over that span divided by the dividend curve's.  The engine
+        prices both with Black's formula, each on the variance the volatility gives at its own expiry and strike,
+        so it is exact on any volatility surface, smile included.  It reads the curves and the volatility by
+        date, each from its own reference date, with no rate or variance before it.
+    */
     class AnalyticSimpleChooserEngine : public SimpleChooserOption::engine
     {
       public:
