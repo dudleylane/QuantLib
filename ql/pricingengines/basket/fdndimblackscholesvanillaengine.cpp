@@ -54,9 +54,10 @@ namespace QuantLib
               cachedT_(Null<Real>()), qf_(n_)
             {
                 // the solver's time is the risk-free curve's; each dividend curve is read at its own time of the
-                // same date (#520)
+                // same date (#520), from its own reference date where it starts later (#559)
                 for (const auto& q : qTS_)
-                    dividendClocks_.emplace_back(rTS_->dayCounter(), rTS_->referenceDate(), q->dayCounter());
+                    dividendClocks_.emplace_back(rTS_->dayCounter(), rTS_->referenceDate(), q->dayCounter(),
+                                                 q->referenceDate());
             }
 
             Real innerValue(const FdmLinearOpIterator& iter, Time t) override

@@ -45,25 +45,33 @@ namespace QuantLib
     namespace detail
     {
         /*! Takes the time a day counter gives a date from a reference date, the risk-free curve's, to the time
-            another day counter gives the same date from the same reference date (#520). Between whole days the other
-            time is linear in the first.
+            another day counter gives the same date from the other structure's own reference date where that is the
+            later one, 0 before it (#559), and from the first reference date otherwise (#520). Between whole days the
+            other time is linear in the first. What a structure that starts before the first reference date ran
+            before it is left out (#568).
 
-            It is the identity where the two day counters count days alike, by name, and where the first one's year
-            fraction isn't strictly increasing in the date, so that a time can be the time of several dates. It isn't
-            the identity only where the first one is Actual/360, Actual/364, Actual/365.25, Actual/365 (Fixed) or
-            Actual/366, each without the last day, or Actual/Actual (ISDA), and the other one is another.
+            It is the identity where the two day counters count days alike, by name, and the other structure starts
+            on or before the first reference date, and wherever the first one's year fraction isn't strictly
+            increasing in the date, so that a time can be the time of several dates. It isn't the identity only
+            where the first one is Actual/360, Actual/364, Actual/365.25, Actual/365 (Fixed) or Actual/366, each
+            without the last day, or Actual/Actual (ISDA), and the other one is another or starts later.
 
-            Its slope, the other day counter's time per unit of the first one's, is constant within each calendar
-            year where the other one is one of those too. On a day counter that counts days in lumps, such as 30/360
-            or Business/252, it jumps from one day to the next.
+            Its slope, the other day counter's time per unit of the first one's, is 0 before a later start and,
+            from it, constant within each calendar year where the other one is one of those too. On a day counter
+            that counts days in lumps, such as 30/360 or Business/252, it jumps from one day to the next.
         */
         class ClockMap
         {
           public:
             ClockMap() = default;
-            ClockMap(const DayCounter& from, const Date& reference, DayCounter to);
+            /*! \p reference is the first structure's reference date and \p start the other one's; the other time
+                runs from the later of the two.
+            */
+            ClockMap(const DayCounter& from, const Date& reference, DayCounter to, const Date& start);
             bool isIdentity() const { return kind_ == Identity; }
-            //! whether it isn't the identity and its slope is constant within each calendar year
+            /*! whether it isn't the identity and its slope is constant within each calendar year, from a later
+                start
+            */
             bool hasEvenSlope() const { return evenSlope_; }
             //! the other day counter's time of the date whose time is \p t
             Time operator()(Time t) const;
@@ -86,11 +94,13 @@ namespace QuantLib
             Kind kind_ = Identity;
             bool evenSlope_ = false;
             Real daysPerYear_ = 0.0;
-            Date reference_;
+            Date reference_, start_;
             DayCounter from_, to_;
             // the whole day and the fraction of a day after it whose time is t; within 1e-9 days of a whole day,
             // that day
             std::pair<Date, Real> date(Time t) const;
+            // the other day counter's time of d from start_, 0 before a later start
+            Time otherTime(const Date& d) const;
         };
     }
 
@@ -105,20 +115,25 @@ namespace QuantLib
                  the internal calculations work on \f$ ln S \f$.
 
         Its time is the risk-free curve's: the year fraction its day counter gives a date from its reference date.
-        Where the dividend curve or the volatility counts days otherwise, the process reads it at its own time of
-        the date of each time, from the same reference date (#520), as detail::ClockMap maps it, where the risk-free
-        day counter's year fraction is strictly increasing in the date (Actual/360, Actual/364, Actual/365.25,
-        Actual/365 (Fixed) or Actual/366, each without the last day, or Actual/Actual (ISDA)):
+        Where the dividend curve or the volatility counts days otherwise or starts later, the process reads it at
+        its own time of the date of each time, as detail::ClockMap maps it, where the risk-free day counter's year
+        fraction is strictly increasing in the date (Actual/360, Actual/364, Actual/365.25, Actual/365 (Fixed) or
+        Actual/366, each without the last day, or Actual/Actual (ISDA)):
         - over a span, the dividend curve's forward and the variance, in expectation(), variance() and evolve() for a
-          volatility that doesn't depend on the strike: between the span's two dates;
+          volatility that doesn't depend on the strike: between the span's two dates, from the structure's own
+          reference date where it starts after the risk-free curve, with none of it before (#559), and from the
+          risk-free curve's otherwise (#520);
         - at an instant, the dividend yield in drift() and the local volatility in diffusion(): at the date's time
-          on the structure's own day counter, per year of the risk-free curve's, only where the structure counts
-          each day of a calendar year alike too, as those day counters do. On a day counter that counts days in lumps,
-          such as 30/360 or Business/252, the rate at an instant jumps from one day to the next, and a discretization
-          that samples it once in a step would take the step's variance from one day; there these reads stay at the
-          risk-free time.
+          on the structure's own day counter from the risk-free curve's reference date, per year of the risk-free
+          curve's, only where the structure counts each day of a calendar year alike too, as those day counters do.
+          On a day counter that counts days in lumps, such as 30/360 or Business/252, the rate at an instant jumps
+          from one day to the next, and a discretization that samples it once in a step would take the step's
+          variance from one day; there these reads stay at the risk-free time. A structure that starts later is
+          read at an instant as from the risk-free curve's reference date: held at 0 before its start, a
+          discretization that samples each step's start would take no variance for a whole step that starts before
+          the volatility does (#569).
         With another risk-free day counter, the process reads every structure at the risk-free time, on the
-        structure's own day counter.
+        structure's own day counter, wherever it starts.
 
         \ingroup processes
     */
@@ -176,9 +191,10 @@ namespace QuantLib
         */
         const Handle<LocalVolTermStructure>& localVolatility() const;
         /*! The maps from the risk-free curve's time of a date to the dividend curve's, the Black volatility's and
-            the local volatility's time of the same date (#520), set at the first call after each notification of
-            this process. The process reads each structure through its map, and so do the finite-difference
-            operators and meshers built on it.
+            the local volatility's time of the same date, from each one's own reference date where it starts after
+            the risk-free curve (#520, #559), set at the first call after each notification of this process. The
+            process reads each structure over a span through its map, and so do the finite-difference operators and
+            meshers built on it.
         */
         const detail::ClockMap& dividendClock() const;
         const detail::ClockMap& volatilityClock() const;
@@ -201,12 +217,15 @@ namespace QuantLib
         mutable Date localVolDate_;
         mutable Volatility localVolValue_ = 0.0;
         // The dividend curve's, the Black volatility's and the local volatility's clocks against the risk-free
-        // curve's, set at the first read after each notification of this process (#520).
+        // curve's, set at the first read after each notification of this process (#520): for reads over a span,
+        // from each structure's own reference date where it is the later (#559), and for the reads at an instant,
+        // from the risk-free curve's (#569).
         mutable detail::ClockMap dividendClock_, volatilityClock_, localVolClock_;
+        mutable detail::ClockMap dividendInstantClock_, localVolInstantClock_;
         mutable bool clocksUpdated_ = false;
         void updateClocks() const;
-        // the logarithm of the dividend curve's discount at t1 over the one at t2, between their dates
-        Real dividendLogGrowth(Time t1, Time t2) const;
+        // the logarithm of the dividend curve's discount at t1 over the one at t2, between their dates on clock
+        Real dividendLogGrowth(const detail::ClockMap& clock, Time t1, Time t2) const;
     };
 
     //! Black-Scholes (1973) stochastic process

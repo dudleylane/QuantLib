@@ -64,8 +64,9 @@ namespace QuantLib
         const Array x_, y_;
 
         Real currentForwardRate_;
-        // the map from the first process's risk-free curve's time, the solver's, to the second's, from the first's
-        // reference date, as StochasticProcessArray maps it (#520)
+        // the map from the first process's risk-free curve's time, the solver's, to the second's, from the second's
+        // reference date where it is the later (#559) and from the first's otherwise, as StochasticProcessArray maps
+        // it over a span (#520)
         const detail::ClockMap riskFreeClock2_;
         FdmBlackScholesOp opX_, opY_;
         NinePointLinearOp corrMapT_;
