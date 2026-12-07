@@ -214,6 +214,48 @@ BOOST_AUTO_TEST_CASE(testSingularityAtZero)
                                                        << "\n    tolerance:  " << tolerance);
 }
 
+// Checks a call and a put struck at strike, days after the evaluation date, against their expected values at the
+// engine's default absolute accuracy, and put-call parity: spot 100, flat rates of 5 % and 2 % on the day counter.
+void checkAgainstTheIntegral(const DayCounter& dayCounter,
+                             Real sigma,
+                             Real nu,
+                             Real theta,
+                             Integer days,
+                             Real strike,
+                             Real expectedCall,
+                             Real expectedPut)
+{
+    const Date today = Settings::instance().evaluationDate();
+    const Real spot = 100.0;
+    const Real tolerance = 1e-5; // the engine's default absolute accuracy
+    const Handle<YieldTermStructure> riskFree(ext::make_shared<FlatForward>(today, 0.05, dayCounter));
+    const Handle<YieldTermStructure> dividend(ext::make_shared<FlatForward>(today, 0.02, dayCounter));
+    const auto process = ext::make_shared<VarianceGammaProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(spot)),
+                                                                dividend, riskFree, sigma, nu, theta);
+    const Date expiry = today + days;
+    Real npv[2];
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        EuropeanOption option(ext::make_shared<PlainVanillaPayoff>(type, strike),
+                              ext::make_shared<EuropeanExercise>(expiry));
+        option.setPricingEngine(ext::make_shared<VarianceGammaEngine>(process));
+        const Real expected = type == Option::Call ? expectedCall : expectedPut;
+        const Real calculated = npv[type == Option::Call ? 0 : 1] = option.NPV();
+        if (std::fabs(calculated - expected) > tolerance)
+            BOOST_ERROR(std::setprecision(12) << type << " struck at " << strike << " expiring on " << expiry << ", on "
+                                              << dayCounter.name() << " at sigma " << sigma << ", nu " << nu
+                                              << " and theta " << theta << ":\n    calculated: " << calculated
+                                              << "\n    expected:   " << expected << "\n    tolerance:  " << tolerance);
+    }
+    // the integral keeps put-call parity exactly
+    const Real forward = spot * dividend->discount(expiry) - strike * riskFree->discount(expiry);
+    if (std::fabs(npv[0] - npv[1] - forward) > 2.0 * tolerance)
+        BOOST_ERROR(std::setprecision(12)
+                    << "put-call parity struck at " << strike << " expiring on " << expiry << ", on "
+                    << dayCounter.name() << " at sigma " << sigma << ", nu " << nu << " and theta " << theta
+                    << ":\n    call less put: " << npv[0] - npv[1] << "\n    forward:       " << forward);
+}
+
 BOOST_AUTO_TEST_CASE(testExpiriesShorterThanNu)
 {
     BOOST_TEST_MESSAGE("Testing the variance-gamma engine on expiries shorter than nu...");
@@ -222,42 +264,7 @@ BOOST_AUTO_TEST_CASE(testExpiriesShorterThanNu)
     // values are the engine's own integral, taken over y = x^(t/nu), on which the density has no singularity, by an
     // adaptive Gauss-Kronrod rule to 1e-12 and by a 2,000,000-segment rule, and with its part below x = 0.1 taken
     // over ln x by an adaptive Gauss-Kronrod rule: the three agree to 4.1e-10.
-    const Date today(10, November, 2026);
-    Settings::instance().evaluationDate() = today;
-    const Real spot = 100.0;
-    const Real tolerance = 1e-5; // the engine's default absolute accuracy
-
-    const auto check = [&](const DayCounter& dayCounter, Real sigma, Real nu, Real theta, Integer days, Real strike,
-                           Real expectedCall, Real expectedPut)
-    {
-        const Handle<YieldTermStructure> riskFree(ext::make_shared<FlatForward>(today, 0.05, dayCounter));
-        const Handle<YieldTermStructure> dividend(ext::make_shared<FlatForward>(today, 0.02, dayCounter));
-        const auto process = ext::make_shared<VarianceGammaProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(spot)),
-                                                                    dividend, riskFree, sigma, nu, theta);
-        const Date expiry = today + days;
-        Real npv[2];
-        for (Option::Type type : {Option::Call, Option::Put})
-        {
-            EuropeanOption option(ext::make_shared<PlainVanillaPayoff>(type, strike),
-                                  ext::make_shared<EuropeanExercise>(expiry));
-            option.setPricingEngine(ext::make_shared<VarianceGammaEngine>(process));
-            const Real expected = type == Option::Call ? expectedCall : expectedPut;
-            const Real calculated = npv[type == Option::Call ? 0 : 1] = option.NPV();
-            if (std::fabs(calculated - expected) > tolerance)
-                BOOST_ERROR(std::setprecision(12)
-                            << type << " struck at " << strike << " expiring on " << expiry << ", on "
-                            << dayCounter.name() << " at sigma " << sigma << ", nu " << nu << " and theta " << theta
-                            << ":\n    calculated: " << calculated << "\n    expected:   " << expected
-                            << "\n    tolerance:  " << tolerance);
-        }
-        // the integral keeps put-call parity exactly
-        const Real forward = spot * dividend->discount(expiry) - strike * riskFree->discount(expiry);
-        if (std::fabs(npv[0] - npv[1] - forward) > 2.0 * tolerance)
-            BOOST_ERROR(std::setprecision(12)
-                        << "put-call parity struck at " << strike << " expiring on " << expiry << ", on "
-                        << dayCounter.name() << " at sigma " << sigma << ", nu " << nu << " and theta " << theta
-                        << ":\n    call less put: " << npv[0] - npv[1] << "\n    forward:       " << forward);
-    };
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
 
     // Until #570 the engine priced the call struck at 90 a day out at 2.60, a quarter of its value, and its call less
     // its put missed the forward by 7.41.
@@ -274,11 +281,34 @@ BOOST_AUTO_TEST_CASE(testExpiriesShorterThanNu)
         {30, 110.0, 0.182525460856, 9.89564680079},
     };
     for (const Row& row : rows)
-        check(Actual365Fixed(), 0.20, 0.10, -0.10, row.days, row.strike, row.call, row.put);
+        checkAgainstTheIntegral(Actual365Fixed(), 0.20, 0.10, -0.10, row.days, row.strike, row.call, row.put);
 
     // At t/nu = 0.49, a put whose part below 0.1 is 4.3e-4 off where the rule there takes its first estimates on the
     // whole range or its halves, not its eighths; until #570 the engine priced it 0.037 low.
-    check(Thirty360(Thirty360::BondBasis), 0.80, 0.50, -0.30, 91, 130.0, 6.02049257519, 34.9166632236);
+    checkAgainstTheIntegral(Thirty360(Thirty360::BondBasis), 0.80, 0.50, -0.30, 91, 130.0, 6.02049257519,
+                            34.9166632236);
+}
+
+BOOST_AUTO_TEST_CASE(testAbsoluteAccuracy)
+{
+    BOOST_TEST_MESSAGE("Testing that the variance-gamma engine prices to its absolute accuracy...");
+
+    // The values above x = 0.1 of the first four rows' options lie in small parts of the integral's long range, where
+    // a rule whose first estimate spans the whole range can miss them: until #578 the engine priced the call struck
+    // at 95 three months out 1.73e-4 too high, and the three puts 8.8e-5, 4.9e-5 and 2.6e-5 too low, the last 18 %
+    // of its value.  The fifth row's call is 1.85e-5 off where the rule above 0.1 takes its first estimate on the
+    // whole range, and its put takes 210 evaluations there; the last row's put is 1.99e-5 off where that rule is
+    // allowed 100 times the engine's accuracy.  The expected values are the engine's own integral, taken as in
+    // testExpiriesShorterThanNu: the two adaptive rules agree to 1.4e-14, and the segment rule to 2.3e-9.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.50, 0.30, -0.20, 91, 95.0, 11.7247966361, 6.04528978857);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.20, 2.00, -0.10, 1, 95.0, 5.02976327009, 0.0222297647071);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.20, 0.05, -0.50, 14, 70.0, 30.0577807614, 0.000345745785404);
+    checkAgainstTheIntegral(Thirty360(Thirty360::BondBasis), 0.20, 0.50, -0.10, 7, 50.0, 50.0098531939,
+                            0.000147033683816);
+    checkAgainstTheIntegral(Actual365Fixed(), 0.20, 1.00, -0.10, 9, 130.0, 0.00623063026945, 29.8953583267);
+    checkAgainstTheIntegral(Thirty360(Thirty360::BondBasis), 0.20, 1.00, -0.10, 182, 95.0, 9.28536329205,
+                            2.92745390506);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

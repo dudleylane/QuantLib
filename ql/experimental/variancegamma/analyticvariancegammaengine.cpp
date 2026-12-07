@@ -20,7 +20,6 @@ FOR A PARTICULAR PURPOSE.  See the license for more details.
 #include <ql/exercise.hpp>
 #include <ql/experimental/variancegamma/analyticvariancegammaengine.hpp>
 #include <ql/math/distributions/gammadistribution.hpp>
-#include <ql/math/integrals/gausslobattointegral.hpp>
 #include <ql/math/integrals/kronrodintegral.hpp>
 #include <ql/math/integrals/segmentintegral.hpp>
 #include <ql/pricingengines/blackscholescalculator.hpp>
@@ -164,7 +163,12 @@ namespace QuantLib
             GaussKronrodNonAdaptive integrator1(absErr_, 1000, 0);
             pvA = integrator1(f, 0, split);
         }
-        GaussLobattoIntegral integrator2(2000, absErr_);
+        // Above 0.1 the integrand can lie in a small part of a long range, as a far out-of-the-money option's does,
+        // and a rule whose first estimate spans the whole range can miss it: until #578 the Gauss-Lobatto rule here
+        // priced a call worth 11.72 too high by 1.73e-4, and a put far out of the money 18 % too low.  A minimum depth
+        // of 2 splits the range into four before any estimate is taken, and the tolerance halves with each split; at a
+        // depth of 0 options measured for #578 missed by up to 9.6e-5.
+        GaussKronrodAdaptive integrator2(absErr_, 2000, 2);
         Real pvB = integrator2(f, split, infinity);
         results_.value = pvA + pvB;
     }
