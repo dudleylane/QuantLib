@@ -45,6 +45,17 @@ namespace QuantLib
         exact where their day counters are proportional, as Actual360 and Actual365Fixed are, and otherwise an
         approximation at the dates between today and the expiry.
 
+        Every order works in units of variance, so the engine refuses a volatility with none from the risk-free
+        curve's reference date to the expiry.  Order 2 integrates over two times, and a price takes thousands of times
+        as long as one at order 1.
+
+        The expansion is in the departure of the drift per unit of variance from its average, so where the barrier
+        matters and that drift changes over the option's life, it converges more slowly as the volatility falls, and
+        the engine's terms move away from the expansion's (#563).  On an up-and-out put under a barrier of 120, with
+        r - q rising from 0 to 6 % over a year and the forward ending on the barrier, a strike of 119 is 2.2 % off at
+        order 1 and 0.54 % off at order 2 at a volatility of 2 %, and at 1 % the second-order term is larger than the
+        first.
+
         \warning This was reported to fail tests on Mac OS X 10.8.4.
 
         \ingroup barrierengines
