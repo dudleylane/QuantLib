@@ -20,6 +20,7 @@
 
 #include <ql/exercise.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
 #include <iterator>
 #include <utility>
@@ -63,8 +64,12 @@ namespace QuantLib
         ext::shared_ptr<StrikedTypePayoff> payoff = ext::dynamic_pointer_cast<StrikedTypePayoff>(arguments_.payoff);
         QL_REQUIRE(payoff, "non-striked payoff given");
 
-        Real variance = process_->blackVolatility()->blackVariance(arguments_.exercise->lastDate(), payoff->strike());
-        DiscountFactor dividendDiscount = process_->dividendYield()->discount(arguments_.exercise->lastDate());
+        // The dividend curve and the volatility from their own reference dates to the exercise, with none of either
+        // before it starts: no dividend and no variance to an exercise before then (#555).
+        Real variance = detail::blackVarianceOnClock(process_->blackVolatility(), arguments_.exercise->lastDate(),
+                                                     payoff->strike());
+        DiscountFactor dividendDiscount =
+            detail::discountOnClock(process_->dividendYield(), arguments_.exercise->lastDate());
         DiscountFactor df = discountPtr->discount(arguments_.exercise->lastDate());
         DiscountFactor riskFreeDiscountForFwdEstimation =
             process_->riskFreeRate()->discount(arguments_.exercise->lastDate());
@@ -82,15 +87,14 @@ namespace QuantLib
         results_.gamma = black.gamma(spot);
 
         DayCounter rfdc = discountPtr->dayCounter();
-        DayCounter divdc = process_->dividendYield()->dayCounter();
-        DayCounter voldc = process_->blackVolatility()->dayCounter();
         Time t = rfdc.yearFraction(process_->riskFreeRate()->referenceDate(), arguments_.exercise->lastDate());
         results_.rho = black.rho(t);
 
-        t = divdc.yearFraction(process_->dividendYield()->referenceDate(), arguments_.exercise->lastDate());
+        // the dividend curve's own time and the volatility's, 0 for an exercise before either starts (#555)
+        t = detail::ownTime(**process_->dividendYield(), arguments_.exercise->lastDate());
         results_.dividendRho = black.dividendRho(t);
 
-        t = voldc.yearFraction(process_->blackVolatility()->referenceDate(), arguments_.exercise->lastDate());
+        t = detail::ownTime(**process_->blackVolatility(), arguments_.exercise->lastDate());
         results_.vega = black.vega(t);
         try
         {
@@ -106,7 +110,7 @@ namespace QuantLib
         results_.strikeSensitivity = black.strikeSensitivity();
         results_.itmCashProbability = black.itmCashProbability();
 
-        Real tte = process_->blackVolatility()->timeFromReference(arguments_.exercise->lastDate());
+        Real tte = t; // the volatility's own time, as vega's and theta's (#555)
         // The additional results, in the order of the map's keys. Where reset() kept the last calculation's entries
         // and they have these keys, which the walk below checks in this order, write the values into them and hand
         // them back, which allocates nothing; otherwise insert them, as before (#88). Out of order, the walk would

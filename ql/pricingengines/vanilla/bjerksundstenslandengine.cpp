@@ -25,6 +25,7 @@
 #include <ql/math/distributions/normaldistribution.hpp>
 #include <ql/math/functional.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/baroneadesiwhaleyengine.hpp>
 #include <ql/pricingengines/vanilla/bjerksundstenslandengine.hpp>
 #include <algorithm>
@@ -346,15 +347,14 @@ namespace QuantLib
         results.gamma = black.gamma(S);
 
         const DayCounter rfdc = process_->riskFreeRate()->dayCounter();
-        const DayCounter divdc = process_->dividendYield()->dayCounter();
-        const DayCounter voldc = process_->blackVolatility()->dayCounter();
         Time t = rfdc.yearFraction(process_->riskFreeRate()->referenceDate(), arguments_.exercise->lastDate());
         results.rho = black.rho(t);
 
-        t = divdc.yearFraction(process_->dividendYield()->referenceDate(), arguments_.exercise->lastDate());
+        // each structure's own time, 0 for an exercise before it starts (#555)
+        t = detail::ownTime(**process_->dividendYield(), arguments_.exercise->lastDate());
         results.dividendRho = black.dividendRho(t);
 
-        t = voldc.yearFraction(process_->blackVolatility()->referenceDate(), arguments_.exercise->lastDate());
+        t = detail::ownTime(**process_->blackVolatility(), arguments_.exercise->lastDate());
         results.vega = black.vega(t);
         results.theta = black.theta(S, t);
         results.thetaPerDay = black.thetaPerDay(S, t);
@@ -684,8 +684,10 @@ namespace QuantLib
         ext::shared_ptr<PlainVanillaPayoff> payoff = ext::dynamic_pointer_cast<PlainVanillaPayoff>(arguments_.payoff);
         QL_REQUIRE(payoff, "non-plain payoff given");
 
-        Real variance = process_->blackVolatility()->blackVariance(ex->lastDate(), payoff->strike());
-        DiscountFactor dividendDiscount = process_->dividendYield()->discount(ex->lastDate());
+        // The volatility and the dividend curve from their own reference dates, with no variance and no dividend
+        // before either starts (#555).
+        Real variance = detail::blackVarianceOnClock(process_->blackVolatility(), ex->lastDate(), payoff->strike());
+        DiscountFactor dividendDiscount = detail::discountOnClock(process_->dividendYield(), ex->lastDate());
         DiscountFactor riskFreeDiscount = process_->riskFreeRate()->discount(ex->lastDate());
         Real spot = process_->stateVariable()->value();
         QL_REQUIRE(spot > 0.0, "negative or null underlying given");
@@ -732,8 +734,7 @@ namespace QuantLib
 
             Time tr = process_->riskFreeRate()->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(),
                                                                           arguments_.exercise->lastDate());
-            Time tq = process_->dividendYield()->dayCounter().yearFraction(process_->dividendYield()->referenceDate(),
-                                                                           arguments_.exercise->lastDate());
+            Time tq = detail::ownTime(**process_->dividendYield(), arguments_.exercise->lastDate());
 
             results_.rho *= tr / tq;
             results_.dividendRho *= tq / tr;

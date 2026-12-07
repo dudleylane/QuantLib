@@ -130,7 +130,9 @@ namespace QuantLib
 
         if (barrierType == DoubleBarrier::KnockIn || barrierType == DoubleBarrier::KnockOut)
         {
-            Real variance = process_->blackVolatility()->blackVariance(arguments_.exercise->lastDate(), strike);
+            // from the volatility's own reference date, with none of it before it starts (#555)
+            Real variance =
+                detail::blackVarianceOnClock(process_->blackVolatility(), arguments_.exercise->lastDate(), strike);
             if (variance < QL_EPSILON)
             {
                 // The underlying follows its forward, and leaves the corridor if the forward does.

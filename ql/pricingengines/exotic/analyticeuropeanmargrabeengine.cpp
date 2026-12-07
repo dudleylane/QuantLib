@@ -21,6 +21,7 @@
 #include <ql/instruments/payoffs.hpp>
 #include <ql/math/distributions/normaldistribution.hpp>
 #include <ql/pricingengines/exotic/analyticeuropeanmargrabeengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <utility>
 
 namespace QuantLib
@@ -53,13 +54,14 @@ namespace QuantLib
         Real s1 = process1_->stateVariable()->value();
         Real s2 = process2_->stateVariable()->value();
 
-        Real variance1 = process1_->blackVolatility()->blackVariance(exercise->lastDate(), s1);
-        Real variance2 = process2_->blackVolatility()->blackVariance(exercise->lastDate(), s2);
+        // Each volatility and dividend curve from its own reference date, with none of it before it starts (#555).
+        Real variance1 = detail::blackVarianceOnClock(process1_->blackVolatility(), exercise->lastDate(), s1);
+        Real variance2 = detail::blackVarianceOnClock(process2_->blackVolatility(), exercise->lastDate(), s2);
 
         DiscountFactor riskFreeDiscount = process1_->riskFreeRate()->discount(exercise->lastDate());
 
-        DiscountFactor dividendDiscount1 = process1_->dividendYield()->discount(exercise->lastDate());
-        DiscountFactor dividendDiscount2 = process2_->dividendYield()->discount(exercise->lastDate());
+        DiscountFactor dividendDiscount1 = detail::discountOnClock(process1_->dividendYield(), exercise->lastDate());
+        DiscountFactor dividendDiscount2 = detail::discountOnClock(process2_->dividendYield(), exercise->lastDate());
 
         Real forward1 = process1_->stateVariable()->value() * dividendDiscount1 / riskFreeDiscount;
         Real forward2 = process2_->stateVariable()->value() * dividendDiscount2 / riskFreeDiscount;

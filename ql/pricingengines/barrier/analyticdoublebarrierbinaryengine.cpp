@@ -341,7 +341,9 @@ namespace QuantLib
         Real spot = process_->stateVariable()->value();
         QL_REQUIRE(spot > 0.0, "negative or null underlying given");
 
-        Real variance = process_->blackVolatility()->blackVariance(arguments_.exercise->lastDate(), payoff->strike());
+        // from the volatility's own reference date, with none of it before it starts (#555)
+        Real variance = detail::blackVarianceOnClock(process_->blackVolatility(), arguments_.exercise->lastDate(),
+                                                     payoff->strike());
         Real barrier_lo = arguments_.barrier_lo;
         Real barrier_hi = arguments_.barrier_hi;
         DoubleBarrier::Type barrierType = arguments_.barrierType;

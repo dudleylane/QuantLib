@@ -20,6 +20,7 @@
 #include <ql/exercise.hpp>
 #include <ql/math/expm1.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanvasicekengine.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
 #include <algorithm>
@@ -55,8 +56,9 @@ namespace QuantLib
         Real kappa = vasicekProcess_->a();
         Real sigma_r = vasicekProcess_->sigma();
         Real r_t = vasicekProcess_->r0();
-        // Net of the dividends paid until maturity.
-        Real S_t = blackProcess_->x0() * blackProcess_->dividendYield()->discount(maturity);
+        // Net of the dividends paid until maturity, from the dividend curve's own reference date, with none before it
+        // starts (#555).
+        Real S_t = blackProcess_->x0() * detail::discountOnClock(blackProcess_->dividendYield(), maturity);
         Real K = payoff->strike();
 
         // The forward's variance is the integral over [0, T] of
@@ -64,7 +66,7 @@ namespace QuantLib
         // with g(x) = (1 - exp(-a x)) / a. The stock's part is the term structure's variance, so that it's the term
         // structure's on any day counter, and the rate's is sigma_r^2 T^3 h(a T) / 2, with phi and h as in the
         // Vasicek model.
-        Real stockVariance = volatility->blackVariance(maturity, K);
+        Real stockVariance = detail::blackVarianceOnClock(volatility, maturity, K); // none before it starts (#555)
         Real phi, h;
         detail::decayPhiAndH(kappa * T, phi, h);
         Real variance = stockVariance + 0.5 * sigma_r * sigma_r * T * T * T * h;

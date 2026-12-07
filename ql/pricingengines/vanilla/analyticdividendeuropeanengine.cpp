@@ -41,6 +41,8 @@ namespace QuantLib
         ext::shared_ptr<StrikedTypePayoff> payoff = ext::dynamic_pointer_cast<StrikedTypePayoff>(arguments_.payoff);
         QL_REQUIRE(payoff, "non-striked payoff given");
 
+        // The dividend curve and the volatility are read from their own reference dates, with none of either before
+        // it starts: no dividend yield and no variance to a date before then (#555).
         Date settlementDate = process_->riskFreeRate()->referenceDate();
         Real riskless = 0.0;
         Size i;
@@ -52,18 +54,20 @@ namespace QuantLib
             {
 
                 riskless += dividends_[i]->amount() * process_->riskFreeRate()->discount(cashFlowDate) /
-                            process_->dividendYield()->discount(cashFlowDate);
+                            detail::discountOnClock(process_->dividendYield(), cashFlowDate);
             }
         }
 
         Real spot = process_->stateVariable()->value() - riskless;
         QL_REQUIRE(spot > 0.0, "negative or null underlying after subtracting dividends");
 
-        DiscountFactor dividendDiscount = process_->dividendYield()->discount(arguments_.exercise->lastDate());
+        DiscountFactor dividendDiscount =
+            detail::discountOnClock(process_->dividendYield(), arguments_.exercise->lastDate());
         DiscountFactor riskFreeDiscount = process_->riskFreeRate()->discount(arguments_.exercise->lastDate());
         Real forwardPrice = spot * dividendDiscount / riskFreeDiscount;
 
-        Real variance = process_->blackVolatility()->blackVariance(arguments_.exercise->lastDate(), payoff->strike());
+        Real variance = detail::blackVarianceOnClock(process_->blackVolatility(), arguments_.exercise->lastDate(),
+                                                     payoff->strike());
 
         BlackCalculator black(payoff, forwardPrice, std::sqrt(variance), riskFreeDiscount);
 
@@ -72,7 +76,7 @@ namespace QuantLib
         results_.gamma = black.gamma(spot);
 
         DayCounter voldc = process_->blackVolatility()->dayCounter();
-        Time t = voldc.yearFraction(process_->blackVolatility()->referenceDate(), arguments_.exercise->lastDate());
+        Time t = detail::ownTime(**process_->blackVolatility(), arguments_.exercise->lastDate());
         results_.vega = black.vega(t);
 
         // Theta is per year of the volatility's day counter, as AnalyticEuropeanEngine's is, and so are the rates in
@@ -89,7 +93,8 @@ namespace QuantLib
                 delta_theta -= dividends_[i]->amount() *
                                (detail::zeroRateOnClock(process_->riskFreeRate(), d, volatilityTime) -
                                 detail::zeroRateOnClock(process_->dividendYield(), d, volatilityTime)) *
-                               process_->riskFreeRate()->discount(d) / process_->dividendYield()->discount(d);
+                               process_->riskFreeRate()->discount(d) /
+                               detail::discountOnClock(process_->dividendYield(), d);
 
                 Time t = process_->time(d);
                 delta_rho += dividends_[i]->amount() * t * process_->riskFreeRate()->discount(t) /

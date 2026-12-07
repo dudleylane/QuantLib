@@ -33,6 +33,7 @@
 #include <ql/instruments/europeanoption.hpp>
 #include <ql/instruments/holderextensibleoption.hpp>
 #include <ql/instruments/lookbackoption.hpp>
+#include <ql/instruments/margrabeoption.hpp>
 #include <ql/instruments/partialtimebarrieroption.hpp>
 #include <ql/instruments/payoffs.hpp>
 #include <ql/instruments/simplechooseroption.hpp>
@@ -42,6 +43,7 @@
 #include <ql/instruments/vanillaoption.hpp>
 #include <ql/instruments/vanillaswingoption.hpp>
 #include <ql/instruments/varianceswap.hpp>
+#include <ql/instruments/writerextensibleoption.hpp>
 #include <ql/methods/finitedifferences/meshers/fdmblackscholesmesher.hpp>
 #include <ql/methods/finitedifferences/meshers/fdmblackscholesmultistrikemesher.hpp>
 #include <ql/methods/finitedifferences/meshers/fdmmeshercomposite.hpp>
@@ -53,10 +55,13 @@
 #include <ql/methods/finitedifferences/operators/fdmlinearoplayout.hpp>
 #include <ql/pricingengines/asian/analytic_cont_geom_av_price.hpp>
 #include <ql/pricingengines/asian/analytic_discr_geom_av_price.hpp>
+#include <ql/pricingengines/asian/choiasianengine.hpp>
 #include <ql/pricingengines/asian/continuousarithmeticasianlevyengine.hpp>
 #include <ql/pricingengines/asian/fdblackscholesasianengine.hpp>
 #include <ql/pricingengines/asian/mc_discr_arith_av_price.hpp>
+#include <ql/pricingengines/asian/turnbullwakemanasianengine.hpp>
 #include <ql/pricingengines/barrier/analyticbarrierengine.hpp>
+#include <ql/pricingengines/barrier/analyticbinarybarrierengine.hpp>
 #include <ql/pricingengines/barrier/analyticdoublebarrierbinaryengine.hpp>
 #include <ql/pricingengines/barrier/analyticdoublebarrierengine.hpp>
 #include <ql/pricingengines/barrier/analyticpartialtimebarrieroptionengine.hpp>
@@ -65,30 +70,46 @@
 #include <ql/pricingengines/barrier/binomialbarrierengine.hpp>
 #include <ql/pricingengines/barrier/fdblackscholesbarrierengine.hpp>
 #include <ql/pricingengines/barrier/mcbarrierengine.hpp>
+#include <ql/pricingengines/basket/bjerksundstenslandspreadengine.hpp>
+#include <ql/pricingengines/basket/choibasketengine.hpp>
+#include <ql/pricingengines/basket/denglizhoubasketengine.hpp>
 #include <ql/pricingengines/basket/fd2dblackscholesvanillaengine.hpp>
 #include <ql/pricingengines/basket/fdndimblackscholesvanillaengine.hpp>
+#include <ql/pricingengines/basket/kirkengine.hpp>
 #include <ql/pricingengines/basket/mcamericanbasketengine.hpp>
 #include <ql/pricingengines/basket/mceuropeanbasketengine.hpp>
+#include <ql/pricingengines/basket/operatorsplittingspreadengine.hpp>
+#include <ql/pricingengines/basket/singlefactorbsmbasketengine.hpp>
+#include <ql/pricingengines/basket/stulzengine.hpp>
 #include <ql/pricingengines/blackformula.hpp>
 #include <ql/pricingengines/bond/binomialconvertibleengine.hpp>
+#include <ql/pricingengines/exotic/analyticamericanmargrabeengine.hpp>
 #include <ql/pricingengines/exotic/analyticcomplexchooserengine.hpp>
 #include <ql/pricingengines/exotic/analyticcompoundoptionengine.hpp>
+#include <ql/pricingengines/exotic/analyticeuropeanmargrabeengine.hpp>
 #include <ql/pricingengines/exotic/analyticholderextensibleoptionengine.hpp>
 #include <ql/pricingengines/exotic/analyticsimplechooserengine.hpp>
 #include <ql/pricingengines/exotic/analytictwoassetcorrelationengine.hpp>
+#include <ql/pricingengines/exotic/analyticwriterextensibleoptionengine.hpp>
 #include <ql/pricingengines/forward/replicatingvarianceswapengine.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuousfixedlookback.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuousfloatinglookback.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuouspartialfixedlookback.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuouspartialfloatinglookback.hpp>
+#include <ql/pricingengines/vanilla/analyticdigitalamericanengine.hpp>
 #include <ql/pricingengines/vanilla/analyticdividendeuropeanengine.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
+#include <ql/pricingengines/vanilla/analyticeuropeanvasicekengine.hpp>
+#include <ql/pricingengines/vanilla/baroneadesiwhaleyengine.hpp>
 #include <ql/pricingengines/vanilla/binomialengine.hpp>
+#include <ql/pricingengines/vanilla/bjerksundstenslandengine.hpp>
 #include <ql/pricingengines/vanilla/cashdividendeuropeanengine.hpp>
 #include <ql/pricingengines/vanilla/fdblackscholesshoutengine.hpp>
 #include <ql/pricingengines/vanilla/fdblackscholesvanillaengine.hpp>
 #include <ql/pricingengines/vanilla/fdcirvanillaengine.hpp>
 #include <ql/pricingengines/vanilla/fdsimplebsswingengine.hpp>
+#include <ql/pricingengines/vanilla/integralengine.hpp>
+#include <ql/pricingengines/vanilla/juquadraticengine.hpp>
 #include <ql/pricingengines/vanilla/mcamericanengine.hpp>
 #include <ql/pricingengines/vanilla/mcdigitalengine.hpp>
 #include <ql/pricingengines/vanilla/mceuropeanengine.hpp>
@@ -2818,13 +2839,19 @@ namespace
         };
     }
 
-    // A double-barrier option, on an analytic engine, in a year.
+    // A double-barrier option, on an analytic engine, at the given strike in the given number of days: by default,
+    // at 100 in a year.
     template <class Engine>
-    ClockPricer laterDoubleBarrierPricer(DoubleBarrier::Type barrierType, Real low, Real high, Option::Type type)
+    ClockPricer laterDoubleBarrierPricer(DoubleBarrier::Type barrierType,
+                                         Real low,
+                                         Real high,
+                                         Option::Type type,
+                                         Real strike = 100.0,
+                                         Integer days = 365)
     {
         return [=](const ClockProcess& process)
         {
-            DoubleBarrierOption option(barrierType, low, high, 0.0, clockPayoff(type, 100.0), clockExercise(365));
+            DoubleBarrierOption option(barrierType, low, high, 0.0, clockPayoff(type, strike), clockExercise(days));
             option.setPricingEngine(ext::make_shared<Engine>(process));
             return option.NPV();
         };
@@ -2867,9 +2894,9 @@ namespace
                  return o.NPV();
              }},
         };
-        // These read a structure by date, and refuse a date before its reference date (#555): the options exercised
-        // today and tomorrow, before the volatility starts.
-        if (days > 1)
+        // These read the dividend curve and the volatility through the helpers since #555, and Vecer's engine takes the
+        // option exercised today to AnalyticEuropeanEngine: before, they refused the options exercised today and
+        // tomorrow, before the volatility starts, and QD+ the one exercised today, before the dividend curve starts.
         {
             const std::vector<std::pair<std::string, ClockPricer>> byDate = {
                 {"European " + option + ", AnalyticDividendEuropeanEngine with 2 in 182 days",
@@ -2896,24 +2923,9 @@ namespace
                          process, DividendVector({today + 60, today + 240}, {2.0, 2.0})));
                      return o.NPV();
                  }},
-            };
-            pricers.insert(pricers.end(), byDate.begin(), byDate.end());
-        }
-        // Nor do these price the option exercised today: QD+ refuses it, before the dividend curve starts (#555);
-        // Levy's engine returns NaN where the averaging starts on the exercise date (#558); and Vecer's takes it to
-        // AnalyticEuropeanEngine, which refuses it before the volatility starts (#555).
-        if (days > 0)
-        {
-            const std::vector<std::pair<std::string, ClockPricer>> averages = {
-                {"Levy's continuous arithmetic average " + option,
-                 [=](const ClockProcess& process)
-                 {
-                     ContinuousAveragingAsianOption o(Average::Arithmetic, today, clockPayoff(type, strike),
-                                                      clockExercise(days));
-                     o.setPricingEngine(ext::make_shared<ContinuousArithmeticAsianLevyEngine>(
-                         process, Handle<Quote>(ext::make_shared<SimpleQuote>(100.0))));
-                     return o.NPV();
-                 }},
+                {"double knock-out " + option + " between 80 and 120",
+                 laterDoubleBarrierPricer<AnalyticDoubleBarrierEngine>(DoubleBarrier::KnockOut, 80.0, 120.0, type,
+                                                                       strike, days)},
                 {"Vecer's continuous arithmetic average " + option,
                  [=](const ClockProcess& process)
                  {
@@ -2932,13 +2944,36 @@ namespace
                      return o.NPV();
                  }},
             };
-            pricers.insert(pricers.end(), averages.begin(), averages.end());
+            pricers.insert(pricers.end(), byDate.begin(), byDate.end());
+        }
+        // Levy's engine returns NaN where the averaging starts on the exercise date, today (#558), and the double
+        // no-touch engine refuses an option expiring today.
+        if (days > 0)
+        {
+            pricers.emplace_back("Levy's continuous arithmetic average " + option,
+                                 [=](const ClockProcess& process)
+                                 {
+                                     ContinuousAveragingAsianOption o(Average::Arithmetic, today,
+                                                                      clockPayoff(type, strike), clockExercise(days));
+                                     o.setPricingEngine(ext::make_shared<ContinuousArithmeticAsianLevyEngine>(
+                                         process, Handle<Quote>(ext::make_shared<SimpleQuote>(100.0))));
+                                     return o.NPV();
+                                 });
+            if (type == Option::Call)
+                pricers.emplace_back(
+                    "double no-touch paying 1 between 80 and 130",
+                    [=](const ClockProcess& process)
+                    {
+                        DoubleBarrierOption o(DoubleBarrier::KnockOut, 80.0, 130.0, 0.0,
+                                              ext::make_shared<CashOrNothingPayoff>(Option::Call, 0.0, 1.0),
+                                              clockExercise(days));
+                        o.setPricingEngine(ext::make_shared<AnalyticDoubleBarrierBinaryEngine>(process));
+                        return o.NPV();
+                    });
         }
         if (days == 365)
         {
             const std::vector<std::pair<std::string, ClockPricer>> yearly = {
-                {"double knock-out " + option + " between 80 and 120",
-                 laterDoubleBarrierPricer<AnalyticDoubleBarrierEngine>(DoubleBarrier::KnockOut, 80.0, 120.0, type)},
                 {"double knock-out " + option + " between 80 and 120, Suo and Wang's engine",
                  laterDoubleBarrierPricer<SuoWangDoubleBarrierEngine>(DoubleBarrier::KnockOut, 80.0, 120.0, type)},
                 {"down-and-out " + option + " over 90 watched from 182 days",
@@ -3023,18 +3058,210 @@ namespace
                         o.setPricingEngine(ext::make_shared<AnalyticComplexChooserEngine>(process));
                         return o.NPV();
                     });
-                pricers.emplace_back(
-                    "double no-touch paying 1 between 80 and 130",
-                    [=](const ClockProcess& process)
-                    {
-                        DoubleBarrierOption o(DoubleBarrier::KnockOut, 80.0, 130.0, 0.0,
-                                              ext::make_shared<CashOrNothingPayoff>(Option::Call, 0.0, 1.0),
-                                              clockExercise(365));
-                        o.setPricingEngine(ext::make_shared<AnalyticDoubleBarrierBinaryEngine>(process));
-                        return o.NPV();
-                    });
             }
         }
+        return pricers;
+    }
+
+    // A vanilla option on an engine built from the process and the given arguments.
+    template <class Engine, class... Args>
+    ClockPricer laterVanillaPricer(const ext::shared_ptr<StrikedTypePayoff>& payoff,
+                                   const ext::shared_ptr<Exercise>& exercise,
+                                   Args... args)
+    {
+        return [=](const ClockProcess& process)
+        {
+            VanillaOption option(payoff, exercise);
+            option.setPricingEngine(ext::make_shared<Engine>(process, args...));
+            return option.NPV();
+        };
+    }
+
+    // An option on two assets, each the process, made by the given function, on an engine built from the two and the
+    // given arguments.
+    template <class Engine, class Make, class... Args>
+    ClockPricer laterTwoAssetPricer(Make make, Args... args)
+    {
+        return [=](const ClockProcess& process)
+        {
+            const auto option = make();
+            option->setPricingEngine(ext::make_shared<Engine>(process, process, args...));
+            return option->NPV();
+        };
+    }
+
+    // A basket option on two assets, each the process, on an engine built from the two and the given arguments.
+    template <class Engine, class... Args>
+    ClockPricer laterBasketPricer(Option::Type type, Real first, Real second, Real strike, Integer days, Args... args)
+    {
+        return [=](const ClockProcess& process)
+        {
+            Array weights(2);
+            weights[0] = first;
+            weights[1] = second;
+            BasketOption option(ext::make_shared<AverageBasketPayoff>(clockPayoff(type, strike), weights),
+                                clockExercise(days));
+            option.setPricingEngine(ext::make_shared<Engine>(std::vector<ClockProcess>{process, process}, args...));
+            return option.NPV();
+        };
+    }
+
+    // An arithmetic average over daily fixings from today to the exercise, or over twelve monthly ones to an exercise
+    // in a year, on an engine built from the process.
+    template <class Engine>
+    ClockPricer laterAveragePricer(Option::Type type, Real strike, Integer days)
+    {
+        return [=](const ClockProcess& process)
+        {
+            const Date today = Settings::instance().evaluationDate();
+            std::vector<Date> fixings;
+            if (days < 365)
+            {
+                for (Integer day = 0; day <= days; ++day)
+                    fixings.push_back(today + day);
+            }
+            else
+            {
+                for (Integer month = 1; month <= 12; ++month)
+                    fixings.push_back(today + Period(month, Months));
+            }
+            DiscreteAveragingAsianOption option(Average::Arithmetic, 0.0, 0, fixings, clockPayoff(type, strike),
+                                                ext::make_shared<EuropeanExercise>(fixings.back()));
+            option.setPricingEngine(ext::make_shared<Engine>(process));
+            return option.NPV();
+        };
+    }
+
+    // More engines that read the dividend curve and the volatility through the helpers since #555, on options of the
+    // given type in the given number of days: before, each refused an option exercised before either starts.  These
+    // price an option with no variance to its exercise; laterDividendPricers() has the others.
+    std::vector<std::pair<std::string, ClockPricer>> laterByDatePricers(Option::Type type, Integer days)
+    {
+        const std::string option = type == Option::Call ? "call" : "put";
+        const Date today = Settings::instance().evaluationDate();
+        const Real strike = days > 1 ? 100.0 : strikeInTheMoney(type);
+        const auto american = [=](bool atExpiry)
+        { return ext::make_shared<AmericanExercise>(today, today + days, atExpiry); };
+        const auto digital = ext::make_shared<CashOrNothingPayoff>(type, type == Option::Call ? 105.0 : 95.0, 10.0);
+        const auto spread = [=]()
+        {
+            return ext::make_shared<BasketOption>(
+                ext::make_shared<SpreadBasketPayoff>(clockPayoff(type, type == Option::Call ? -10.0 : 10.0)),
+                clockExercise(days));
+        };
+        // in the money, at quantities of 2 and 1, for a call; out of it, at 1 and 2, for a put
+        const Integer first = type == Option::Call ? 2 : 1, second = type == Option::Call ? 1 : 2;
+        std::vector<std::pair<std::string, ClockPricer>> pricers = {
+            {"European " + option + ", AnalyticEuropeanEngine",
+             laterVanillaPricer<AnalyticEuropeanEngine>(clockPayoff(type, strike), clockExercise(days))},
+            {"American " + option + ", Barone-Adesi and Whaley's engine",
+             laterVanillaPricer<BaroneAdesiWhaleyApproximationEngine>(clockPayoff(type, strike), american(false))},
+            {"American " + option + ", Bjerksund and Stensland's engine",
+             laterVanillaPricer<BjerksundStenslandApproximationEngine>(clockPayoff(type, strike), american(false))},
+            {"American " + option + ", Ju's engine",
+             laterVanillaPricer<JuQuadraticApproximationEngine>(clockPayoff(type, strike), american(false))},
+            {"European " + option + ", AnalyticBlackVasicekEngine at a correlation of 0.5",
+             laterVanillaPricer<AnalyticBlackVasicekEngine>(clockPayoff(type, strike), clockExercise(days),
+                                                            ext::make_shared<Vasicek>(0.05, 0.3, 0.05, 0.01), 0.5)},
+            {"arithmetic average " + option + ", Turnbull and Wakeman's engine",
+             laterAveragePricer<TurnbullWakemanAsianEngine>(type, strike, days)},
+            {"arithmetic average " + option + ", Choi's engine",
+             laterAveragePricer<ChoiAsianEngine>(type, strike, days)},
+            {"digital American " + option + " paying 10 at the hit",
+             laterVanillaPricer<AnalyticDigitalAmericanEngine>(digital, american(false))},
+            {"digital American " + option + " paying 10 at expiry",
+             laterVanillaPricer<AnalyticDigitalAmericanEngine>(digital, american(true))},
+            {"down-and-in binary " + option + " under 95 paying 10 at expiry",
+             [=](const ClockProcess& process)
+             {
+                 BarrierOption o(Barrier::DownIn, 95.0, 0.0, ext::make_shared<CashOrNothingPayoff>(type, 100.0, 10.0),
+                                 american(true));
+                 o.setPricingEngine(ext::make_shared<AnalyticBinaryBarrierEngine>(process));
+                 return o.NPV();
+             }},
+            {"writer-extensible " + option + ", by 182 days at 105",
+             [=](const ClockProcess& process)
+             {
+                 WriterExtensibleOption o(ext::make_shared<PlainVanillaPayoff>(type, strike), clockExercise(days),
+                                          ext::make_shared<PlainVanillaPayoff>(type, 105.0), clockExercise(days + 182));
+                 o.setPricingEngine(ext::make_shared<AnalyticWriterExtensibleOptionEngine>(process));
+                 return o.NPV();
+             }},
+            {"Kirk's spread " + option, laterTwoAssetPricer<KirkEngine>(spread, 0.5)},
+            {"Bjerksund and Stensland's spread " + option,
+             laterTwoAssetPricer<BjerksundStenslandSpreadEngine>(spread, 0.5)},
+            {"single-factor basket " + option,
+             laterBasketPricer<SingleFactorBsmBasketEngine>(type, 0.5, 0.5, strike, days)},
+            {"European Margrabe " + option,
+             laterTwoAssetPricer<AnalyticEuropeanMargrabeEngine>(
+                 [=]() { return ext::make_shared<MargrabeOption>(first, second, clockExercise(days)); }, 0.5)},
+        };
+        // With no strike left, Turnbull and Wakeman's engine takes the average's forward alone.
+        if (type == Option::Call)
+            pricers.emplace_back("arithmetic average call struck at 0, Turnbull and Wakeman's engine",
+                                 laterAveragePricer<TurnbullWakemanAsianEngine>(type, 0.0, days));
+        // These refuse an option exercised today on every market, whatever the structures' reference dates.
+        if (days > 0)
+        {
+            const Matrix correlation = {{1.0, 0.5}, {0.5, 1.0}};
+            pricers.emplace_back("Choi's basket " + option,
+                                 laterBasketPricer<ChoiBasketEngine>(type, 0.5, 0.5, strike, days, correlation));
+            pricers.emplace_back(
+                "American Margrabe " + option,
+                laterTwoAssetPricer<AnalyticAmericanMargrabeEngine>(
+                    [=]() { return ext::make_shared<MargrabeOption>(first, second, american(false)); }, 0.5));
+            if (type == Option::Call)
+                pricers.emplace_back(
+                    "replicated fair variance of a swap from today",
+                    [=](const ClockProcess& process)
+                    {
+                        std::vector<Real> calls, puts;
+                        for (Real k = 100.0; k <= 150.0; k += 5.0)
+                            calls.push_back(k);
+                        for (Real k = 100.0; k >= 50.0; k -= 5.0)
+                            puts.push_back(k);
+                        VarianceSwap o(Position::Long, 0.04, 50000.0, today, today + days);
+                        o.setPricingEngine(ext::make_shared<ReplicatingVarianceSwapEngine>(process, 5.0, calls, puts));
+                        return o.variance();
+                    });
+        }
+        return pricers;
+    }
+
+    // The engines whose reads go through the helpers since #555 and which refuse, or price NaN, with no variance to
+    // the exercise, on options of the given type exercised tomorrow, where the dividend curve starts later and the
+    // volatility doesn't.
+    std::vector<std::pair<std::string, ClockPricer>> laterDividendPricers(Option::Type type)
+    {
+        const std::string option = type == Option::Call ? "call" : "put";
+        const Real strike = strikeInTheMoney(type);
+        const auto spread = [=]()
+        {
+            return ext::make_shared<BasketOption>(
+                ext::make_shared<SpreadBasketPayoff>(clockPayoff(type, type == Option::Call ? -10.0 : 10.0)),
+                clockExercise(1));
+        };
+        std::vector<std::pair<std::string, ClockPricer>> pricers = {
+            {"European " + option + ", IntegralEngine",
+             laterVanillaPricer<IntegralEngine>(clockPayoff(type, strike), clockExercise(1))},
+            {"operator-splitting spread " + option, laterTwoAssetPricer<OperatorSplittingSpreadEngine>(spread, 0.5)},
+            {"Deng, Li and Zhou's spread " + option,
+             laterBasketPricer<DengLiZhouBasketEngine>(type, 1.0, -1.0, type == Option::Call ? -10.0 : 10.0, 1,
+                                                       Matrix{{1.0, 0.5}, {0.5, 1.0}})},
+            {"Stulz's " + option + " on the maximum",
+             laterTwoAssetPricer<StulzEngine>(
+                 [=]()
+                 {
+                     return ext::make_shared<BasketOption>(ext::make_shared<MaxBasketPayoff>(clockPayoff(type, strike)),
+                                                           clockExercise(1));
+                 },
+                 0.5)},
+        };
+        // at the money, at quantities of 1 and 1
+        if (type == Option::Call)
+            pricers.emplace_back("European Margrabe exchange at the money",
+                                 laterTwoAssetPricer<AnalyticEuropeanMargrabeEngine>(
+                                     []() { return ext::make_shared<MargrabeOption>(1, 1, clockExercise(1)); }, 0.5));
         return pricers;
     }
 
@@ -3573,6 +3800,47 @@ BOOST_AUTO_TEST_CASE(testGreeksOnStructuresThatStartLater)
                 {
                     checkClockClose(compound.vega(), central(*vol, compound), 1.0e-7);
                 }
+                // AnalyticEuropeanEngine's and AnalyticDividendEuropeanEngine's, which take the dividend rho and the
+                // vega over each structure's own span, none of it before it starts (#555)
+                VanillaOption european(clockPayoff(type, 100.0), clockExercise(365));
+                european.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+                VanillaOption dividend(clockPayoff(type, 100.0), clockExercise(365));
+                dividend.setPricingEngine(
+                    ext::make_shared<AnalyticDividendEuropeanEngine>(process, DividendVector({today + 182}, {2.0})));
+                BOOST_TEST_CONTEXT("European, AnalyticEuropeanEngine")
+                {
+                    checkClockClose(european.vega(), central(*vol, european), 1.0e-7);
+                    checkClockClose(european.rho(), central(*rate, european), 1.0e-7);
+                    checkClockClose(european.dividendRho(), central(*yield, european), 1.0e-7);
+                }
+                BOOST_TEST_CONTEXT("European, AnalyticDividendEuropeanEngine with 2 in 182 days")
+                {
+                    checkClockClose(dividend.vega(), central(*vol, dividend), 1.0e-7);
+                    checkClockClose(dividend.rho(), central(*rate, dividend), 1.0e-7);
+                }
+                // With the dividend curve from after the expiry, a call is never exercised early, and the American
+                // engines give the European engine's Greeks.
+                if (dividendStart > 365 && type == Option::Call)
+                {
+                    VanillaOption baw(clockPayoff(type, 100.0), ext::make_shared<AmericanExercise>(today, today + 365));
+                    baw.setPricingEngine(ext::make_shared<BaroneAdesiWhaleyApproximationEngine>(process));
+                    VanillaOption bs(clockPayoff(type, 100.0), ext::make_shared<AmericanExercise>(today, today + 365));
+                    bs.setPricingEngine(ext::make_shared<BjerksundStenslandApproximationEngine>(process));
+                    VanillaOption ju(clockPayoff(type, 100.0), ext::make_shared<AmericanExercise>(today, today + 365));
+                    ju.setPricingEngine(ext::make_shared<JuQuadraticApproximationEngine>(process));
+                    for (const auto& [name, american] :
+                         {std::pair<std::string, const VanillaOption*>{"Barone-Adesi and Whaley's", &baw},
+                          std::pair<std::string, const VanillaOption*>{"Bjerksund and Stensland's", &bs},
+                          std::pair<std::string, const VanillaOption*>{"Ju's", &ju}})
+                    {
+                        BOOST_TEST_CONTEXT("American, " << name << " engine")
+                        {
+                            checkClockClose(american->vega(), central(*vol, *american), 1.0e-7);
+                            checkClockClose(american->rho(), central(*rate, *american), 1.0e-7);
+                            checkClockClose(american->dividendRho(), central(*yield, *american), 1.0e-7);
+                        }
+                    }
+                }
             }
         }
     }
@@ -3612,6 +3880,102 @@ namespace
             curve(riskFreeStart, riskFreeStart > 0 ? 0.03 : 0.05), volatility);
     }
 
+}
+
+BOOST_AUTO_TEST_CASE(testMoreEnginesReadEachStructureFromItsReferenceDate)
+{
+    BOOST_TEST_MESSAGE("Testing more engines on a dividend curve and a volatility that start later...");
+
+    // These engines read the dividend curve and the volatility by date, and refused an option exercised before either
+    // starts (#555): on these markets they threw on the options exercised today and tomorrow, which the market with
+    // every structure from today prices.  Each is now read from its own reference date, with none of it before.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    Settings::instance().includeReferenceDateEvents() = true; // for the options exercised today
+
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        // in a year, and tomorrow and today, before the volatility starts
+        for (Integer days : {365, 1, 0})
+        {
+            for (const auto& [name, price] : laterByDatePricers(type, days))
+            {
+                for (Volatility vol : {0.20, 0.0})
+                    checkFromEachReferenceDate(name + ", in " + std::to_string(days) + " days", price, vol);
+            }
+        }
+        // These need some variance to the exercise: tomorrow, where only the dividend curve starts later, two days on.
+        for (const auto& [name, price] : laterDividendPricers(type))
+        {
+            BOOST_TEST_CONTEXT(name << ", in 1 day, the dividend curve from two days on")
+            {
+                try
+                {
+                    checkClockClose(price(secondAssetProcess(0, 2, 0, false)),
+                                    price(secondAssetProcess(0, 2, 0, true)));
+                }
+                catch (std::exception& e)
+                {
+                    BOOST_ERROR(e.what());
+                }
+            }
+        }
+    }
+
+    // Some reads are at dates that the markets above never put before a structure starts: the dividend engines' at
+    // their dividends' dates, the writer-extensible option's at its extended expiry, the variance swap's at its
+    // maturity, the American Margrabe option's dividends at its exercise tomorrow, the day the dividend curve starts
+    // above, and Choi's engine's for each fixing with some variance, which it reads again for the spots of a basket
+    // where more than one fixing has some.  Here the dividend curve, or the volatility, starts in 400 days, after all
+    // of them.
+    const auto readsLater = [](const std::string& name)
+    {
+        for (const char* engine : {"AnalyticDividendEuropeanEngine", "CashDividendEuropeanEngine", "writer-extensible",
+                                   "American Margrabe", "Choi's engine", "variance of a swap"})
+        {
+            if (name.find(engine) != std::string::npos)
+                return true;
+        }
+        return false;
+    };
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        auto pricers = laterAnalyticPricers(type, 365);
+        const auto tomorrow = laterByDatePricers(type, 1);
+        pricers.insert(pricers.end(), tomorrow.begin(), tomorrow.end());
+        // daily fixings to three days on, three of them with some variance
+        for (const auto& [name, price] : laterByDatePricers(type, 3))
+        {
+            if (name.find("Choi's engine") != std::string::npos)
+                pricers.emplace_back(name + ", fixings to three days on", price);
+        }
+        for (const auto& [name, price] : pricers)
+        {
+            if (!readsLater(name))
+                continue;
+            for (const auto& [dividendStart, volatilityStart] : {std::pair(400, 0), std::pair(0, 400)})
+            {
+                BOOST_TEST_CONTEXT(name << ", the " << (dividendStart > 0 ? "dividend curve" : "volatility")
+                                        << " from 400 days on")
+                {
+                    try
+                    {
+                        checkClockClose(price(secondAssetProcess(0, dividendStart, volatilityStart, false)),
+                                        price(secondAssetProcess(0, dividendStart, volatilityStart, true)));
+                    }
+                    catch (std::exception& e)
+                    {
+                        BOOST_ERROR(e.what());
+                    }
+                }
+            }
+        }
+    }
+
+    // AnalyticEuropeanEngine's time to expiry, among its additional results, is the volatility's own: none before it
+    // starts.
+    VanillaOption european(clockPayoff(Option::Call, strikeInTheMoney(Option::Call)), clockExercise(1));
+    european.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(laterStructuresProcess(0.20)));
+    BOOST_CHECK_EQUAL(european.result<Real>("timeToExpiry"), 0.0);
 }
 
 BOOST_AUTO_TEST_CASE(testBlackScholesProcessReadsStructuresThatStartLaterFromTheirReferenceDates)

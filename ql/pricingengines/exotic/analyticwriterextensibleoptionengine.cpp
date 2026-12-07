@@ -20,6 +20,7 @@
 #include <ql/math/distributions/bivariatenormaldistribution.hpp>
 #include <ql/pricingengines/blackformula.hpp>
 #include <ql/pricingengines/exotic/analyticwriterextensibleoptionengine.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <utility>
 
 using namespace std;
@@ -58,16 +59,17 @@ namespace QuantLib
         // S = spot
         Real spot = process_->stateVariable()->value();
 
-        // For the B&S formulae:
+        // For the B&S formulae, the dividend curve and the volatility from their own reference dates, with none of
+        // either before it starts (#555):
         const Date date1 = exercise1->lastDate();
         const Date date2 = exercise2->lastDate();
         const DiscountFactor discount1 = process_->riskFreeRate()->discount(date1);
         const DiscountFactor discount2 = process_->riskFreeRate()->discount(date2);
-        const Real growth2 = process_->dividendYield()->discount(date2);
-        const Real forward1 = spot * process_->dividendYield()->discount(date1) / discount1;
+        const Real growth2 = detail::discountOnClock(process_->dividendYield(), date2);
+        const Real forward1 = spot * detail::discountOnClock(process_->dividendYield(), date1) / discount1;
         const Real forward2 = spot * growth2 / discount2;
-        const Real variance1 = process_->blackVolatility()->blackVariance(date1, payoff1->strike());
-        const Real variance2 = process_->blackVolatility()->blackVariance(date2, payoff1->strike());
+        const Real variance1 = detail::blackVarianceOnClock(process_->blackVolatility(), date1, payoff1->strike());
+        const Real variance2 = detail::blackVarianceOnClock(process_->blackVolatility(), date2, payoff1->strike());
 
         // With no variance to speak of before the first expiry, the spot there is
         // known: it's either exercised then, or extended into an option with its forward.

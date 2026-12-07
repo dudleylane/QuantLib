@@ -22,6 +22,7 @@
 #include <ql/math/comparison.hpp>
 #include <ql/math/functional.hpp>
 #include <ql/pricingengines/basket/vectorbsmprocessextractor.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 
 namespace QuantLib::detail
 {
@@ -58,16 +59,19 @@ namespace QuantLib::detail
         return extractProcesses([](const auto& p) -> Real { return p->x0(); });
     }
 
+    // Each dividend curve and volatility is read from its own reference date, with none of it before it starts: a
+    // discount of 1 and no variance to a date before then (#555).
+
     Array VectorBsmProcessExtractor::getDividendYieldDf(const Date& maturityDate) const
     {
         return extractProcesses([maturityDate](const auto& p) -> DiscountFactor
-                                { return p->dividendYield()->discount(maturityDate); });
+                                { return detail::discountOnClock(p->dividendYield(), maturityDate); });
     }
 
     Array VectorBsmProcessExtractor::getBlackVariance(const Date& maturityDate) const
     {
         return extractProcesses([maturityDate](const auto& p) -> Volatility
-                                { return p->blackVolatility()->blackVariance(maturityDate, p->x0()); });
+                                { return detail::blackVarianceOnClock(p->blackVolatility(), maturityDate, p->x0()); });
     }
 
     Array VectorBsmProcessExtractor::getBlackStdDev(const Date& maturityDate) const
@@ -75,8 +79,9 @@ namespace QuantLib::detail
         return extractProcesses(
             [maturityDate](const auto& p) -> Volatility
             {
-                const Time maturity = p->blackVolatility()->timeFromReference(maturityDate);
-                return p->blackVolatility()->blackVol(maturityDate, p->x0()) * std::sqrt(maturity);
+                const Time maturity = detail::ownTime(**p->blackVolatility(), maturityDate);
+                return detail::blackVolOnClock(p->blackVolatility(), maturityDate, p->x0(), maturity) *
+                       std::sqrt(maturity);
             });
     }
 
