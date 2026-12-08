@@ -1654,6 +1654,94 @@ BOOST_AUTO_TEST_CASE(testFFTEngines)
     testEngineConsistency(engine, steps, samples, relativeTol);
 }
 
+BOOST_AUTO_TEST_CASE(testFFTEngineAtAnySpot)
+{
+    BOOST_TEST_MESSAGE("Testing the FFT engine at spots far from 100...");
+
+    // FFTEngine sized its log-strike grid from the largest strike K alone and centred it on 0, so the transform's
+    // spacing grew as K fell: at a spot of 1.2 the call at the money a year out priced 0.598 for 0.111; below a K of
+    // 1 the grid had 2 points or a size that wasn't defined; and it covered strikes only from about 1/K to K. Where
+    // the grid was fine its Simpson weights were off by about 1.2e-5 times the spot, and by 6 % of it ten years out
+    // at a volatility of 0.5 (#577).
+
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.05, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.02, dc));
+
+    struct Case
+    {
+        Real spot;
+        Volatility vol;
+        Integer days;
+    };
+    const Case cases[] = {{0.5, 0.2, 30},  {0.5, 0.2, 365},   {1.2, 0.2, 30},     {1.2, 0.2, 365},
+                          {5.0, 0.2, 365}, {100.0, 0.2, 365}, {100.0, 0.5, 3650}, {10000.0, 0.2, 365}};
+    for (const auto& c : cases)
+    {
+        const auto process =
+            ext::make_shared<BlackScholesMertonProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(c.spot)), qTS, rTS,
+                                                        Handle<BlackVolTermStructure>(flatVol(today, c.vol, dc)));
+        const auto analytic = ext::make_shared<AnalyticEuropeanEngine>(process);
+        const auto exercise = ext::make_shared<EuropeanExercise>(today + c.days);
+        const Real tolerance = 1e-5 * c.spot;
+
+        std::vector<ext::shared_ptr<Instrument>> options;
+        std::vector<Real> expected;
+        for (Real moneyness : {0.9, 1.0, 1.05})
+        {
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                const auto option = ext::make_shared<VanillaOption>(
+                    ext::make_shared<PlainVanillaPayoff>(type, moneyness * c.spot), exercise);
+                option->setPricingEngine(analytic);
+                expected.push_back(option->NPV());
+                options.push_back(option);
+            }
+        }
+
+        // all together, then each alone
+        const auto together = ext::make_shared<FFTVanillaEngine>(process);
+        together->precalculate(options);
+        const auto alone = ext::make_shared<FFTVanillaEngine>(process);
+        for (const auto& engine : {ext::shared_ptr<PricingEngine>(together), ext::shared_ptr<PricingEngine>(alone)})
+        {
+            for (Size i = 0; i < options.size(); ++i)
+            {
+                options[i]->setPricingEngine(engine);
+                const Real calculated = options[i]->NPV();
+                if (!(std::fabs(calculated - expected[i]) <= tolerance))
+                    BOOST_ERROR("FFT engine off at a spot of "
+                                << c.spot << ", a volatility of " << c.vol << " and " << c.days << " days, "
+                                << (engine == together ? "priced together" : "priced alone") << ":"
+                                << "\n    option:     " << i << "\n    calculated: " << calculated
+                                << "\n    expected:   " << expected[i] << "\n    error:      "
+                                << calculated - expected[i] << "\n    tolerance:  " << tolerance);
+            }
+        }
+    }
+
+    const auto process =
+        ext::make_shared<BlackScholesMertonProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(1.0)), qTS, rTS,
+                                                    Handle<BlackVolTermStructure>(flatVol(today, 0.2, dc)));
+    BOOST_CHECK_EXCEPTION(ext::make_shared<FFTVanillaEngine>(process, 0.0), Error,
+                          ExpectedErrorMessage("log-strike spacing (0) must be positive"));
+    VanillaOption atTheMoney(ext::make_shared<PlainVanillaPayoff>(Option::Call, 1.0),
+                             ext::make_shared<EuropeanExercise>(today + 365));
+    atTheMoney.setPricingEngine(ext::make_shared<FFTVanillaEngine>(process, 1e-20));
+    BOOST_CHECK_EXCEPTION(atTheMoney.NPV(), Error, ExpectedErrorMessage("too small for a grid 16 wide"));
+    for (Real strike : {0.0, std::numeric_limits<Real>::infinity()})
+    {
+        VanillaOption option(ext::make_shared<PlainVanillaPayoff>(Option::Call, strike),
+                             ext::make_shared<EuropeanExercise>(today + 365));
+        option.setPricingEngine(ext::make_shared<FFTVanillaEngine>(process));
+        BOOST_CHECK_EXCEPTION(option.NPV(), Error,
+                              ExpectedErrorMessage("strike (" + std::string(strike == 0.0 ? "0" : "inf") +
+                                                   ") must be positive and finite"));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testFdEnginesWithNonStrikedPayoff)
 {
 

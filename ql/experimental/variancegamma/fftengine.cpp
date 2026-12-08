@@ -21,6 +21,8 @@ FOR A PARTICULAR PURPOSE.  See the license for more details.
 #include <ql/experimental/variancegamma/fftengine.hpp>
 #include <ql/math/fastfouriertransform.hpp>
 #include <ql/math/interpolations/linearinterpolation.hpp>
+#include <algorithm>
+#include <cmath>
 #include <complex>
 #include <utility>
 
@@ -30,6 +32,7 @@ namespace QuantLib
     FFTEngine::FFTEngine(ext::shared_ptr<StochasticProcess1D> process, Real logStrikeSpacing)
     : process_(std::move(process)), lambda_(logStrikeSpacing)
     {
+        QL_REQUIRE(lambda_ > 0.0, "log-strike spacing (" << lambda_ << ") must be positive");
         registerWith(process_);
     }
 
@@ -95,6 +98,8 @@ namespace QuantLib
 
             ext::shared_ptr<StrikedTypePayoff> payoff = ext::dynamic_pointer_cast<StrikedTypePayoff>(option->payoff());
             QL_REQUIRE(payoff, "non-striked payoff given");
+            QL_REQUIRE(payoff->strike() > 0.0 && std::isfinite(payoff->strike()),
+                       "strike (" << payoff->strike() << ") must be positive and finite");
 
             payoffMap[option->exercise()->lastDate()].push_back(payoff);
         }
@@ -106,18 +111,33 @@ namespace QuantLib
         {
             Date expiryDate = payIt.first;
 
-            // Calculate n large enough for maximum strike, and round up to a power of 2
-            Real maxStrike = 0.0;
+            // The log-strike grid: n points lambda apart, centred on the multiple of lambda nearest halfway between
+            // the expiry's smallest and largest log strikes, so that n doesn't grow with the strikes' level. Its
+            // width, n lambda, is the trapezoid rule's period: a price takes in e^(alpha n lambda) times the call
+            // struck that far above, and e^(-alpha n lambda) times the one that far below, about e^(-alpha n lambda)
+            // times the spot, which leads where the distribution isn't wide. So the grid is at least 16 wide, where
+            // that is 2e-9, and reaches a point past each strike. Until #577 n came from the largest strike K alone
+            // and the grid was centred on 0: the transform's spacing grew as K fell, 12.3 at a K of 1.2; below 1
+            // the grid had 2 points or a size that wasn't defined; and it covered strikes only from about 1/K to K.
+            Real minLogStrike = QL_MAX_REAL, maxLogStrike = -QL_MAX_REAL;
             for (const auto& payoff : payIt.second)
             {
-                if (payoff->strike() > maxStrike)
-                    maxStrike = payoff->strike();
+                Real logStrike = std::log(payoff->strike());
+                minLogStrike = std::min(minLogStrike, logStrike);
+                maxLogStrike = std::max(maxLogStrike, logStrike);
             }
-            Real nR = 2.0 * (std::log(maxStrike) + lambda_) / lambda_;
-            Size log2_n = (static_cast<Size>((std::log(nR) / std::log(2.0))) + 1);
+            Real centre = lambda_ * std::round((minLogStrike + maxLogStrike) / (2.0 * lambda_));
+            Real halfWidth = std::max({8.0, centre - minLogStrike + lambda_, maxLogStrike - centre + 2.0 * lambda_});
+            Size log2_n = 1;
+            while (std::ldexp(lambda_, static_cast<int>(log2_n)) < 2.0 * halfWidth)
+            {
+                ++log2_n;
+                QL_REQUIRE(log2_n < 8 * sizeof(Size), "log-strike spacing (" << lambda_ << ") too small for a grid "
+                                                                             << 2.0 * halfWidth << " wide");
+            }
             Size n = static_cast<std::size_t>(1) << log2_n;
 
-            // Strike range (equation 19,20)
+            // Strike range (equation 19,20), from centre - b to centre + b - lambda
             Real b = n * lambda_ / 2.0;
 
             // Grid spacing (equation 23)
@@ -137,12 +157,15 @@ namespace QuantLib
             for (Size i = 0; i < n; i++)
             {
                 Real v_j = eta * i;
-                Real sw = eta * (3.0 + ((i % 2) == 0 ? -1.0 : 1.0) - ((i == 0) ? 1.0 : 0.0)) / 3.0;
+                // The trapezoid rule. Carr and Madan's Simpson weights are 4/3 T(eta) - 1/3 T(2 eta), and T(2 eta)'s
+                // period is n lambda / 2, half the trapezoid's: at the default spacing they were off by about 1.2e-5
+                // times the spot, and by 6 % of it ten years out at a volatility of 0.5 (#577).
+                Real sw = (i == 0) ? eta / 2.0 : eta;
 
                 std::complex<Real> psi = df * complexFourierTransform(v_j - (alpha + 1) * i1);
                 psi = psi / (alpha * alpha + alpha - v_j * v_j + i1 * (2 * alpha + 1.0) * v_j);
 
-                fti[i] = std::exp(i1 * b * v_j) * sw * psi;
+                fti[i] = std::exp(i1 * (b - centre) * v_j) * sw * psi;
             }
 
             // Perform fft
@@ -156,7 +179,7 @@ namespace QuantLib
             strikes.resize(n);
             for (Size i = 0; i < n; i++)
             {
-                Real k_u = -b + lambda_ * i;
+                Real k_u = centre - b + lambda_ * i;
                 prices[i] = (std::exp(-alpha * k_u) / M_PI) * results[i].real();
                 strikes[i] = std::exp(k_u);
             }

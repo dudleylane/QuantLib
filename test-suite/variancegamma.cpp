@@ -174,6 +174,59 @@ BOOST_AUTO_TEST_CASE(testVarianceGamma)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testFFTEngineAtAnySpot)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma FFT engine at spots far from 100...");
+
+    // As FFTVanillaEngine (EuropeanOptionTests/testFFTEngineAtAnySpot): at a spot of 1.2 the call at the money a
+    // year out priced 0.598 for 0.110, and below 1 the engine threw (#577).
+
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.05, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.02, dc));
+
+    for (Real spot : {0.5, 1.2, 100.0})
+    {
+        for (Integer days : {30, 365})
+        {
+            const auto process = ext::make_shared<VarianceGammaProcess>(
+                Handle<Quote>(ext::make_shared<SimpleQuote>(spot)), qTS, rTS, 0.2, 0.1, -0.1);
+            const auto analytic = ext::make_shared<VarianceGammaEngine>(process, 1e-10 * spot);
+            const auto fft = ext::make_shared<FFTVarianceGammaEngine>(process);
+            const auto exercise = ext::make_shared<EuropeanExercise>(today + days);
+            const Real tolerance = 1e-5 * spot;
+
+            std::vector<ext::shared_ptr<Instrument>> options;
+            std::vector<Real> expected;
+            for (Real moneyness : {0.9, 1.0, 1.05})
+            {
+                for (Option::Type type : {Option::Call, Option::Put})
+                {
+                    const auto option = ext::make_shared<VanillaOption>(
+                        ext::make_shared<PlainVanillaPayoff>(type, moneyness * spot), exercise);
+                    option->setPricingEngine(analytic);
+                    expected.push_back(option->NPV());
+                    options.push_back(option);
+                }
+            }
+            fft->precalculate(options);
+            for (Size i = 0; i < options.size(); ++i)
+            {
+                options[i]->setPricingEngine(fft);
+                const Real calculated = options[i]->NPV();
+                if (!(std::fabs(calculated - expected[i]) <= tolerance))
+                    BOOST_ERROR("FFT engine off at a spot of " << spot << " and " << days << " days:"
+                                                               << "\n    option:     " << i << "\n    calculated: "
+                                                               << calculated << "\n    expected:   " << expected[i]
+                                                               << "\n    error:      " << calculated - expected[i]
+                                                               << "\n    tolerance:  " << tolerance);
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testSingularityAtZero)
 {
 
