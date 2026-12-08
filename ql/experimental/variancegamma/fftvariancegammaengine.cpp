@@ -19,6 +19,7 @@ FOR A PARTICULAR PURPOSE.  See the license for more details.
 
 #include <ql/exercise.hpp>
 #include <ql/experimental/variancegamma/fftvariancegammaengine.hpp>
+#include <cmath>
 
 namespace QuantLib
 {
@@ -62,6 +63,17 @@ namespace QuantLib
         phi = phi * (std::pow((1.0 - i1 * theta_ * nu_ * u + sigma_ * sigma_ * nu_ * u * u / 2.0), (-t_ / nu_)));
 
         return phi;
+    }
+
+    Real FFTVarianceGammaEngine::criticalMoment() const
+    {
+        // E[S^p] is finite where a p^2 + b p < 1, a = sigma^2 nu / 2 and b = theta nu: below the positive root of
+        // a p^2 + b p - 1, taken in the form that doesn't cancel (#601)
+        const Real a = sigma_ * sigma_ * nu_ / 2.0, b = theta_ * nu_;
+        if (a == 0.0)
+            return b > 0.0 ? 1.0 / b : QL_MAX_REAL;
+        const Real root = std::sqrt(b * b + 4.0 * a);
+        return b >= 0.0 ? 2.0 / (b + root) : (root - b) / (2.0 * a);
     }
 
     Real FFTVarianceGammaEngine::discountFactor(Date d) const

@@ -49,6 +49,7 @@ namespace QuantLib
         std::complex<Real> complexFourierTransform(std::complex<Real> u) const override;
         Real discountFactor(Date d) const override;
         Real dividendYield(Date d) const override;
+        Real criticalMoment() const override;
 
       private:
         DiscountFactor dividendDiscount_;

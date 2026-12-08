@@ -227,6 +227,89 @@ BOOST_AUTO_TEST_CASE(testFFTEngineAtAnySpot)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testFFTEngineOnHeavyTails)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma FFT engine where the right tail is heavy...");
+
+    // The underlying's moment E[S^p] is finite only below lambda+, the positive root of
+    // sigma^2 nu p^2 / 2 + theta nu p = 1. FFTEngine damped every expiry at 1.25, which needs lambda+ above 2.25, on a
+    // grid 16 wide at the least: the damped calls the transform adds to each call came to 0.014 times the spot a year
+    // out at lambda+ 2.44, 0.345 times it at 2.03 and 1e10 times it five years out at 2.31, and every price was NaN at
+    // lambda+ 2.25 and below 1, where the forward is infinite. Where the distribution was wide they were off too: 30.6
+    // times the spot at sigma 0.6 14.4 years out (#601).
+
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.05, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.02, dc));
+    const Real spot = 100.0;
+    const Real tolerance = 1e-6 * spot;
+    const Handle<Quote> s0(ext::make_shared<SimpleQuote>(spot));
+
+    const auto options = [&](Integer days)
+    {
+        const auto exercise = ext::make_shared<EuropeanExercise>(today + days);
+        std::vector<ext::shared_ptr<Instrument>> result;
+        for (Real moneyness : {0.75, 1.0, 1.25})
+            for (Option::Type type : {Option::Call, Option::Put})
+                result.push_back(ext::make_shared<VanillaOption>(
+                    ext::make_shared<PlainVanillaPayoff>(type, moneyness * spot), exercise));
+        return result;
+    };
+    const auto check = [&](const ext::shared_ptr<VarianceGammaProcess>& process, Integer days, Real spacing)
+    {
+        const auto analytic = ext::make_shared<VarianceGammaEngine>(process, 1e-10 * spot);
+        const auto fft = ext::make_shared<FFTVarianceGammaEngine>(process, spacing);
+        auto list = options(days);
+        fft->precalculate(list);
+        for (Size i = 0; i < list.size(); ++i)
+        {
+            list[i]->setPricingEngine(analytic);
+            const Real expected = list[i]->NPV();
+            list[i]->setPricingEngine(fft);
+            const Real calculated = list[i]->NPV();
+            if (!(std::fabs(calculated - expected) <= tolerance))
+                BOOST_ERROR("FFT engine off at sigma "
+                            << process->sigma() << ", nu " << process->nu() << ", theta " << process->theta() << ", "
+                            << days << " days and a spacing of " << spacing << ":"
+                            << "\n    option:     " << i << "\n    calculated: " << calculated
+                            << "\n    expected:   " << expected << "\n    error:      " << calculated - expected
+                            << "\n    tolerance:  " << tolerance);
+        }
+    };
+
+    struct Case
+    {
+        Real sigma, nu, theta;
+        Integer days;
+    };
+    const Case cases[] = {{0.6, 0.2, -0.1, 5256},
+                          {0.3, 0.5, 0.4, 3285},
+                          {0.3, 1.0, 0.3, 365},
+                          {0.3, 1.0, 0.4, 365},
+                          {0.3, 1.0, 0.34319444444444447, 365}, // lambda+ 2.25
+                          {0.3, 1.0, 0.7793333333333334, 365},  // lambda+ 1.2
+                          {1.2, 0.5, -0.8, 1825}};
+    for (const auto& c : cases)
+        check(ext::make_shared<VarianceGammaProcess>(s0, qTS, rTS, c.sigma, c.nu, c.theta), c.days, 0.001);
+
+    // at lambda+ 1.05 five years out the grid would need more than 2^20 points at the default spacing, and twice it
+    // reaches as far on as many
+    const auto heavy = ext::make_shared<VarianceGammaProcess>(s0, qTS, rTS, 0.3, 1.0, 0.9051309523809524);
+    auto list = options(1825);
+    BOOST_CHECK_EXCEPTION(ext::make_shared<FFTVarianceGammaEngine>(heavy)->precalculate(list), Error,
+                          ExpectedErrorMessage("too heavy for a grid of 2^20 points"));
+    check(heavy, 1825, 0.002);
+
+    // lambda+ below 1
+    list = options(365);
+    BOOST_CHECK_EXCEPTION(
+        ext::make_shared<FFTVarianceGammaEngine>(ext::make_shared<VarianceGammaProcess>(s0, qTS, rTS, 0.3, 1.0, 0.96))
+            ->precalculate(list),
+        Error, ExpectedErrorMessage("the underlying's forward is infinite"));
+}
+
 BOOST_AUTO_TEST_CASE(testSingularityAtZero)
 {
 
