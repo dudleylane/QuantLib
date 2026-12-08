@@ -620,6 +620,57 @@ BOOST_AUTO_TEST_CASE(testValuePastTheUpperLimit)
                                   0.00711650540557);
 }
 
+BOOST_AUTO_TEST_CASE(testValueGainedPastTheSearchStart)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma engine on options gaining value past its search's start...");
+
+    // Out of the money at x = 0, an option gains value with x: as the forward moves to its strike, up to x*, where it
+    // crosses into the money, and through the variance alone where it never crosses.  Below t/nu = 10 the search for
+    // the upper limit starts at 15 sqrt(nu t), and the integrand there can be below the target while the value lies
+    // past it: a day out at nu 6 and theta 0.1, where the forward crosses 400 at x* = 13.2 against a start of 1.92,
+    // and at nu 27 and sigma 0.1, where the forward moves away from 330 at theta -0.006, and from 30 at theta -0.004.
+    // Until #598 the search stopped at its start, and the engine priced each option before the last at about 0: the
+    // asset-or-nothing call struck at 400 1,530 times the accuracy low, the gap put struck at 60, which pays 54 less
+    // the spot, 1.95 times too high, and the options at nu 27 1.26 to 16.0 times too low.  The last two rows check
+    // that the range is cut where the search would have stopped: uncut, the asset-or-nothing put at nu 1e5 and nu
+    // (theta + sigma^2/2) = 0.999 ten years out, whose search goes on from 15,000 to about 2e6, is 443 times its
+    // accuracy off, and the one at nu 4e4, whose value lies below its search's start at 2,366 and whose search goes
+    // on past x* = 54,270, 12.5 times where that cut isn't put before x*.  The expected values are the integral over
+    // the whole pdf, over u = ln x, by adaptive Gauss-Kronrod rules to 1e-10, the calls from the puts by parity; a
+    // composite Gauss-Legendre rule, cut also at 1, 2, 4, 8, 16 and 32 widths either side of where the forward crosses
+    // the strike and d1 and d2 cross 0, agrees to within 1.8e-13.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    struct Row
+    {
+        ext::shared_ptr<StrikedTypePayoff> payoff;
+        Real sigma, nu, theta;
+        Integer days;
+        Real expected;
+    };
+    const Row rows[] = {
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Call, 400.0), 0.1, 6.0, 0.1, 1, 0.0153028190090},
+        {ext::make_shared<PlainVanillaPayoff>(Option::Call, 400.0), 0.1, 6.0, 0.1, 1, 0.00798081951185},
+        {ext::make_shared<GapPayoff>(Option::Call, 400.0, 360.0), 0.1, 6.0, 0.1, 1, 0.00871301946158},
+        {ext::make_shared<CashOrNothingPayoff>(Option::Call, 250.0, 10.0), 0.1, 6.0, 0.1, 1, 0.000516570476467},
+        {ext::make_shared<PlainVanillaPayoff>(Option::Put, 20.0), 0.1, 6.0, -0.5, 1, 0.00291396834582},
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Put, 40.0), 0.1, 1.0, -0.5, 1, 0.00516465409950},
+        {ext::make_shared<CashOrNothingPayoff>(Option::Put, 40.0, 10.0), 0.1, 1.0, -0.5, 1, 0.00178065503936},
+        {ext::make_shared<GapPayoff>(Option::Put, 40.0, 36.0), 0.1, 1.0, -0.5, 1, 0.00124570404220},
+        {ext::make_shared<GapPayoff>(Option::Put, 60.0, 54.0), 0.1, 0.2, -0.5, 1, -1.95157836860e-05},
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Put, 20.0), 0.3, 1.0, -0.1, 1, 1.59052896528e-05},
+        {ext::make_shared<PlainVanillaPayoff>(Option::Call, 330.0), 0.1, 27.0, -0.006, 1, 4.03981536172e-05},
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Call, 330.0), 0.1, 27.0, -0.006, 1, 0.000160451775898},
+        {ext::make_shared<GapPayoff>(Option::Call, 330.0, 297.0), 0.1, 27.0, -0.006, 1, 5.24035158979e-05},
+        {ext::make_shared<PlainVanillaPayoff>(Option::Put, 30.0), 0.1, 27.0, -0.004, 1, 1.25514588637e-05},
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Put, 30.0), 0.1, 27.0, -0.004, 1, 3.67761196265e-05},
+        {ext::make_shared<CashOrNothingPayoff>(Option::Put, 30.0, 10.0), 0.1, 27.0, -0.004, 1, 1.64425261634e-05},
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Put, 100.0), 0.2, 1e5, -0.01999001, 3650, 0.00741477320202},
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Put, 20.0), 0.9, 4e4, -0.40503, 227, 0.000127174724822},
+    };
+    for (const Row& row : rows)
+        checkPayoffAgainstTheIntegral(row.payoff, row.sigma, row.nu, row.theta, row.days, row.expected);
+}
+
 BOOST_AUTO_TEST_CASE(testNarrowPartsOfTheIntegrand)
 {
     BOOST_TEST_MESSAGE("Testing the variance-gamma engine where its integrand has narrow parts...");
