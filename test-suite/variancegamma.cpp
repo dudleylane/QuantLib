@@ -394,7 +394,8 @@ void checkAgainstTheIntegral(const DayCounter& dayCounter,
 }
 
 // The engine's price of one payoff against the integral, to the absolute accuracy the engine is given, by default its
-// default: spot 100, flat rates of 5 % and 2 % on the day counter, by default Actual365Fixed.
+// default: spot 100, flat rates of 5 % and 2 % on the day counter, by default Actual365Fixed.  A throw is that row's
+// error, so the rows after it are still checked.
 void checkPayoffAgainstTheIntegral(const ext::shared_ptr<StrikedTypePayoff>& payoff,
                                    Real sigma,
                                    Real nu,
@@ -413,7 +414,19 @@ void checkPayoffAgainstTheIntegral(const ext::shared_ptr<StrikedTypePayoff>& pay
     const Date expiry = today + days;
     EuropeanOption option(payoff, ext::make_shared<EuropeanExercise>(expiry));
     option.setPricingEngine(ext::make_shared<VarianceGammaEngine>(process, accuracy));
-    const Real calculated = option.NPV();
+    Real calculated = 0.0;
+    try
+    {
+        calculated = option.NPV();
+    }
+    catch (const std::exception& e)
+    {
+        BOOST_ERROR(std::setprecision(12)
+                    << payoff->name() << " " << payoff->optionType() << " struck at " << payoff->strike()
+                    << " expiring on " << expiry << ", on " << dayCounter.name() << " at sigma " << sigma << ", nu "
+                    << nu << " and theta " << theta << ": " << e.what());
+        return;
+    }
     if (std::fabs(calculated - expected) > tolerance)
         BOOST_ERROR(std::setprecision(12)
                     << payoff->name() << " " << payoff->optionType() << " struck at " << payoff->strike()
@@ -923,6 +936,36 @@ BOOST_AUTO_TEST_CASE(testStepsAboveATenth)
     };
     for (const Row& row : rows)
         checkPayoffAgainstTheIntegral(row.payoff, row.sigma, row.nu, row.theta, row.days, row.expected, row.accuracy);
+}
+
+BOOST_AUTO_TEST_CASE(testWhereThePdfFactorUnderflows)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma engine where the gamma pdf's factor exp(-x/nu) underflows...");
+
+    // Below t/nu = 10 the search for the upper limit steps from 15 sqrt(nu t) until the integrand times the pdf's decay
+    // length is below its target.  From x/nu of about 745 the pdf's factor exp(-x/nu) underflows to 0, while a vanilla,
+    // asset-or-nothing or gap call's forward grows like exp((theta + sigma^2/2) x): where nu (theta + sigma^2/2) nears
+    // 1 the forward can still be finite there, and the integrand far above the target.  Until #605 the integrand took
+    // that factor apart from the pdf's other terms and read 0 past 745 nu: the search stopped at its first step past
+    // it, short of where the forward overflows and the call is taken from its put, and the rule above 0.1 met the
+    // integrand's drop to 0 inside its range and threw on the first four options, whose steps lie between the two.
+    // The search's bound on the integrand read 0 there too: the last, whose forward crosses its strike at x = 7.493,
+    // between 745 nu = 7.451 and where the forward overflows, 7.517, priced at 0.  The expected values are taken as in
+    // testStepsAboveATenth; the adaptive rules agree with the first four to within 1.1e-6 of the accuracy and are 16.9
+    // times it high on the last, whose value agrees to 1e-10 with its limit as sigma goes to 0, the discounted spot
+    // times the mass above where d1 is 0 of the gamma pdf weighted by the forward.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+
+    checkPayoffAgainstTheIntegral(ext::make_shared<AssetOrNothingPayoff>(Option::Call, 704.295), 0.0200179, 0.0147282,
+                                  65.6236, 47, 99.7423869656);
+    checkPayoffAgainstTheIntegral(ext::make_shared<AssetOrNothingPayoff>(Option::Call, 5.30195), 0.00161897, 0.0060979,
+                                  157.960, 19, 99.8957045503);
+    checkPayoffAgainstTheIntegral(ext::make_shared<AssetOrNothingPayoff>(Option::Call, 15.7836), 0.0011689, 0.57854,
+                                  1.65335, 1870, 90.2604168411);
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Call, 180.178), 0.00172231, 0.108811,
+                                  9.08088, 337, 98.1703684323);
+    checkPayoffAgainstTheIntegral(ext::make_shared<AssetOrNothingPayoff>(Option::Call, 1.64236e307), 0.001, 0.01,
+                                  98.8599995, 31, 44.6945964950);
 }
 
 BOOST_AUTO_TEST_CASE(testRefusesInvalidInputs)
