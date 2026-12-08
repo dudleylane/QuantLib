@@ -542,6 +542,31 @@ BOOST_AUTO_TEST_CASE(testCallsBeyondTheSearchStart)
                                   99.8357514684);
 }
 
+BOOST_AUTO_TEST_CASE(testValuePastTheUpperLimit)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma engine on what lies past its upper limit at large nu...");
+
+    // Below t/nu = 10, what lies past the search's stop is about the integrand there times the pdf's decay length:
+    // nu for a payoff bounded by a constant, and nu / (1 - nu (theta + sigma^2/2)) for a vanilla, asset-or-nothing
+    // or gap call.  Until #590 the search stopped where the integrand alone was below the target, the accuracy times
+    // 1e-4, which left more than the accuracy past it where that length is about 1e4 or more: at nu 1000 and nu
+    // (theta + sigma^2/2) = 0.98741 fifty years out, a length of 79,428, a call 6.23 times the accuracy low; at nu 50
+    // and 0.995 150 years out, at an accuracy of 1, an asset-or-nothing call 1.76 low; and at nu 1e5 and 0.99 a year
+    // out, a put 5.95 times the accuracy low and a call 186 times.  Where the forward overflows before the stop the
+    // engine takes the call from the put, whose search then needs nu too.  The expected values are the integral over
+    // the whole pdf, over u = ln x, by adaptive Gauss-Kronrod rules to 1e-10, the calls from the puts by parity.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), 0.20, 1000.0, -0.01901259,
+                                  18250, 29.2834842439);
+    checkPayoffAgainstTheIntegral(ext::make_shared<AssetOrNothingPayoff>(Option::Call, 100.0), 0.20, 50.0, -0.0001,
+                                  54750, 4.97867921805, 1.0);
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), 0.20, 1e5, -0.0199901, 365,
+                                  2.90404138601);
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Put, 100.0), 0.20, 1e5, -0.0199901, 365,
+                                  0.00711650540557);
+}
+
 BOOST_AUTO_TEST_CASE(testNarrowPartsOfTheIntegrand)
 {
     BOOST_TEST_MESSAGE("Testing the variance-gamma engine where its integrand has narrow parts...");
