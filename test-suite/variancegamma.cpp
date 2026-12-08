@@ -869,6 +869,62 @@ BOOST_AUTO_TEST_CASE(testShortExpiries)
                                   0.0006061374782835969, 0.1, 3154, 1.63097749859, 0.1, minutes);
 }
 
+BOOST_AUTO_TEST_CASE(testStepsAboveATenth)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma engine where the step at the strike lies above x = 0.1...");
+
+    // Where the forward crosses the strike, at x*, the Black-Scholes price steps between its values on either side of
+    // the strike over about w = sigma / (|theta + sigma^2/2| sqrt(x*)) in u = ln x.  Above x = 0.1 below t/nu = 10 the
+    // engine cuts its range at x*, and where w was small the step's upper half lay at the start of the piece above x*,
+    // whose first nodes lay past it: until #604 it priced the cash-or-nothing call struck at 135.463 155 times its
+    // accuracy too high, and the asset-or-nothing call at an accuracy of 1e-7 256 times.  Where x* lay a few widths
+    // below 0.1, the step's part above 0.1 lay at the start of the range from 0.1, which nothing cut near it: until
+    // #597 the asset-or-nothing call struck at 3.86697e12, worth 41.1, was 6.72 times its accuracy too high.  The
+    // engine now cuts that range also at the step's ends, x* e^(-8 w) and x* e^(8 w), as below 0.1: without the lower
+    // end two of the rows below fail, without the upper end all twelve, without both eleven, and with both at two
+    // widths six.  The points are put in order, and a point left after a larger one cuts nothing: with the last point
+    // left out of the order four of the rows below fail, and with each point moved back at most one place one.  The
+    // expected values are the integral over the whole pdf, over u, by composite Gauss-Legendre rules on pieces cut at
+    // t, nu, a call's mean, and at x* and where d1 and d2 cross 0, each of those also at 1, 2, 4, 8, 16 and 32 widths
+    // either side, apart from QuantLib.  Adaptive Gauss-Kronrod rules over u on pieces cut at those points alone, the
+    // calls from the puts by parity, agree to within 5.9e-6 of the accuracy on the first ten rows, and miss the last
+    // two by 13.7 and 4.31 times it, half of each one's step lying at the end of a long piece.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    struct Row
+    {
+        ext::shared_ptr<StrikedTypePayoff> payoff;
+        Real sigma, nu, theta;
+        Integer days;
+        Real expected, accuracy;
+    };
+    const Row rows[] = {
+        {ext::make_shared<CashOrNothingPayoff>(Option::Call, 135.463, 10.0), 0.0133512, 0.0787534, 11.7392, 18,
+         0.585695099895, 1e-5},
+        {ext::make_shared<CashOrNothingPayoff>(Option::Call, 123.451, 10.0), 0.0103777, 0.0971953, 9.75859, 28,
+         0.440802120923, 1e-5},
+        {ext::make_shared<CashOrNothingPayoff>(Option::Call, 5.47045, 10.0), 0.0103708, 0.112093, -23.2652, 20,
+         9.00837095145, 1e-5},
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Call, 5.90611), 0.0101217, 0.0153193, 59.4616, 44,
+         99.7288450527, 1e-7},
+        {ext::make_shared<PlainVanillaPayoff>(Option::Call, 77.7763), 0.0101438, 0.0157689, 60.0494, 23, 99.2809512514,
+         1e-7},
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Call, 34.1025), 0.0148862, 0.13955, -16.6868, 49, 95.9563294127,
+         1e-3},
+        {ext::make_shared<GapPayoff>(Option::Put, 90.5052, 81.45468), 0.0141722, 0.0115272, 80.3028, 20, 80.5177834104,
+         1e-5},
+        {ext::make_shared<GapPayoff>(Option::Call, 83.6331, 75.26979), 0.00180172, 0.124989, 7.22767, 27, 58.4758085409,
+         1e-5},
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Call, 3.86697e12), 0.2, 0.002, 399.98, 7, 41.1458523226, 1e-5},
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Call, 4.25035e12), 0.2, 0.002, 399.98, 7, 40.8575792823, 1e-3},
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Call, 176.094), 0.00291178, 0.0142744, 63.6471, 27,
+         99.0299640704, 1e-5},
+        {ext::make_shared<PlainVanillaPayoff>(Option::Put, 706.072), 0.00113462, 0.0837453, -34.9467, 259,
+         665.789909221, 1e-7},
+    };
+    for (const Row& row : rows)
+        checkPayoffAgainstTheIntegral(row.payoff, row.sigma, row.nu, row.theta, row.days, row.expected, row.accuracy);
+}
+
 BOOST_AUTO_TEST_CASE(testRefusesInvalidInputs)
 {
     BOOST_TEST_MESSAGE("Testing that the variance-gamma engine refuses a spot or a discount that isn't positive and "
