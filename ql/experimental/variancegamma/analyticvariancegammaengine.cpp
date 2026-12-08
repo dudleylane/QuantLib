@@ -252,7 +252,7 @@ namespace QuantLib
         Real integrateInPieces(const std::function<Real(Real)>& f,
                                Real a,
                                Real b,
-                               std::array<Real, 6> at,
+                               std::array<Real, 4> at,
                                Real absErr,
                                Size maxEvaluations = 2000,
                                Real maxPanel = Null<Real>())
@@ -373,9 +373,8 @@ namespace QuantLib
                     assetMean = t / (1.0 - nu * (process_->theta() + sigma * sigma / 2.0));
                 }
             }
-            results_.value = integrateInPieces(
-                [&f](Real x) { return f.fromTheMean(x); }, std::max(0.0, lower), upper,
-                {t, assetMean, f.strikeCrossing(), Null<Real>(), Null<Real>(), Null<Real>()}, absErr_);
+            results_.value = integrateInPieces([&f](Real x) { return f.fromTheMean(x); }, std::max(0.0, lower), upper,
+                                               {t, assetMean, f.strikeCrossing(), Null<Real>()}, absErr_);
             if (parity.put)
                 results_.value = parity.terms + parity.sign * results_.value;
             return;
@@ -398,32 +397,27 @@ namespace QuantLib
         // call struck at 330, whose forward moves away from its strike, 4.04 times the accuracy low.  From where it
         // would stop, such an option's search goes on while the integrand's bound (Integrand::bound()) times the
         // length is above the target, up to x* where the forward crosses the strike, and without end where it never
-        // does.  The range above 0.1 is also cut where the search would have stopped (stop), so that what lies below
-        // keeps its pieces: uncut, an asset-or-nothing put at nu 1e5 and nu (theta + sigma^2/2) = 0.999 ten years out,
-        // whose search went on from 15,000 to about 2e6, was 443 times its accuracy off.  The integrand and its bound
-        // read the gamma pdf in one exponential (Integrand::gammaPdf()).  Until #605 they took its factor exp(-x/nu)
-        // apart, which underflows from x/nu of about 745, where a call's forward can still be finite as nu (theta +
-        // sigma^2/2) nears 1, and read 0 there: 47 days out at nu 0.0147 and nu (theta + sigma^2/2) = 0.967, the search
-        // stopped at x = 11.2, where the forward was still finite, short of 4.3e-3 of an asset-or-nothing call struck
-        // at 704 and worth 99.74, and the rule above 0.1 threw; an asset-or-nothing call struck at 1.64e307, whose
-        // forward crosses the strike at x = 7.49, between 745 nu = 7.45 and where it overflows, 7.52, was priced at 0
-        // for 44.69.
-        auto upperLimit = [start = 15.0 * std::sqrt(process_->nu() * t),
-                           target = absErr_ * 1e-4](const Integrand& g, Real past, Real scale, Real& stop)
+        // does.  Until #600 the range above 0.1 was taken on x and also cut where the search would have stopped:
+        // without that cut, an asset-or-nothing put at nu 1e5 and nu (theta + sigma^2/2) = 0.999 ten years out, whose
+        // search went on from 15,000 to about 2e6, was 443 times its accuracy off.  Taken over u = ln x, the range
+        // needs no such cut.  The integrand and its bound read the gamma pdf in one exponential
+        // (Integrand::gammaPdf()).  Until #605 they took its factor exp(-x/nu) apart, which underflows from x/nu of
+        // about 745, where a call's forward can still be finite as nu (theta + sigma^2/2) nears 1, and read 0 there: 47
+        // days out at nu 0.0147 and nu (theta + sigma^2/2) = 0.967, the search stopped at x = 11.2, where the forward
+        // was still finite, short of 4.3e-3 of an asset-or-nothing call struck at 704 and worth 99.74, and the rule
+        // above 0.1 threw; an asset-or-nothing call struck at 1.64e307, whose forward crosses the strike at x = 7.49,
+        // between 745 nu = 7.45 and where it overflows, 7.52, was priced at 0 for 44.69.
+        auto upperLimit = [start = 15.0 * std::sqrt(process_->nu() * t), target = absErr_ * 1e-4](const Integrand& g,
+                                                                                                  Real past, Real scale)
         {
             Real until = g.outOfTheMoneyUntil();
             Real infinity = start;
             Real val = g(infinity);
-            stop = Null<Real>();
             for (;;)
             {
-                if (!(std::abs(val) * scale > target || infinity < past))
-                {
-                    if (stop == Null<Real>())
-                        stop = infinity;
-                    if (!(infinity < until && g.bound(infinity) * scale > target))
-                        break;
-                }
+                if (!(std::abs(val) * scale > target || infinity < past) &&
+                    !(infinity < until && g.bound(infinity) * scale > target))
+                    break;
                 infinity *= 1.5;
                 val = g(infinity);
             }
@@ -438,8 +432,7 @@ namespace QuantLib
             tiltedMean = t / (1.0 - a);
             scale = std::max(1.0, process_->nu() / (1.0 - a));
         }
-        Real stop;
-        Real infinity = upperLimit(f, tiltedMean, scale, stop);
+        Real infinity = upperLimit(f, tiltedMean, scale);
         // Where nu (theta + sigma^2/2) nears 1 the search can step past where the forward overflows, and until #586 the
         // rule above 0.1 then threw.  There a vanilla, asset-or-nothing or gap call is taken as from t/nu = 10: the put
         // on its strikes, over the put's own range, and parity's terms.  Where theta + sigma^2/2 < 0 the forward is
@@ -452,7 +445,7 @@ namespace QuantLib
         {
             f = Integrand(parity.put, process_->x0(), t, riskFreeDiscount, dividendDiscount, process_->sigma(),
                           process_->nu(), process_->theta());
-            infinity = upperLimit(f, 0.0, boundedScale, stop);
+            infinity = upperLimit(f, 0.0, boundedScale);
         }
         // the integration is split due to occasional singularities at 0
         Real split = 0.1;
@@ -511,26 +504,31 @@ namespace QuantLib
             // longer than 8 (integrateInPieces()), as the range uncut has.
             Real top = std::log(split), bottom = top - 64.0;
             Real atT = shape >= 1.0 && !(t > stepFrom && t < stepTo) ? std::log(t) : Null<Real>();
-            pvA =
-                integrateInPieces([&f](Real u) { return f.overLogX(u); }, bottom, top,
-                                  {std::log(stepFrom), std::log(stepTo), atT, Null<Real>(), Null<Real>(), Null<Real>()},
-                                  absErr_, Null<Size>(), 8.0) +
-                f.upTo(bottom);
+            pvA = integrateInPieces([&f](Real u) { return f.overLogX(u); }, bottom, top,
+                                    {std::log(stepFrom), std::log(stepTo), atT, Null<Real>()}, absErr_, Null<Size>(),
+                                    8.0) +
+                  f.upTo(bottom);
         }
         // Above 0.1 the integrand can lie in a small part of a long range, as a far out-of-the-money option's does,
         // and a rule whose first estimate spans the whole range can miss it: until #578 the Gauss-Lobatto rule here
-        // priced a call worth 11.72 too high by 1.73e-4, and a put far out of the money 18 % too low.  A minimum depth
-        // of 2 splits the range into four before any estimate is taken, and the tolerance halves with each split; at a
-        // depth of 0 options measured for #578 missed by up to 9.6e-5.  The rule is taken on each piece of the range
-        // cut at the integrand's narrow parts that lie inside it (integrateInPieces()), as over the window, and where
-        // the search would have stopped before it went on (#598).  Where a narrow step lies there the range is also cut
-        // at its ends, as below 0.1, so that each half of it lies in a short piece of its own: until #597 and #604 a
+        // priced a call worth 11.72 too high by 1.73e-4, and a put far out of the money 18 % too low.  The part is
+        // taken over u = ln x, as below 0.1, on pieces cut at t, a call's mean and, where a narrow step lies there, the
+        // step's ends (integrateInPieces()), each at the least depth from 2 that leaves it no panel longer than 8.  A
+        // rule on x spreads its nodes evenly over a piece, while the integrand's parts lie at distances in proportion
+        // to x: until #600 the part was taken on x, a piece could run thousands of times as far as its start, and its
+        // first nodes lay past the value there: ten years out at nu 1e6, an asset-or-nothing call struck at 100 and
+        // worth 81.87 was 5.19 times its accuracy low, its value from 10 to 61 left out of a piece from 10 to 47,434
+        // whose first node lay at 60.7.  On x the range was also cut at x*, and a minimum depth of 2 was needed: at a
+        // depth of 0 options measured for #578 missed by up to 9.6e-5.  Over u a cut at x* moves no price measured by
+        // more than 2.3e-6 of the accuracy, and a depth of 0 none by more than 0.09 of it.  Until #597 and #604 a
         // step's part above 0.1 could lie at the start of a long piece whose first nodes lay past it, and an
         // asset-or-nothing call struck at 3.86697e12, worth 41.1, was priced 6.72 times its accuracy too high, a
-        // cash-or-nothing call struck at 135.463 155 times.
+        // cash-or-nothing call struck at 135.463 155 times; a narrow step now lies whole in a short piece of its own.
         Real assetMean = tiltedMean > 0.0 && !parity.put ? tiltedMean : t;
+        auto logOf = [](Real x) { return x == Null<Real>() ? Null<Real>() : std::log(x); };
         Real pvB =
-            integrateInPieces(f, split, infinity, {t, assetMean, f.strikeCrossing(), stop, stepFrom, stepTo}, absErr_);
+            integrateInPieces([&f](Real u) { return f.overLogX(u); }, std::log(split), std::log(infinity),
+                              {std::log(t), std::log(assetMean), logOf(stepFrom), logOf(stepTo)}, absErr_, 2000, 8.0);
         results_.value = pvA + pvB;
         if (parity.put)
             results_.value = parity.terms + parity.sign * results_.value;
