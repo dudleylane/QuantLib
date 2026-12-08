@@ -303,6 +303,7 @@ no longer checks them, and no CI job builds any of them.
 | #584 | `ql/experimental/variancegamma/analyticvariancegammaengine.cpp` | It takes the same route below t = 0.01: at expiries of minutes the rule on x had no node on the gamma pdf's mass, or too few, and priced a call a minute out at about 0 for 0.0106 |
 | #590 | `ql/experimental/variancegamma/analyticvariancegammaengine.cpp` | Below t/nu = 10 `VarianceGammaEngine` stops its search for the upper limit where the integrand times the gamma pdf's decay length, not the integrand alone, is below the target: from nu of about 1e4 prices were up to 1,503 times the accuracy low, and calls struck at 100 fifty years out at nu 1000 6.23 times the default accuracy |
 | #577 | `ql/experimental/variancegamma/fftengine.{hpp,cpp}` | `FFTVanillaEngine` and `FFTVarianceGammaEngine` centre each expiry's grid of log strikes halfway between its strikes, at least 16 wide, and integrate with the trapezoid rule: their grid had followed the largest strike alone, so at spots below about 100 they were far off (at a spot of 1.2 the call at the money a year out priced 0.598 for 0.111) and below 1 they threw |
+| #598 | `ql/experimental/variancegamma/analyticvariancegammaengine.cpp` | Below t/nu = 10 `VarianceGammaEngine`'s search for its upper limit goes on, for an option out of the money at x = 0, while a bound on its integrand times the gamma pdf's decay length is above the target: it had stopped at its start, short of where the option's value lies, up to 1,530 times the accuracy off |
 
 ### New in this fork
 
