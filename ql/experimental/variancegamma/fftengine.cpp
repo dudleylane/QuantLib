@@ -150,9 +150,9 @@ namespace QuantLib
             top = low;
         }
 
-        // Each sum is limited to 2e-9 of the discounted forward. At the strikes' own grid, at least 16 wide, Carr and
-        // Madan's 1.25 limits the calls below to 2.06e-9 (#577); elsewhere the damping ln(1 + 1 / 2e-9) / w limits them
-        // to 2e-9, and is the least that does, since the rule's rounding grows with E[S^(alpha + 1)].
+        // Each sum is limited to 2e-9 of the discounted forward. At the strikes' own grid, at least 16 wide, the
+        // engines' damping before #601, 1.25, limits the calls below to 2.06e-9 (#577); elsewhere ln(1 + 1 / 2e-9) / w
+        // limits them to 2e-9, the least damping that does, since the rule's rounding grows with E[S^(alpha + 1)].
         const Real tolerance = 2e-9;
         const Real logForwardOverStrike = logForward - minLogStrike;
         const Size first = log2_n, last = std::max<Size>(20, log2_n);

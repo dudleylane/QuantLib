@@ -49,8 +49,8 @@ namespace QuantLib
         and below it add (#601). Below, they come to at most about e^(-alpha w) times the discounted forward,
         alpha the damping. Above, a call struck at K is worth at most c_p D E[S^p] K^(1-p), D the discount
         factor and c_p = (p-1)^(p-1) / p^p, at any order p above 1 and below the critical moment (see
-        criticalMoment()), and the engine takes the order that makes that least. The damping is Carr and
-        Madan's 1.25 where that order is above 2.25 and the calls above add at most 2e-9 of the discounted
+        criticalMoment()), and the engine takes the order that makes that least. The damping is 1.25, as it
+        was before #601, where that order is above 2.25 and the calls above add at most 2e-9 of the discounted
         forward on the strikes' own grid. Otherwise it is ln(1 + 5e8) / w, the least that limits the calls
         below to 2e-9, on the first of the strikes' grid and its doublings where it is below that order less 1
         and the calls above add no more. An expiry that would take more than 2^20 points, or more than its
