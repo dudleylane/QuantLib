@@ -24,6 +24,7 @@ FOR A PARTICULAR PURPOSE.  See the license for more details.
 #include <ql/math/integrals/segmentintegral.hpp>
 #include <ql/pricingengines/blackscholescalculator.hpp>
 #include <array>
+#include <cmath>
 #include <functional>
 #include <limits>
 #include <utility>
@@ -210,9 +211,16 @@ namespace QuantLib
         // where the forward crosses the strike (strikeCrossing()).  Until #591 and #593 the rules above x = 0.1 and
         // over the window from t/nu = 10 priced options up to 5.24 times the engine's accuracy off where a panel held
         // one or two of them.  This integrates f over [a, b] cut at those of the points given that lie inside it, each
-        // piece by the rule at its share of absErr, with a minimum depth of 2 and up to 2,000 evaluations; with no
-        // point inside, it is the rule over [a, b].
-        Real integrateInPieces(const std::function<Real(Real)>& f, Real a, Real b, std::array<Real, 3> at, Real absErr)
+        // piece by the rule at its share of absErr, with up to maxEvaluations evaluations, and at a minimum depth of 2,
+        // or, with maxPanel given, the least depth from 2 that leaves no panel longer than maxPanel before any
+        // estimate; with no point inside, it is the rule over [a, b].
+        Real integrateInPieces(const std::function<Real(Real)>& f,
+                               Real a,
+                               Real b,
+                               std::array<Real, 3> at,
+                               Real absErr,
+                               Size maxEvaluations = 2000,
+                               Real maxPanel = Null<Real>())
         {
             // a point outside (a, b), or one that isn't a number, goes to b, where it cuts nothing
             for (Real& c : at)
@@ -233,14 +241,22 @@ namespace QuantLib
                     ++pieces;
                     last = c;
                 }
+            auto depth = [maxPanel](Real length)
+            {
+                Size d = 2;
+                if (maxPanel != Null<Real>())
+                    while (length > std::ldexp(maxPanel, int(d)))
+                        ++d;
+                return d;
+            };
             Real sum = 0.0, from = a;
             for (Real c : at)
                 if (c > from && c < b)
                 {
-                    sum += GaussKronrodAdaptive(absErr / pieces, 2000, 2)(f, from, c);
+                    sum += GaussKronrodAdaptive(absErr / pieces, maxEvaluations, depth(c - from))(f, from, c);
                     from = c;
                 }
-            return sum + GaussKronrodAdaptive(absErr / pieces, 2000, 2)(f, from, b);
+            return sum + GaussKronrodAdaptive(absErr / pieces, maxEvaluations, depth(b - from))(f, from, b);
         }
     }
 
@@ -374,9 +390,26 @@ namespace QuantLib
         }
         // the integration is split due to occasional singularities at 0
         Real split = 0.1;
+        // Where the forward crosses the strike, at x* (strikeCrossing()), the Black-Scholes price steps between its
+        // values on either side of the strike: over u = ln x, d1 and d2 are about (u - ln x*) / w near x*, w = sigma /
+        // (|theta + sigma^2/2| sqrt(x*)), and 8 widths either side, at x* e^(-8 w) and x* e^(8 w), N(d1) and N(d2) are
+        // within about 1e-15 of 0 or 1.  Where w is below 1 those are the ends of a narrow step; a wider one is wider
+        // than the pdf over u, whose standard deviation is at least 0.32 below t/nu = 10, and needs no cut of its own.
+        // With no x* above 0, or a wider step, none.
+        Real stepFrom = Null<Real>(), stepTo = Null<Real>();
+        if (Real xStar = f.strikeCrossing(); xStar > 0.0)
+        {
+            Real sigma = process_->sigma();
+            Real w = sigma / (std::abs(process_->theta() + sigma * sigma / 2.0) * std::sqrt(xStar));
+            if (w < 1.0)
+            {
+                stepFrom = xStar * std::exp(-8.0 * w);
+                stepTo = xStar * std::exp(8.0 * w);
+            }
+        }
         Real pvA = 0.0;
         bool reachedOnX = false;
-        if (shape >= 1.0)
+        if (shape >= 1.0 && stepFrom >= split && t >= 0.01)
         {
             // From a shape of 1 the gamma pdf is finite at 0, and a rule on x is the cheapest, but its estimate is
             // taken only where the rule reports reaching absErr.  Between shapes of 1 and 2 the pdf's derivative is
@@ -384,7 +417,12 @@ namespace QuantLib
             // 3.2e-4 off a put struck at 400 twenty days out at nu 0.05.  Where it falls short, the rule over u = ln x
             // below takes the part instead, as NumericHaganPricer falls back from the same rule.  A bound on the shape
             // wouldn't do: above 2 the rule's error doesn't shrink with absErr, and at 1e-6 it was 4.6e-6 off options
-            // at a shape of 2.74.
+            // at a shape of 2.74.  Nor is the rule on x taken where a narrow step reaches below 0.1, or where t is
+            // below 0.01: its nodes on [0, 0.1], 21 at first, can lie either side of a narrow step, or too few of them
+            // on the pdf's mass, and its estimates then agree on a value that misses it.  Until #594 the call struck at
+            // 70 fourteen days out at nu 0.035 and theta 22.84 priced 4.16e-3 high at the default accuracy, where the
+            // rule reported reaching it, and until #584 options expiring within minutes priced at about 0, or at a part
+            // of their value.
             GaussKronrodNonAdaptive integrator1(absErr_, 1000, 0);
             pvA = integrator1(f, 0, split);
             reachedOnX = integrator1.integrationSuccess();
@@ -397,10 +435,19 @@ namespace QuantLib
             // its value at 0 to within 2e-15 sigma times the forward, so that part is the price there times the pdf's
             // mass below it, which a day out at nu 1 is 84 % of the pdf's mass.  A minimum depth of 3 splits the
             // range into eight before any estimate is taken, so no two nodes are more than 0.83 apart in u; with a
-            // depth of 1, options measured for #570 missed by up to 4.3e-4.
+            // depth of 1, options measured for #570 missed by up to 4.3e-4.  Where a narrow step reaches below 0.1 the
+            // range is cut at its ends, so that one short piece holds the step whole: cut at x* alone, a long piece
+            // holding half the step at its end can have no node close enough to x* to see it.  From a shape of 1 the
+            // range is also cut at t, where the pdf over u peaks, unless t lies inside the step's piece, whose nodes
+            // are at most 0.42 apart.  The pdf's standard deviation over u is 1.28 at a shape of 1 and 0.32 at 10,
+            // against up to 0.83 between nodes on the range uncut, where a cash-or-nothing call at t = 0.006 and t/nu
+            // 9.9 is 1.94 times an accuracy of 0.1 off.  Each piece is taken at the least depth that leaves it no panel
+            // longer than 8 (integrateInPieces()), as the range uncut has.
             Real top = std::log(split), bottom = top - 64.0;
-            GaussKronrodAdaptive integrator1(absErr_, Null<Size>(), 3);
-            pvA = integrator1([&f](Real u) { return f.overLogX(u); }, bottom, top) + f.upTo(bottom);
+            Real atT = shape >= 1.0 && !(t > stepFrom && t < stepTo) ? std::log(t) : Null<Real>();
+            pvA = integrateInPieces([&f](Real u) { return f.overLogX(u); }, bottom, top,
+                                    {std::log(stepFrom), std::log(stepTo), atT}, absErr_, Null<Size>(), 8.0) +
+                  f.upTo(bottom);
         }
         // Above 0.1 the integrand can lie in a small part of a long range, as a far out-of-the-money option's does,
         // and a rule whose first estimate spans the whole range can miss it: until #578 the Gauss-Lobatto rule here
