@@ -354,26 +354,34 @@ namespace QuantLib
         // sigma^2/2)), whose mean t / (1 - nu (theta + sigma^2/2)) lies far past the start where nu (theta +
         // sigma^2/2) nears 1.  There the integrand at the start can be below the target, and until #589 the search
         // stopped at its start, short of the call's value, and priced the call at about 0.  Such a call's search
-        // steps past that mean before it stops; the stop can still leave part of the call's value beyond it (#590).
-        auto upperLimit =
-            [start = 15.0 * std::sqrt(process_->nu() * t), target = absErr_ * 1e-4](const Integrand& g, Real past)
+        // steps past that mean before it stops.  What lies past the stop is then about the integrand there times the
+        // pdf's decay length: nu for a payoff bounded by a constant, and nu / (1 - nu (theta + sigma^2/2)) for such a
+        // call.  Until #590 the stop compared the integrand alone with the target, which left more than the accuracy
+        // past it where that length was about 1e4 or more; the search stops where the integrand times the length, or
+        // times 1 where the length is shorter, is below the target.  It can still stop at its start, short of an
+        // option whose value lies past the strike's crossing x*, where x* lies beyond the start (#598).
+        auto upperLimit = [start = 15.0 * std::sqrt(process_->nu() * t), target = absErr_ * 1e-4](const Integrand& g,
+                                                                                                  Real past, Real scale)
         {
             Real infinity = start;
             Real val = g(infinity);
-            while (std::abs(val) > target || infinity < past)
+            while (std::abs(val) * scale > target || infinity < past)
             {
                 infinity *= 1.5;
                 val = g(infinity);
             }
             return infinity;
         };
-        Real tiltedMean = 0.0;
+        const Real boundedScale = std::max(1.0, process_->nu());
+        Real tiltedMean = 0.0, scale = boundedScale;
         if (payoff->optionType() == Option::Call && !ext::dynamic_pointer_cast<CashOrNothingPayoff>(payoff))
         {
             Real sigma = process_->sigma();
-            tiltedMean = t / (1.0 - process_->nu() * (process_->theta() + sigma * sigma / 2.0));
+            Real a = process_->nu() * (process_->theta() + sigma * sigma / 2.0);
+            tiltedMean = t / (1.0 - a);
+            scale = std::max(1.0, process_->nu() / (1.0 - a));
         }
-        Real infinity = upperLimit(f, tiltedMean);
+        Real infinity = upperLimit(f, tiltedMean, scale);
         // Where nu (theta + sigma^2/2) nears 1 the search can step past where the forward overflows, and until #586 the
         // rule above 0.1 then threw.  There a vanilla, asset-or-nothing or gap call is taken as from t/nu = 10: the put
         // on its strikes, over the put's own range, and parity's terms.  Where theta + sigma^2/2 < 0 the forward is
@@ -386,7 +394,7 @@ namespace QuantLib
         {
             f = Integrand(parity.put, process_->x0(), t, riskFreeDiscount, dividendDiscount, process_->sigma(),
                           process_->nu(), process_->theta());
-            infinity = upperLimit(f, 0.0);
+            infinity = upperLimit(f, 0.0, boundedScale);
         }
         // the integration is split due to occasional singularities at 0
         Real split = 0.1;
