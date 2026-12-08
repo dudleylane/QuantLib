@@ -285,20 +285,24 @@ namespace QuantLib
             FastFourierTransform fft(log2_n);
             fft.transform(fti.begin(), fti.end(), results.begin());
 
-            // Call prices
-            std::vector<Real> prices, strikes;
-            prices.resize(n);
-            strikes.resize(n);
-            for (Size i = 0; i < n; i++)
+            // Call prices only at the points from the one below the lowest strike to the one above the highest, and one
+            // more on each side: linear interpolation reads no others. At a wide grid's ends exp(k) leaves a double's
+            // range, and the strikes there aren't increasing, which QL_EXTRA_SAFETY_CHECKS refuses.
+            const auto position = [&](Real logStrike) { return (logStrike - (centre - b)) / lambda_; };
+            const Size first = static_cast<Size>(std::max(0.0, std::floor(position(minLogStrike)) - 1.0));
+            const Size last = static_cast<Size>(std::min(n - 1.0, std::ceil(position(maxLogStrike)) + 1.0));
+            std::vector<Real> prices(last - first + 1), strikes(last - first + 1);
+            for (Size i = first; i <= last; i++)
             {
                 Real k_u = centre - b + lambda_ * i;
-                prices[i] = (std::exp(-alpha * k_u) / M_PI) * results[i].real();
-                strikes[i] = std::exp(k_u);
+                prices[i - first] = (std::exp(-alpha * k_u) / M_PI) * results[i].real();
+                strikes[i - first] = std::exp(k_u);
             }
+            LinearInterpolation calls(strikes.begin(), strikes.end(), prices.begin());
 
             for (const auto& payoff : payIt.second)
             {
-                Real callPrice = LinearInterpolation(strikes.begin(), strikes.end(), prices.begin())(payoff->strike());
+                Real callPrice = calls(payoff->strike());
                 switch (payoff->optionType())
                 {
                     case Option::Call:
