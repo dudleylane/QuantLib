@@ -39,6 +39,14 @@ namespace QuantLib
         you should collect all the options you wish to price in a list and call
         the engine's precalculate method before calling the NPV method of the option.
 
+        Each expiry's log strikes are taken on a grid of a power of 2 points, as far apart as the spacing
+        given, centred on the expiry's strikes and at least 16 wide, and the transform integrates with the
+        trapezoid rule rather than Carr and Madan's Simpson weights (#577). Strikes must be positive and
+        finite. The damping is fixed at 1.25 and the grid's width doesn't follow the distribution, so prices
+        drift off where the log-price's standard deviation passes about 2 (by 2.2e-4 of the spot at 2 and
+        7.1e-2 at 2.2, at the default spacing) or its right tail is heavy, and are wrong where the
+        underlying's moment of order 2.25 is infinite (#601).
+
         References:
         Carr, P. and D. B. Madan (1998),
         "Option Valuation using the fast Fourier transform,"
