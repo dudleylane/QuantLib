@@ -258,17 +258,17 @@ void checkAgainstTheIntegral(const DayCounter& dayCounter,
 }
 
 // The engine's price of one payoff against the integral, to the absolute accuracy the engine is given, by default its
-// default: spot 100, flat rates of 5 % and 2 % on Actual365Fixed.
+// default: spot 100, flat rates of 5 % and 2 % on the day counter, by default Actual365Fixed.
 void checkPayoffAgainstTheIntegral(const ext::shared_ptr<StrikedTypePayoff>& payoff,
                                    Real sigma,
                                    Real nu,
                                    Real theta,
                                    Integer days,
                                    Real expected,
-                                   Real accuracy = 1e-5)
+                                   Real accuracy = 1e-5,
+                                   const DayCounter& dayCounter = Actual365Fixed())
 {
     const Date today = Settings::instance().evaluationDate();
-    const DayCounter dayCounter = Actual365Fixed();
     const Real tolerance = accuracy;
     const Handle<YieldTermStructure> riskFree(ext::make_shared<FlatForward>(today, 0.05, dayCounter));
     const Handle<YieldTermStructure> dividend(ext::make_shared<FlatForward>(today, 0.02, dayCounter));
@@ -281,9 +281,9 @@ void checkPayoffAgainstTheIntegral(const ext::shared_ptr<StrikedTypePayoff>& pay
     if (std::fabs(calculated - expected) > tolerance)
         BOOST_ERROR(std::setprecision(12)
                     << payoff->name() << " " << payoff->optionType() << " struck at " << payoff->strike()
-                    << " expiring on " << expiry << ", at sigma " << sigma << ", nu " << nu << " and theta " << theta
-                    << ":\n    calculated: " << calculated << "\n    expected:   " << expected
-                    << "\n    tolerance:  " << tolerance);
+                    << " expiring on " << expiry << ", on " << dayCounter.name() << " at sigma " << sigma << ", nu "
+                    << nu << " and theta " << theta << ":\n    calculated: " << calculated
+                    << "\n    expected:   " << expected << "\n    tolerance:  " << tolerance);
 }
 
 BOOST_AUTO_TEST_CASE(testExpiriesShorterThanNu)
@@ -578,6 +578,83 @@ BOOST_AUTO_TEST_CASE(testNarrowPartsOfTheIntegrand)
                                   105.86235294117647, 30, 99.7617800687);
     checkPayoffAgainstTheIntegral(ext::make_shared<AssetOrNothingPayoff>(Option::Call, 200.0), 0.20, 0.04, 22.48, 30,
                                   88.5702790797, 0.001);
+}
+
+BOOST_AUTO_TEST_CASE(testStepsBelowATenth)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma engine where the step at the strike lies below x = 0.1...");
+
+    // Where the forward crosses the strike, at x*, the Black-Scholes price steps between its values on either side of
+    // the strike over about w = sigma / (|theta + sigma^2/2| sqrt(x*)) in u = ln x.  Below t/nu = 10, where such a step
+    // is narrow and reaches below x = 0.1, a rule on x can have nodes either side of it, and its estimates then agree
+    // on a value that misses it.  Until #594 the engine took that rule's estimate where the rule reported reaching its
+    // accuracy, and priced the call struck at 70 4.16e-3 too high, the put struck at 200 a week out 4.62 times its
+    // accuracy and the gap call struck at 130 7.36 times; over u uncut, where the rule reported falling short, the
+    // asset-or-nothing call struck at 50 was 3.38 times too high, and the gap call at t/nu 0.7, below a shape of 1,
+    // 4.37 times.  The engine takes that part over u, cut at x* e^(-8 w) and x* e^(8 w): cut at x* alone, the put
+    // struck at 200 thirty days out is 811 times its accuracy off, and cut 4 widths either side, the asset-or-nothing
+    // call struck at 90 1.43 times.  The expected values are the engine's own integral at 1e-12 of each value; by
+    // parity, from the puts, the calls' agree to within 5.9e-13.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+
+    checkAgainstTheIntegral(Actual365Fixed(), 0.20, 0.035, 22.837142857142858, 14, 70.0, 60.6304698211, 30.5730348055);
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Put, 200.0), 0.20, 0.018,
+                                  -55.57555555555556, 7, 100.011339200, 0.001);
+    checkPayoffAgainstTheIntegral(ext::make_shared<GapPayoff>(Option::Call, 130.0, 117.0), 0.20, 0.004, -50.02, 14,
+                                  15.2832321693, 0.1);
+    checkPayoffAgainstTheIntegral(ext::make_shared<AssetOrNothingPayoff>(Option::Call, 90.0), 0.20, 0.004, 49.98, 14,
+                                  65.0279446493);
+    checkPayoffAgainstTheIntegral(ext::make_shared<AssetOrNothingPayoff>(Option::Call, 50.0), 0.20, 0.0085,
+                                  -117.6670588235294, 30, 93.5100347756, 1.0);
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Put, 200.0), 0.20, 0.0085,
+                                  -117.6670588235294, 30, 157.546519132);
+    checkPayoffAgainstTheIntegral(ext::make_shared<GapPayoff>(Option::Call, 110.0, 99.0), 0.20, 0.027397260273972605,
+                                  18.23, 7, 20.3742929080, 0.1);
+}
+
+// A day counter that counts each day as a minute, a year fraction of days / 525,600, so that an option expiring days
+// after the evaluation date expires as many minutes after it.
+class DaysAsMinutes : public DayCounter
+{
+    class Impl final : public DayCounter::Impl
+    {
+      public:
+        std::string name() const override { return "days as minutes"; }
+        Time yearFraction(const Date& d1, const Date& d2, const Date&, const Date&) const override
+        {
+            return (d2 - d1) / 525600.0;
+        }
+    };
+
+  public:
+    DaysAsMinutes() : DayCounter(ext::make_shared<Impl>()) {}
+};
+
+BOOST_AUTO_TEST_CASE(testShortExpiries)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma engine on options expiring within minutes or days...");
+
+    // Where t is far below x = 0.1, a rule on x over [0, 0.1] can have too few nodes on the gamma pdf's mass, or none,
+    // and its estimates then agree on a value that misses it.  Until #584 the engine priced the call struck at 100 a
+    // minute out at about 0 for 0.0106, the call struck at 99.5 ten minutes out at 0.480 for 0.500, the call struck at
+    // 101.5 four hours out 3.64 times its accuracy too high and the asset-or-nothing call two days out 1.54 times too
+    // low.  Below t = 0.01 the engine takes that part over u = ln x, cut from a shape of 1 at t, where the pdf over u
+    // peaks: without that cut, the cash-or-nothing call is 1.94 times its accuracy too low.  The expected values are
+    // the engine's own integral at 1e-12 of each value or of 1, whichever is the larger; by parity, from the puts, the
+    // calls' agree to within 2.6e-13.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+
+    const DaysAsMinutes minutes;
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), 0.20,
+                                  6.341958396752917e-07, -0.1, 1, 0.0105612506440, 1e-5, minutes);
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Call, 99.5), 0.20,
+                                  1.2683916793505836e-05, -0.1, 10, 0.500060025781, 1e-5, minutes);
+    checkPayoffAgainstTheIntegral(ext::make_shared<PlainVanillaPayoff>(Option::Call, 101.5), 0.20,
+                                  4.6123333794566666e-05, 0.1, 240, 9.90087105229e-5, 1e-5, minutes);
+    checkPayoffAgainstTheIntegral(ext::make_shared<AssetOrNothingPayoff>(Option::Call, 99.5), 0.20, 2.0 / 365.0 / 3.0,
+                                  -0.1, 2, 65.8668391000);
+    checkPayoffAgainstTheIntegral(ext::make_shared<CashOrNothingPayoff>(Option::Call, 101.5, 10.0), 0.20,
+                                  0.0006061374782835969, 0.1, 3154, 1.63097749859, 0.1, minutes);
 }
 
 BOOST_AUTO_TEST_CASE(testRefusesInvalidInputs)
