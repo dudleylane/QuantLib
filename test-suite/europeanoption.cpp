@@ -1742,6 +1742,65 @@ BOOST_AUTO_TEST_CASE(testFFTEngineAtAnySpot)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testFFTEngineOnWideDistributions)
+{
+    BOOST_TEST_MESSAGE("Testing the FFT engine where the log-price's distribution is wide...");
+
+    // FFTEngine damped every expiry at 1.25, on a grid 16 wide at the least, and the transform adds to each call the
+    // damped calls struck a whole number of grid widths above and below it: at a volatility of 1 they came to 2.2e-4
+    // times the spot four years out, 34.5 times it 6.25 years out and 9.2e6 times it 14.4 years out (#601).
+
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.05, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.02, dc));
+    const Real spot = 100.0;
+    const Real tolerance = 1e-7 * spot;
+
+    struct Case
+    {
+        Volatility vol;
+        Integer days;
+    };
+    const Case cases[] = {{1.0, 1460}, {1.0, 2281}, {1.0, 5256}, {1.2, 3650}, {2.0, 365}, {2.0, 5840}};
+    for (const auto& c : cases)
+    {
+        const auto process =
+            ext::make_shared<BlackScholesMertonProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(spot)), qTS, rTS,
+                                                        Handle<BlackVolTermStructure>(flatVol(today, c.vol, dc)));
+        const auto analytic = ext::make_shared<AnalyticEuropeanEngine>(process);
+        const auto fft = ext::make_shared<FFTVanillaEngine>(process);
+        const auto exercise = ext::make_shared<EuropeanExercise>(today + c.days);
+
+        std::vector<ext::shared_ptr<Instrument>> options;
+        std::vector<Real> expected;
+        for (Real moneyness : {0.75, 1.0, 1.25})
+        {
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                const auto option = ext::make_shared<VanillaOption>(
+                    ext::make_shared<PlainVanillaPayoff>(type, moneyness * spot), exercise);
+                option->setPricingEngine(analytic);
+                expected.push_back(option->NPV());
+                options.push_back(option);
+            }
+        }
+        fft->precalculate(options);
+        for (Size i = 0; i < options.size(); ++i)
+        {
+            options[i]->setPricingEngine(fft);
+            const Real calculated = options[i]->NPV();
+            if (!(std::fabs(calculated - expected[i]) <= tolerance))
+                BOOST_ERROR("FFT engine off at a volatility of "
+                            << c.vol << " and " << c.days << " days:"
+                            << "\n    option:     " << i << "\n    calculated: " << calculated
+                            << "\n    expected:   " << expected[i] << "\n    error:      " << calculated - expected[i]
+                            << "\n    tolerance:  " << tolerance);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testFdEnginesWithNonStrikedPayoff)
 {
 
