@@ -301,6 +301,7 @@ no longer checks them, and no CI job builds any of them.
 | #593 | `ql/experimental/variancegamma/analyticvariancegammaengine.cpp` | From t/nu = 10 `VarianceGammaEngine` cuts its window the same way: eight options the engine priced within its accuracy before the window were up to 5.24 times it off |
 | #594 | `ql/experimental/variancegamma/analyticvariancegammaengine.cpp` | Below t/nu = 10 `VarianceGammaEngine` takes the part of its integral below x = 0.1 over ln x, cut at the ends of the step where the forward crosses the strike and at t, wherever a narrow step reaches below 0.1: the rule on x reported reaching the accuracy on prices up to 416 times it off, a call fourteen days out 4.16e-3 high at the default accuracy |
 | #584 | `ql/experimental/variancegamma/analyticvariancegammaengine.cpp` | It takes the same route below t = 0.01: at expiries of minutes the rule on x had no node on the gamma pdf's mass, or too few, and priced a call a minute out at about 0 for 0.0106 |
+| #590 | `ql/experimental/variancegamma/analyticvariancegammaengine.cpp` | Below t/nu = 10 `VarianceGammaEngine` stops its search for the upper limit where the integrand times the gamma pdf's decay length, not the integrand alone, is below the target: from nu of about 1e4 prices were up to 1,503 times the accuracy low, and calls struck at 100 fifty years out at nu 1000 6.23 times the default accuracy |
 
 ### New in this fork
 
