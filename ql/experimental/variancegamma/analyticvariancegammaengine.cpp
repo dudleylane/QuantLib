@@ -23,6 +23,9 @@ FOR A PARTICULAR PURPOSE.  See the license for more details.
 #include <ql/math/integrals/kronrodintegral.hpp>
 #include <ql/math/integrals/segmentintegral.hpp>
 #include <ql/pricingengines/blackscholescalculator.hpp>
+#include <array>
+#include <functional>
+#include <limits>
 #include <utility>
 
 namespace QuantLib
@@ -114,6 +117,17 @@ namespace QuantLib
                        riskFreeDiscount_;
             }
 
+            // Where that forward crosses the payoff's strike, and the Black-Scholes price's N(d1) and N(d2) step over
+            // about sigma sqrt(x) / |theta + sigma^2/2|.  Not a number where the forward doesn't depend on x.
+            Real strikeCrossing() const
+            {
+                Real slope = theta_ + sigma_ * sigma_ / 2.0;
+                if (slope == 0.0)
+                    return std::numeric_limits<Real>::quiet_NaN();
+                return (std::log(payoff_->strike() * riskFreeDiscount_ / (s0_ * dividendDiscount_)) - omega_ * t_) /
+                       slope;
+            }
+
           private:
             Real blackScholesPrice(Real x) const
             {
@@ -187,6 +201,47 @@ namespace QuantLib
             }
             return parity;
         }
+
+        // An adaptive Gauss-Kronrod rule can accept a panel that holds a narrow part of its integrand with the panel's
+        // value several times its tolerance off: its 7-point and 15-point values miss that part alike, and their
+        // difference, the rule's estimate of its error, stays below the tolerance.  The engine's integrands have up to
+        // three such parts: the gamma pdf around its mean t; a call's asset part, the discounted spot times the pdf at
+        // a scale of nu / (1 - nu (theta + sigma^2/2)), around its mean t / (1 - nu (theta + sigma^2/2)); and the step
+        // where the forward crosses the strike (strikeCrossing()).  Until #591 and #593 the rules above x = 0.1 and
+        // over the window from t/nu = 10 priced options up to 5.24 times the engine's accuracy off where a panel held
+        // one or two of them.  This integrates f over [a, b] cut at those of the points given that lie inside it, each
+        // piece by the rule at its share of absErr, with a minimum depth of 2 and up to 2,000 evaluations; with no
+        // point inside, it is the rule over [a, b].
+        Real integrateInPieces(const std::function<Real(Real)>& f, Real a, Real b, std::array<Real, 3> at, Real absErr)
+        {
+            // a point outside (a, b), or one that isn't a number, goes to b, where it cuts nothing
+            for (Real& c : at)
+                if (!(c > a && c < b))
+                    c = b;
+            // three compare-exchanges put the points in order
+            if (at[1] < at[0])
+                std::swap(at[0], at[1]);
+            if (at[2] < at[1])
+                std::swap(at[1], at[2]);
+            if (at[1] < at[0])
+                std::swap(at[0], at[1]);
+            Size pieces = 1;
+            Real last = a;
+            for (Real c : at)
+                if (c > last && c < b)
+                {
+                    ++pieces;
+                    last = c;
+                }
+            Real sum = 0.0, from = a;
+            for (Real c : at)
+                if (c > from && c < b)
+                {
+                    sum += GaussKronrodAdaptive(absErr / pieces, 2000, 2)(f, from, c);
+                    from = c;
+                }
+            return sum + GaussKronrodAdaptive(absErr / pieces, 2000, 2)(f, from, b);
+        }
     }
 
 
@@ -244,10 +299,12 @@ namespace QuantLib
             // engine threw there.  There a vanilla, asset-or-nothing or gap call is taken from the put on its strikes,
             // by parity, on the window around t: the call is worth about the discounted spot, so the put's error is
             // small beside it.  Elsewhere parity would carry the put's absolute error into calls far out of the money,
-            // and price some below 0.  One adaptive rule over the window takes the integral, its first estimates on
-            // its quarters.
+            // and price some below 0.  An adaptive rule takes the integral, its first estimates on the quarters of each
+            // piece of the window cut at the integrand's narrow parts that lie inside it (integrateInPieces()).
             Real nu = process_->nu(), stdDev = std::sqrt(nu * t);
             Real lower = t - 16.0 * stdDev, upper = t + 16.0 * stdDev;
+            // the mean of a call's asset part, where the call is integrated directly; t otherwise
+            Real assetMean = t;
             PutParity parity;
             if (payoff->optionType() == Option::Call && !ext::dynamic_pointer_cast<CashOrNothingPayoff>(payoff))
             {
@@ -265,10 +322,11 @@ namespace QuantLib
                 {
                     lower = bottom;
                     upper = top;
+                    assetMean = t / (1.0 - nu * (process_->theta() + sigma * sigma / 2.0));
                 }
             }
-            GaussKronrodAdaptive integrator(absErr_, 2000, 2);
-            results_.value = integrator([&f](Real x) { return f.fromTheMean(x); }, std::max(0.0, lower), upper);
+            results_.value = integrateInPieces([&f](Real x) { return f.fromTheMean(x); }, std::max(0.0, lower), upper,
+                                               {t, assetMean, f.strikeCrossing()}, absErr_);
             if (parity.put)
                 results_.value = parity.terms + parity.sign * results_.value;
             return;
@@ -348,9 +406,10 @@ namespace QuantLib
         // and a rule whose first estimate spans the whole range can miss it: until #578 the Gauss-Lobatto rule here
         // priced a call worth 11.72 too high by 1.73e-4, and a put far out of the money 18 % too low.  A minimum depth
         // of 2 splits the range into four before any estimate is taken, and the tolerance halves with each split; at a
-        // depth of 0 options measured for #578 missed by up to 9.6e-5.
-        GaussKronrodAdaptive integrator2(absErr_, 2000, 2);
-        Real pvB = integrator2(f, split, infinity);
+        // depth of 0 options measured for #578 missed by up to 9.6e-5.  The rule is taken on each piece of the range
+        // cut at the integrand's narrow parts that lie inside it (integrateInPieces()), as over the window.
+        Real assetMean = tiltedMean > 0.0 && !parity.put ? tiltedMean : t;
+        Real pvB = integrateInPieces(f, split, infinity, {t, assetMean, f.strikeCrossing()}, absErr_);
         results_.value = pvA + pvB;
         if (parity.put)
             results_.value = parity.terms + parity.sign * results_.value;
