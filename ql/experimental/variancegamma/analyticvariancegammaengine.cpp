@@ -250,7 +250,7 @@ namespace QuantLib
         Real integrateInPieces(const std::function<Real(Real)>& f,
                                Real a,
                                Real b,
-                               std::array<Real, 4> at,
+                               std::array<Real, 6> at,
                                Real absErr,
                                Size maxEvaluations = 2000,
                                Real maxPanel = Null<Real>())
@@ -259,17 +259,10 @@ namespace QuantLib
             for (Real& c : at)
                 if (!(c > a && c < b))
                     c = b;
-            // five compare-exchanges put the points in order
-            if (at[1] < at[0])
-                std::swap(at[0], at[1]);
-            if (at[3] < at[2])
-                std::swap(at[2], at[3]);
-            if (at[2] < at[0])
-                std::swap(at[0], at[2]);
-            if (at[3] < at[1])
-                std::swap(at[1], at[3]);
-            if (at[2] < at[1])
-                std::swap(at[1], at[2]);
+            // an insertion sort puts the points in order: a point left after a larger one would cut nothing
+            for (Size i = 1; i < at.size(); ++i)
+                for (Size j = i; j > 0 && at[j] < at[j - 1]; --j)
+                    std::swap(at[j], at[j - 1]);
             Size pieces = 1;
             Real last = a;
             for (Real c : at)
@@ -378,8 +371,9 @@ namespace QuantLib
                     assetMean = t / (1.0 - nu * (process_->theta() + sigma * sigma / 2.0));
                 }
             }
-            results_.value = integrateInPieces([&f](Real x) { return f.fromTheMean(x); }, std::max(0.0, lower), upper,
-                                               {t, assetMean, f.strikeCrossing(), Null<Real>()}, absErr_);
+            results_.value = integrateInPieces(
+                [&f](Real x) { return f.fromTheMean(x); }, std::max(0.0, lower), upper,
+                {t, assetMean, f.strikeCrossing(), Null<Real>(), Null<Real>(), Null<Real>()}, absErr_);
             if (parity.put)
                 results_.value = parity.terms + parity.sign * results_.value;
             return;
@@ -508,10 +502,11 @@ namespace QuantLib
             // longer than 8 (integrateInPieces()), as the range uncut has.
             Real top = std::log(split), bottom = top - 64.0;
             Real atT = shape >= 1.0 && !(t > stepFrom && t < stepTo) ? std::log(t) : Null<Real>();
-            pvA = integrateInPieces([&f](Real u) { return f.overLogX(u); }, bottom, top,
-                                    {std::log(stepFrom), std::log(stepTo), atT, Null<Real>()}, absErr_, Null<Size>(),
-                                    8.0) +
-                  f.upTo(bottom);
+            pvA =
+                integrateInPieces([&f](Real u) { return f.overLogX(u); }, bottom, top,
+                                  {std::log(stepFrom), std::log(stepTo), atT, Null<Real>(), Null<Real>(), Null<Real>()},
+                                  absErr_, Null<Size>(), 8.0) +
+                f.upTo(bottom);
         }
         // Above 0.1 the integrand can lie in a small part of a long range, as a far out-of-the-money option's does,
         // and a rule whose first estimate spans the whole range can miss it: until #578 the Gauss-Lobatto rule here
@@ -519,9 +514,14 @@ namespace QuantLib
         // of 2 splits the range into four before any estimate is taken, and the tolerance halves with each split; at a
         // depth of 0 options measured for #578 missed by up to 9.6e-5.  The rule is taken on each piece of the range
         // cut at the integrand's narrow parts that lie inside it (integrateInPieces()), as over the window, and where
-        // the search would have stopped before it went on (#598).
+        // the search would have stopped before it went on (#598).  Where a narrow step lies there the range is also cut
+        // at its ends, as below 0.1, so that each half of it lies in a short piece of its own: until #597 and #604 a
+        // step's part above 0.1 could lie at the start of a long piece whose first nodes lay past it, and an
+        // asset-or-nothing call struck at 3.86697e12, worth 41.1, was priced 6.72 times its accuracy too high, a
+        // cash-or-nothing call struck at 135.463 155 times.
         Real assetMean = tiltedMean > 0.0 && !parity.put ? tiltedMean : t;
-        Real pvB = integrateInPieces(f, split, infinity, {t, assetMean, f.strikeCrossing(), stop}, absErr_);
+        Real pvB =
+            integrateInPieces(f, split, infinity, {t, assetMean, f.strikeCrossing(), stop, stepFrom, stepTo}, absErr_);
         results_.value = pvA + pvB;
         if (parity.put)
             results_.value = parity.terms + parity.sign * results_.value;
