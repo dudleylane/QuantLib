@@ -129,6 +129,39 @@ namespace QuantLib
                        slope;
             }
 
+            // Out of the money at x = 0, an option gains value with x: as the forward moves to its strike, up to x*
+            // where it crosses into the money, and through the variance alone where it never crosses.  This is x*
+            // where it lies above 0, the largest Real where the forward never crosses the strike, and 0 for an option
+            // in or at the money at 0.
+            Real outOfTheMoneyUntil() const
+            {
+                Real logForwardOverStrike =
+                    std::log(s0_ * dividendDiscount_ / (payoff_->strike() * riskFreeDiscount_)) + omega_ * t_;
+                bool call = payoff_->optionType() == Option::Call;
+                if (call ? logForwardOverStrike >= 0.0 : logForwardOverStrike <= 0.0)
+                    return 0.0;
+                Real xStar = strikeCrossing();
+                return xStar > 0.0 ? xStar : QL_MAX_REAL;
+            }
+
+            // A bound on the integrand at x: the gamma pdf times the risk-free discount times a bound on the payoff's
+            // mean size on the forward F at x: a cash-or-nothing payoff's cash; F for a call, plus max(0, K2 - K1,
+            // -K2) for a gap call on strikes K1 and K2; K for a put struck at K, or max(K2, K1 - K2) for a gap put.
+            Real bound(Real x) const
+            {
+                Real size;
+                auto gap = ext::dynamic_pointer_cast<GapPayoff>(payoff_);
+                if (auto cash = ext::dynamic_pointer_cast<CashOrNothingPayoff>(payoff_))
+                    size = std::abs(cash->cashPayoff());
+                else if (payoff_->optionType() == Option::Call)
+                    size = forward(x) +
+                           (gap ? std::max({0.0, gap->secondStrike() - gap->strike(), -gap->secondStrike()}) : 0.0);
+                else
+                    size = gap ? std::max(gap->secondStrike(), gap->strike() - gap->secondStrike()) : payoff_->strike();
+                Real gamp = (std::pow(x, t_ / nu_ - 1.0) * std::exp(-x / nu_)) / gammaDenom_;
+                return riskFreeDiscount_ * size * gamp;
+            }
+
           private:
             Real blackScholesPrice(Real x) const
             {
@@ -217,7 +250,7 @@ namespace QuantLib
         Real integrateInPieces(const std::function<Real(Real)>& f,
                                Real a,
                                Real b,
-                               std::array<Real, 3> at,
+                               std::array<Real, 4> at,
                                Real absErr,
                                Size maxEvaluations = 2000,
                                Real maxPanel = Null<Real>())
@@ -226,13 +259,17 @@ namespace QuantLib
             for (Real& c : at)
                 if (!(c > a && c < b))
                     c = b;
-            // three compare-exchanges put the points in order
+            // five compare-exchanges put the points in order
             if (at[1] < at[0])
                 std::swap(at[0], at[1]);
+            if (at[3] < at[2])
+                std::swap(at[2], at[3]);
+            if (at[2] < at[0])
+                std::swap(at[0], at[2]);
+            if (at[3] < at[1])
+                std::swap(at[1], at[3]);
             if (at[2] < at[1])
                 std::swap(at[1], at[2]);
-            if (at[1] < at[0])
-                std::swap(at[0], at[1]);
             Size pieces = 1;
             Real last = a;
             for (Real c : at)
@@ -342,7 +379,7 @@ namespace QuantLib
                 }
             }
             results_.value = integrateInPieces([&f](Real x) { return f.fromTheMean(x); }, std::max(0.0, lower), upper,
-                                               {t, assetMean, f.strikeCrossing()}, absErr_);
+                                               {t, assetMean, f.strikeCrossing(), Null<Real>()}, absErr_);
             if (parity.put)
                 results_.value = parity.terms + parity.sign * results_.value;
             return;
@@ -358,15 +395,32 @@ namespace QuantLib
         // pdf's decay length: nu for a payoff bounded by a constant, and nu / (1 - nu (theta + sigma^2/2)) for such a
         // call.  Until #590 the stop compared the integrand alone with the target, which left more than the accuracy
         // past it where that length was about 1e4 or more; the search stops where the integrand times the length, or
-        // times 1 where the length is shorter, is below the target.  It can still stop at its start, short of an
-        // option whose value lies past the strike's crossing x*, where x* lies beyond the start (#598).
-        auto upperLimit = [start = 15.0 * std::sqrt(process_->nu() * t), target = absErr_ * 1e-4](const Integrand& g,
-                                                                                                  Real past, Real scale)
+        // times 1 where the length is shorter, is below the target.  Out of the money at x = 0, an option's integrand
+        // at the start can be below the target while its value lies past it (Integrand::outOfTheMoneyUntil()), and
+        // until #598 the search stopped there: a day out at nu 6, it priced an asset-or-nothing call struck at 400,
+        // whose forward crosses the strike at x = 13.2 against a start of 1.92, at about 0 for 0.0153, and at nu 27 a
+        // call struck at 330, whose forward moves away from its strike, 4.04 times the accuracy low.  From where it
+        // would stop, such an option's search goes on while the integrand's bound (Integrand::bound()) times the
+        // length is above the target, up to x* where the forward crosses the strike, and without end where it never
+        // does.  The range above 0.1 is also cut where the search would have stopped (stop), so that what lies below
+        // keeps its pieces: uncut, an asset-or-nothing put at nu 1e5 and nu (theta + sigma^2/2) = 0.999 ten years out,
+        // whose search went on from 15,000 to about 2e6, was 443 times its accuracy off.
+        auto upperLimit = [start = 15.0 * std::sqrt(process_->nu() * t),
+                           target = absErr_ * 1e-4](const Integrand& g, Real past, Real scale, Real& stop)
         {
+            Real until = g.outOfTheMoneyUntil();
             Real infinity = start;
             Real val = g(infinity);
-            while (std::abs(val) * scale > target || infinity < past)
+            stop = Null<Real>();
+            for (;;)
             {
+                if (!(std::abs(val) * scale > target || infinity < past))
+                {
+                    if (stop == Null<Real>())
+                        stop = infinity;
+                    if (!(infinity < until && g.bound(infinity) * scale > target))
+                        break;
+                }
                 infinity *= 1.5;
                 val = g(infinity);
             }
@@ -381,7 +435,8 @@ namespace QuantLib
             tiltedMean = t / (1.0 - a);
             scale = std::max(1.0, process_->nu() / (1.0 - a));
         }
-        Real infinity = upperLimit(f, tiltedMean, scale);
+        Real stop;
+        Real infinity = upperLimit(f, tiltedMean, scale, stop);
         // Where nu (theta + sigma^2/2) nears 1 the search can step past where the forward overflows, and until #586 the
         // rule above 0.1 then threw.  There a vanilla, asset-or-nothing or gap call is taken as from t/nu = 10: the put
         // on its strikes, over the put's own range, and parity's terms.  Where theta + sigma^2/2 < 0 the forward is
@@ -394,7 +449,7 @@ namespace QuantLib
         {
             f = Integrand(parity.put, process_->x0(), t, riskFreeDiscount, dividendDiscount, process_->sigma(),
                           process_->nu(), process_->theta());
-            infinity = upperLimit(f, 0.0, boundedScale);
+            infinity = upperLimit(f, 0.0, boundedScale, stop);
         }
         // the integration is split due to occasional singularities at 0
         Real split = 0.1;
@@ -454,7 +509,8 @@ namespace QuantLib
             Real top = std::log(split), bottom = top - 64.0;
             Real atT = shape >= 1.0 && !(t > stepFrom && t < stepTo) ? std::log(t) : Null<Real>();
             pvA = integrateInPieces([&f](Real u) { return f.overLogX(u); }, bottom, top,
-                                    {std::log(stepFrom), std::log(stepTo), atT}, absErr_, Null<Size>(), 8.0) +
+                                    {std::log(stepFrom), std::log(stepTo), atT, Null<Real>()}, absErr_, Null<Size>(),
+                                    8.0) +
                   f.upTo(bottom);
         }
         // Above 0.1 the integrand can lie in a small part of a long range, as a far out-of-the-money option's does,
@@ -462,9 +518,10 @@ namespace QuantLib
         // priced a call worth 11.72 too high by 1.73e-4, and a put far out of the money 18 % too low.  A minimum depth
         // of 2 splits the range into four before any estimate is taken, and the tolerance halves with each split; at a
         // depth of 0 options measured for #578 missed by up to 9.6e-5.  The rule is taken on each piece of the range
-        // cut at the integrand's narrow parts that lie inside it (integrateInPieces()), as over the window.
+        // cut at the integrand's narrow parts that lie inside it (integrateInPieces()), as over the window, and where
+        // the search would have stopped before it went on (#598).
         Real assetMean = tiltedMean > 0.0 && !parity.put ? tiltedMean : t;
-        Real pvB = integrateInPieces(f, split, infinity, {t, assetMean, f.strikeCrossing()}, absErr_);
+        Real pvB = integrateInPieces(f, split, infinity, {t, assetMean, f.strikeCrossing(), stop}, absErr_);
         results_.value = pvA + pvB;
         if (parity.put)
             results_.value = parity.terms + parity.sign * results_.value;
