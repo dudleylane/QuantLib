@@ -1801,6 +1801,81 @@ BOOST_AUTO_TEST_CASE(testFFTEngineOnWideDistributions)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testFFTEngineAtShortExpiriesAndFarStrikes)
+{
+    BOOST_TEST_MESSAGE("Testing the FFT engine a few days out, at low volatility and far from the money...");
+
+    // FFTEngine took the trapezoid rule's sum at a grid of log strikes, by an FFT, and the strikes between its points
+    // took the linear interpolation between them: a day out at a volatility of 0.2 the call at the money was 6.4e-4 of
+    // its value off at the default spacing, 0.001 until #607. The sum stopped at the transform's last point, about 2 pi
+    // over the spacing, which alone left the call struck at 100.01 1.1e-5 times the spot off a day out at a volatility
+    // of 0.003. The engine now takes the sum at each strike, and the transform past its last point along a ray; with
+    // that integral's end terms taken only to Euler and Maclaurin's first, strikes far below the forward were up to
+    // 7.1e-8 times the spot off at a spacing of 0.01 and 3.3e-6 at 0.1 (#607). The last two rows pin the integral's
+    // tolerance and its ray: at 1e-6 rather than 1e-10 the call struck at 100.05 three days out at a volatility of
+    // 0.015 was 2.0e-7 times the spot off at a spacing of 0.1, and on a ray at pi/4 rather than pi/8 the call struck at
+    // 100.01 a day out 6.5e-8 at 0.5.
+
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.05, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.02, dc));
+    const Real spot = 100.0;
+    const Real tolerance = 1e-8 * spot;
+
+    const std::vector<Real> nearTheMoney = {0.75, 0.9, 1.0, 1.05, 1.25};
+    const std::vector<Real> atTheMoney = {0.99, 0.999, 0.9995, 1.0001, 1.0005, 1.001, 1.01};
+    const std::vector<Real> farFromIt = {0.02, 0.05, 0.2, 0.5, 2.0, 5.0, 20.0, 50.0};
+    struct Case
+    {
+        Volatility vol;
+        Integer days;
+        Real spacing;
+        std::vector<Real> moneyness;
+    };
+    const Case cases[] = {{0.2, 1, 0.01, nearTheMoney},  {0.2, 7, 0.01, nearTheMoney}, {0.2, 30, 0.01, nearTheMoney},
+                          {0.5, 1, 0.01, nearTheMoney},  {0.2, 1, 0.5, nearTheMoney},  {0.003, 1, 0.01, atTheMoney},
+                          {0.003, 3, 0.001, atTheMoney}, {0.003, 30, 0.01, farFromIt}, {0.003, 365, 0.1, farFromIt},
+                          {0.3, 30, 0.1, farFromIt},     {0.015, 3, 0.1, atTheMoney},  {0.015, 1, 0.5, atTheMoney}};
+    for (const auto& c : cases)
+    {
+        const auto process =
+            ext::make_shared<BlackScholesMertonProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(spot)), qTS, rTS,
+                                                        Handle<BlackVolTermStructure>(flatVol(today, c.vol, dc)));
+        const auto analytic = ext::make_shared<AnalyticEuropeanEngine>(process);
+        const auto fft = ext::make_shared<FFTVanillaEngine>(process, c.spacing);
+        const auto exercise = ext::make_shared<EuropeanExercise>(today + c.days);
+
+        std::vector<ext::shared_ptr<Instrument>> options;
+        std::vector<Real> expected;
+        for (Real moneyness : c.moneyness)
+        {
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                const auto option = ext::make_shared<VanillaOption>(
+                    ext::make_shared<PlainVanillaPayoff>(type, moneyness * spot), exercise);
+                option->setPricingEngine(analytic);
+                expected.push_back(option->NPV());
+                options.push_back(option);
+            }
+        }
+        fft->precalculate(options);
+        for (Size i = 0; i < options.size(); ++i)
+        {
+            options[i]->setPricingEngine(fft);
+            const Real calculated = options[i]->NPV();
+            if (!(std::fabs(calculated - expected[i]) <= tolerance))
+                BOOST_ERROR("FFT engine off at a volatility of "
+                            << c.vol << ", " << c.days << " days and a spacing of " << c.spacing << ":"
+                            << "\n    strike:     " << c.moneyness[i / 2] * spot
+                            << "\n    type:       " << (i % 2 == 0 ? Option::Call : Option::Put)
+                            << "\n    calculated: " << calculated << "\n    expected:   " << expected[i]
+                            << "\n    error:      " << calculated - expected[i] << "\n    tolerance:  " << tolerance);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testFdEnginesWithNonStrikedPayoff)
 {
 

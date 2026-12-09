@@ -34,6 +34,11 @@ namespace QuantLib
     //! FFT Pricing engine vanilla options under a Black Scholes process
     /*! \ingroup vanillaengines
 
+        The transform past the rule's last point U is integrated along the ray from U at pi/8 to the real axis,
+        on the side where the call's oscillation decays (transformTail(); #607): until #607 the prices missed it
+        where the log-price's standard deviation was small, by up to 1.1e-5 of the spot at 1.6e-4 at the default
+        spacing then, 0.001. The default log-strike spacing is now 0.01 (FFTEngine).
+
         \test the correctness of the returned values is tested by
         comparison with Black Scholes pricing.
     */
@@ -41,7 +46,7 @@ namespace QuantLib
     {
       public:
         explicit FFTVanillaEngine(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process,
-                                  Real logStrikeSpacing = 0.001);
+                                  Real logStrikeSpacing = 0.01);
         std::unique_ptr<FFTEngine> clone() const override;
 
       protected:
@@ -49,6 +54,7 @@ namespace QuantLib
         std::complex<Real> complexFourierTransform(std::complex<Real> u) const override;
         Real discountFactor(Date d) const override;
         Real dividendYield(Date d) const override;
+        Real transformTail(Real logStrike, Real alpha, Real lastPoint, Real spacing) const override;
 
       private:
         DiscountFactor dividendDiscount_;

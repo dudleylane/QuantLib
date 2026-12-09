@@ -34,6 +34,11 @@ namespace QuantLib
     //! FFT engine for vanilla options under a Variance Gamma process
     /*! \ingroup vanillaengines
 
+        The transform falls only as |v|^(-2 t/nu - 2), and past the rule's last point U it is integrated along
+        the vertical ray from U on the side where the call's oscillation decays (transformTail(); #607): until
+        #607 the prices a few days out missed it by up to 3.9e-5 of the spot at the default spacing then, 0.001.
+        The default log-strike spacing is now 0.01 (FFTEngine).
+
         \test the correctness of the returned values is tested by
         comparison with known good values and the analytic approach
     */
@@ -41,7 +46,7 @@ namespace QuantLib
     {
       public:
         explicit FFTVarianceGammaEngine(const ext::shared_ptr<VarianceGammaProcess>& process,
-                                        Real logStrikeSpacing = 0.001);
+                                        Real logStrikeSpacing = 0.01);
         std::unique_ptr<FFTEngine> clone() const override;
 
       protected:
@@ -50,6 +55,7 @@ namespace QuantLib
         Real discountFactor(Date d) const override;
         Real dividendYield(Date d) const override;
         Real criticalMoment() const override;
+        Real transformTail(Real logStrike, Real alpha, Real lastPoint, Real spacing) const override;
 
       private:
         DiscountFactor dividendDiscount_;

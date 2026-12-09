@@ -294,13 +294,15 @@ BOOST_AUTO_TEST_CASE(testFFTEngineOnHeavyTails)
     for (const auto& c : cases)
         check(ext::make_shared<VarianceGammaProcess>(s0, qTS, rTS, c.sigma, c.nu, c.theta), c.days, 0.001);
 
-    // at lambda+ 1.05 five years out the grid would need more than 2^20 points at the default spacing, and twice it
-    // reaches as far on as many
+    // at lambda+ 1.05 five years out the grid would need more than 2^20 points at a spacing of 0.001, the default
+    // until #607, and twice it reaches as far on as many, as does the default since
     const auto heavy = ext::make_shared<VarianceGammaProcess>(s0, qTS, rTS, 0.3, 1.0, 0.9051309523809524);
     auto list = options(1825);
-    BOOST_CHECK_EXCEPTION(ext::make_shared<FFTVarianceGammaEngine>(heavy)->precalculate(list), Error,
+    BOOST_CHECK_EXCEPTION(ext::make_shared<FFTVarianceGammaEngine>(heavy, 0.001)->precalculate(list), Error,
                           ExpectedErrorMessage("too heavy for a grid of 2^20 points"));
     check(heavy, 1825, 0.002);
+    check(heavy, 1825, 0.01);
+    BOOST_CHECK_NO_THROW(ext::make_shared<FFTVarianceGammaEngine>(heavy)->precalculate(list));
 
     // lambda+ below 1
     list = options(365);
@@ -308,6 +310,85 @@ BOOST_AUTO_TEST_CASE(testFFTEngineOnHeavyTails)
         ext::make_shared<FFTVarianceGammaEngine>(ext::make_shared<VarianceGammaProcess>(s0, qTS, rTS, 0.3, 1.0, 0.96))
             ->precalculate(list),
         Error, ExpectedErrorMessage("the underlying's forward is infinite"));
+}
+
+BOOST_AUTO_TEST_CASE(testFFTEngineAtShortExpiriesAndFarStrikes)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma FFT engine a few days out and far from the money...");
+
+    // FFTEngine took the trapezoid rule's sum at a grid of log strikes, by an FFT, and the strikes between its points
+    // took the linear interpolation between them. Where t/nu < 1/2 the log-return's density is infinite at a strike
+    // near the forward, and the call's curvature with it: a day out at sigma 0.3, nu 1 and theta 0.2875 the call struck
+    // at 99.90 was 8.3 % of its value off at the default spacing, 0.001 until #607, and a quarter of that spacing took
+    // only 47 to 78 % off such errors. The transform falls there only as a power, and the sum stopped at its last
+    // point, about 2 pi over the spacing, which alone left the call struck at 99.59 four days out 3.9e-5 times the spot
+    // off. The engine now takes the sum at each strike, and the transform past its last point along a ray; with that
+    // integral's end terms taken only to Euler and Maclaurin's first, strikes far below the forward were up to 7.2e-8
+    // times the spot off at a spacing of 0.01 and 2.6e-6 at 0.1 (#607).
+
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.05, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.02, dc));
+    const Real spot = 100.0;
+    const Real tolerance = 1e-8 * spot;
+    const Handle<Quote> s0(ext::make_shared<SimpleQuote>(spot));
+
+    const std::vector<Real> nearTheMoney = {0.75, 0.9, 1.0, 1.05, 1.25};
+    const std::vector<Real> farFromIt = {0.02, 0.05, 0.2, 0.5, 2.0, 5.0, 20.0, 50.0};
+    struct Case
+    {
+        Real sigma, nu, theta;
+        Integer days;
+        Real spacing;
+        std::vector<Real> moneyness;
+    };
+    // the first three rows' strikes lie about the one where the density is infinite
+    const Case cases[] = {{0.3, 1.0, 0.2875, 1, 0.01, {0.9984, 0.9987, 0.999, 0.9993, 0.9996}},
+                          {0.3, 1.0, 0.2875, 4, 0.01, {0.9945, 0.9952, 0.9959, 0.9966, 0.9973}},
+                          {0.6, 0.2, -0.1, 2, 0.01, {0.9993, 0.9995, 0.9997, 0.9999, 1.0001}},
+                          {0.6, 0.2, -0.1, 7, 0.01, nearTheMoney},
+                          {0.3, 1.0, 0.2875, 1, 0.001, nearTheMoney},
+                          {0.3, 1.0, 0.2875, 1, 0.5, nearTheMoney},
+                          {0.1, 1.0, 0.2, 4, 0.01, farFromIt},
+                          {0.1, 1.0, -0.3, 30, 0.1, farFromIt},
+                          {0.6, 1.0, -0.3, 30, 0.1, farFromIt}};
+    for (const auto& c : cases)
+    {
+        const auto process = ext::make_shared<VarianceGammaProcess>(s0, qTS, rTS, c.sigma, c.nu, c.theta);
+        const auto analytic = ext::make_shared<VarianceGammaEngine>(process, 1e-10 * spot);
+        const auto fft = ext::make_shared<FFTVarianceGammaEngine>(process, c.spacing);
+        const auto exercise = ext::make_shared<EuropeanExercise>(today + c.days);
+
+        std::vector<ext::shared_ptr<Instrument>> options;
+        std::vector<Real> expected;
+        for (Real moneyness : c.moneyness)
+        {
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                const auto option = ext::make_shared<VanillaOption>(
+                    ext::make_shared<PlainVanillaPayoff>(type, moneyness * spot), exercise);
+                option->setPricingEngine(analytic);
+                expected.push_back(option->NPV());
+                options.push_back(option);
+            }
+        }
+        fft->precalculate(options);
+        for (Size i = 0; i < options.size(); ++i)
+        {
+            options[i]->setPricingEngine(fft);
+            const Real calculated = options[i]->NPV();
+            if (!(std::fabs(calculated - expected[i]) <= tolerance))
+                BOOST_ERROR("FFT engine off at sigma "
+                            << c.sigma << ", nu " << c.nu << ", theta " << c.theta << ", " << c.days
+                            << " days and a spacing of " << c.spacing << ":"
+                            << "\n    strike:     " << c.moneyness[i / 2] * spot
+                            << "\n    type:       " << (i % 2 == 0 ? Option::Call : Option::Put)
+                            << "\n    calculated: " << calculated << "\n    expected:   " << expected[i]
+                            << "\n    error:      " << calculated - expected[i] << "\n    tolerance:  " << tolerance);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(testSingularityAtZero)
