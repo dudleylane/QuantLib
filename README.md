@@ -308,6 +308,7 @@ no longer checks them, and no CI job builds any of them.
 | #597 | `ql/experimental/variancegamma/analyticvariancegammaengine.cpp` | Below t/nu = 10 `VarianceGammaEngine` cuts the range above x = 0.1 at the ends of a narrow step where the forward crosses the strike, as below 0.1: where that point lay a few widths below 0.1, the step's part above 0.1 lay at the start of a range cut nowhere near it, and asset-or-nothing calls were up to 6.72 times the accuracy too high |
 | #604 | `ql/experimental/variancegamma/analyticvariancegammaengine.cpp` | The same cut where that point lies above 0.1: the step's upper half lay at the start of a piece hundreds of times as long, up to 155 times the default accuracy off |
 | #605 | `ql/experimental/variancegamma/analyticvariancegammaengine.cpp` | Below t/nu = 10 `VarianceGammaEngine` reads the gamma pdf in one exponential: its factor e^(-x/nu) alone underflowed from x/nu of about 745, where a call's forward can still be finite as nu (theta + sigma^2/2) nears 1, and such calls threw, or priced 0 |
+| #600 | `ql/experimental/variancegamma/analyticvariancegammaengine.cpp` | Below t/nu = 10 `VarianceGammaEngine` takes the part of its integral above x = 0.1 over u = ln x in pieces, as below it: on x, a piece running thousands of times as far as its start put the rule's first nodes past the value there, and options at nu 318 to 1e6 priced up to 5.55 times their accuracy off |
 
 ### New in this fork
 
