@@ -475,9 +475,9 @@ BOOST_AUTO_TEST_CASE(testAbsoluteAccuracy)
     // The values above x = 0.1 of the first four rows' options lie in small parts of the integral's long range, where
     // a rule whose first estimate spans the whole range can miss them: until #578 the engine priced the call struck
     // at 95 three months out 1.73e-4 too high, and the three puts 8.8e-5, 4.9e-5 and 2.6e-5 too low, the last 18 %
-    // of its value.  The fifth row's call is 1.85e-5 off where the rule above 0.1 takes its first estimate on the
-    // whole range, and its put takes 210 evaluations there; the last row's put is 1.99e-5 off where that rule is
-    // allowed 100 times the engine's accuracy.  The expected values are the engine's own integral, taken as in
+    // of its value.  Until #600 the rule above 0.1 was on x, where the fifth row's call was 1.85e-5 off with the rule's
+    // first estimate on the whole range, and the last row's put 1.99e-5 off with the rule allowed 100 times the
+    // engine's accuracy; over u = ln x neither fails.  The expected values are the engine's own integral, taken as in
     // testExpiriesShorterThanNu: the two adaptive rules agree to 1.4e-14, and the segment rule to 2.3e-9.
     Settings::instance().evaluationDate() = Date(10, November, 2026);
     checkAgainstTheIntegral(Actual365Fixed(), 0.50, 0.30, -0.20, 91, 95.0, 11.7247966361, 6.04528978857);
@@ -727,14 +727,15 @@ BOOST_AUTO_TEST_CASE(testValueGainedPastTheSearchStart)
     // and at nu 27 and sigma 0.1, where the forward moves away from 330 at theta -0.006, and from 30 at theta -0.004.
     // Until #598 the search stopped at its start, and the engine priced each option before the last at about 0: the
     // asset-or-nothing call struck at 400 1,530 times the accuracy low, the gap put struck at 60, which pays 54 less
-    // the spot, 1.95 times too high, and the options at nu 27 1.26 to 16.0 times too low.  The last two rows check
-    // that the range is cut where the search would have stopped: uncut, the asset-or-nothing put at nu 1e5 and nu
-    // (theta + sigma^2/2) = 0.999 ten years out, whose search goes on from 15,000 to about 2e6, is 443 times its
-    // accuracy off, and the one at nu 4e4, whose value lies below its search's start at 2,366 and whose search goes
-    // on past x* = 54,270, 12.5 times where that cut isn't put before x*.  The expected values are the integral over
-    // the whole pdf, over u = ln x, by adaptive Gauss-Kronrod rules to 1e-10, the calls from the puts by parity; a
-    // composite Gauss-Legendre rule, cut also at 1, 2, 4, 8, 16 and 32 widths either side of where the forward crosses
-    // the strike and d1 and d2 cross 0, agrees to within 1.8e-13.
+    // the spot, 1.95 times too high, and the options at nu 27 1.26 to 16.0 times too low.  The last two rows' searches
+    // go on far past where they would have stopped: the asset-or-nothing put at nu 1e5 and nu (theta + sigma^2/2) =
+    // 0.999 ten years out from 15,000 to about 2e6, and the one at nu 4e4, whose value lies below its search's start at
+    // 2,366, past x* = 54,270.  Until #600 the range above 0.1 was taken on x and also cut where the search would have
+    // stopped: on x without that cut, the first is 443 times its accuracy off and the second 12.5 times.  Over u = ln x
+    // it needs no such cut: uncut, the two are 8.1e-9 and 1.7e-10 times their accuracy off.  The expected values are
+    // the integral over the whole pdf, over u = ln x, by adaptive Gauss-Kronrod rules to 1e-10, the calls from the puts
+    // by parity; a composite Gauss-Legendre rule, cut also at 1, 2, 4, 8, 16 and 32 widths either side of where the
+    // forward crosses the strike and d1 and d2 cross 0, agrees to within 1.8e-13.
     Settings::instance().evaluationDate() = Date(10, November, 2026);
     struct Row
     {
@@ -778,11 +779,12 @@ BOOST_AUTO_TEST_CASE(testNarrowPartsOfTheIntegrand)
     // at nu 0.001 (t/nu 82.2) 5.24 times its accuracy too high and the put struck at 200 ten years out at nu 0.2 1.07
     // times; cut only at the two means, the gap call a month out at nu 0.005 is 4.82 times off, and cut without t, the
     // call struck at 100 at nu 0.001 and nu (theta + sigma^2/2) = -1 2.67 times.  Above x = 0.1 below t/nu = 10, until
-    // #591 the engine priced the gap call struck at 50 a year out at nu 0.2 1.88 times its accuracy too high; cut only
-    // at the two means, the gap call a month out at nu 0.01 is 3.36 times off, cut without the call's mean the
-    // asset-or-nothing call 129 times, and at minimum depths of 0 and 1 on each piece the call at nu 0.0085 1.83 times.
-    // The expected values are the engine's own integral, as in testForwardsOutOfRange, the calls' parts at 1e-12 below
-    // t/nu = 10; by parity, from the puts, the calls' agree to 8.5e-14.
+    // #591 the engine priced the gap call struck at 50 a year out at nu 0.2 1.88 times its accuracy too high, and until
+    // #600 it took that part on x, where cut only at the two means the gap call a month out at nu 0.01 was 3.36 times
+    // off, cut without the call's mean the asset-or-nothing call 129 times, and at minimum depths of 0 and 1 on each
+    // piece the call at nu 0.0085 1.83 times; over u = ln x none of those fails.  The expected values are the engine's
+    // own integral, as in testForwardsOutOfRange, the calls' parts at 1e-12 below t/nu = 10; by parity, from the puts,
+    // the calls' agree to 8.5e-14.
     Settings::instance().evaluationDate() = Date(10, November, 2026);
 
     // over the window from t/nu = 10
@@ -888,20 +890,21 @@ BOOST_AUTO_TEST_CASE(testStepsAboveATenth)
 
     // Where the forward crosses the strike, at x*, the Black-Scholes price steps between its values on either side of
     // the strike over about w = sigma / (|theta + sigma^2/2| sqrt(x*)) in u = ln x.  Above x = 0.1 below t/nu = 10 the
-    // engine cuts its range at x*, and where w was small the step's upper half lay at the start of the piece above x*,
-    // whose first nodes lay past it: until #604 it priced the cash-or-nothing call struck at 135.463 155 times its
-    // accuracy too high, and the asset-or-nothing call at an accuracy of 1e-7 256 times.  Where x* lay a few widths
-    // below 0.1, the step's part above 0.1 lay at the start of the range from 0.1, which nothing cut near it: until
-    // #597 the asset-or-nothing call struck at 3.86697e12, worth 41.1, was 6.72 times its accuracy too high.  The
-    // engine now cuts that range also at the step's ends, x* e^(-8 w) and x* e^(8 w), as below 0.1: without the lower
-    // end two of the rows below fail, without the upper end all twelve, without both eleven, and with both at two
-    // widths six.  The points are put in order, and a point left after a larger one cuts nothing: with the last point
-    // left out of the order four of the rows below fail, and with each point moved back at most one place one.  The
-    // expected values are the integral over the whole pdf, over u, by composite Gauss-Legendre rules on pieces cut at
-    // t, nu, a call's mean, and at x* and where d1 and d2 cross 0, each of those also at 1, 2, 4, 8, 16 and 32 widths
-    // either side, apart from QuantLib.  Adaptive Gauss-Kronrod rules over u on pieces cut at those points alone, the
-    // calls from the puts by parity, agree to within 5.9e-6 of the accuracy on the first ten rows, and miss the last
-    // two by 13.7 and 4.31 times it, half of each one's step lying at the end of a long piece.
+    // engine cut its range at x* until #600, and where w was small the step's upper half lay at the start of the piece
+    // above x*, whose first nodes lay past it: until #604 it priced the cash-or-nothing call struck at 135.463 155
+    // times its accuracy too high, and the asset-or-nothing call at an accuracy of 1e-7 256 times.  Where x* lay a few
+    // widths below 0.1, the step's part above 0.1 lay at the start of the range from 0.1, which nothing cut near it:
+    // until #597 the asset-or-nothing call struck at 3.86697e12, worth 41.1, was 6.72 times its accuracy too high.  The
+    // engine now cuts that range at the step's ends, x* e^(-8 w) and x* e^(8 w), as below 0.1, and since #600 takes it
+    // over u: without the lower end one of the rows below fails, without the upper end two, without both one, and with
+    // both at two widths one; on x, until #600, two, all twelve, eleven and six did.  The points are put in order, and
+    // a point left after a larger one cuts nothing: with the last point left out of the order two of the rows below
+    // fail, and with each point moved back at most one place one.  The expected values are the integral over the whole
+    // pdf, over u, by composite Gauss-Legendre rules on pieces cut at t, nu, a call's mean, and at x* and where d1 and
+    // d2 cross 0, each of those also at 1, 2, 4, 8, 16 and 32 widths either side, apart from QuantLib.  Adaptive
+    // Gauss-Kronrod rules over u on pieces cut at those points alone, the calls from the puts by parity, agree to
+    // within 5.9e-6 of the accuracy on the first ten rows, and miss the last two by 13.7 and 4.31 times it, half of
+    // each one's step lying at the end of a long piece.
     Settings::instance().evaluationDate() = Date(10, November, 2026);
     struct Row
     {
@@ -966,6 +969,45 @@ BOOST_AUTO_TEST_CASE(testWhereThePdfFactorUnderflows)
                                   9.08088, 337, 98.1703684323);
     checkPayoffAgainstTheIntegral(ext::make_shared<AssetOrNothingPayoff>(Option::Call, 1.64236e307), 0.001, 0.01,
                                   98.8599995, 31, 44.6945964950);
+}
+
+BOOST_AUTO_TEST_CASE(testLongPiecesAboveATenth)
+{
+    BOOST_TEST_MESSAGE("Testing the variance-gamma engine where a piece above x = 0.1 runs far past its start...");
+
+    // Until #600 the engine took its integral above x = 0.1 below t/nu = 10 on x in pieces, and a rule on x spreads its
+    // nodes evenly over a piece: where a piece ran thousands of times as far as its start, the value at its start lay
+    // before the rule's first node.  The three calls at nu 1e6 ten years out were 1.65, 5.19 and 2.00 times their
+    // accuracy low, and the other six 1.14 to 5.55 times off.  The engine now takes that part over u = ln x in pieces,
+    // as below 0.1; on x with the same cuts, eight of the nine still fail.  The expected values are taken as in
+    // testStepsAboveATenth.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    struct Row
+    {
+        ext::shared_ptr<StrikedTypePayoff> payoff;
+        Real sigma, nu, theta;
+        Integer days;
+        Real expected, accuracy;
+    };
+    const Row rows[] = {
+        {ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0), 0.2, 1e6, -0.1, 3650, 21.2266304871, 1e-5},
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Call, 100.0), 0.2, 1e6, -0.1, 3650, 81.8723340390, 1e-5},
+        {ext::make_shared<GapPayoff>(Option::Call, 100.0, 90.0), 0.2, 1e6, -0.1, 3650, 27.2912008423, 1e-5},
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Put, 71.2603), 0.0507064, 3713.62, -0.0012852, 48,
+         0.0024585036638, 1e-5},
+        {ext::make_shared<AssetOrNothingPayoff>(Option::Call, 599.721), 0.621255, 2333.67, -0.192978, 395,
+         0.225573194944, 1e-3},
+        {ext::make_shared<GapPayoff>(Option::Put, 61.9501, 55.75509), 0.0933378, 12790.7, -0.0042854, 30,
+         0.00112602605532, 1e-5},
+        {ext::make_shared<GapPayoff>(Option::Put, 5.11178, 4.600602), 0.17711, 14891.6, -0.0156219, 3,
+         8.91103999949e-06, 1e-7},
+        {ext::make_shared<GapPayoff>(Option::Call, 143.588, 129.2292), 0.0454146, 11949.1, -0.00103136, 32,
+         0.00155336318725, 1e-5},
+        {ext::make_shared<PlainVanillaPayoff>(Option::Put, 48.3297), 0.594487, 318.164, -0.176678, 81, 0.102514263076,
+         1e-3},
+    };
+    for (const Row& row : rows)
+        checkPayoffAgainstTheIntegral(row.payoff, row.sigma, row.nu, row.theta, row.days, row.expected, row.accuracy);
 }
 
 BOOST_AUTO_TEST_CASE(testRefusesInvalidInputs)
