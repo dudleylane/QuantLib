@@ -59,7 +59,6 @@ namespace QuantLib
                 // We can precompute the denominator of the gamma pdf (does not depend on x)
                 // shape = t_/nu_, scale = nu_
                 GammaFunction gf;
-                gammaDenom_ = std::exp(gf.logValue(t_ / nu_)) * std::pow(nu_, t_ / nu_);
                 logGammaDenom_ = gf.logValue(t_ / nu_) + t_ / nu_ * std::log(nu_);
                 logGammaOfShapePlusOne_ = gf.logValue(t_ / nu_ + 1.0);
                 // For the pdf taken from its mean t, with k = t/nu: ln(Gamma(k) nu^k) - (k - 1) ln t + k, which is
@@ -76,7 +75,7 @@ namespace QuantLib
                 Real bsprice = blackScholesPrice(x);
 
                 // Multiply by gamma distribution
-                Real gamp = (std::pow(x, t_ / nu_ - 1.0) * std::exp(-x / nu_)) / gammaDenom_;
+                Real gamp = gammaPdf(x);
                 Real result = bsprice * gamp;
                 return result;
             }
@@ -158,11 +157,15 @@ namespace QuantLib
                            (gap ? std::max({0.0, gap->secondStrike() - gap->strike(), -gap->secondStrike()}) : 0.0);
                 else
                     size = gap ? std::max(gap->secondStrike(), gap->strike() - gap->secondStrike()) : payoff_->strike();
-                Real gamp = (std::pow(x, t_ / nu_ - 1.0) * std::exp(-x / nu_)) / gammaDenom_;
+                Real gamp = gammaPdf(x);
                 return riskFreeDiscount_ * size * gamp;
             }
 
           private:
+            // The gamma pdf at x, of shape t/nu and scale nu, its terms in one exponential: its factor exp(-x/nu) alone
+            // underflows from x/nu of about 745, where a call's forward, and so the integrand, can still be far from 0.
+            Real gammaPdf(Real x) const { return std::exp((t_ / nu_ - 1.0) * std::log(x) - x / nu_ - logGammaDenom_); }
+
             Real blackScholesPrice(Real x) const
             {
                 // Compute adjusted black scholes price
@@ -196,7 +199,6 @@ namespace QuantLib
             Real nu_;
             Real theta_;
             Real omega_;
-            Real gammaDenom_;
             Real logGammaDenom_;
             Real logGammaOfShapePlusOne_;
             Real logNormFromTheMean_;
@@ -398,7 +400,14 @@ namespace QuantLib
         // length is above the target, up to x* where the forward crosses the strike, and without end where it never
         // does.  The range above 0.1 is also cut where the search would have stopped (stop), so that what lies below
         // keeps its pieces: uncut, an asset-or-nothing put at nu 1e5 and nu (theta + sigma^2/2) = 0.999 ten years out,
-        // whose search went on from 15,000 to about 2e6, was 443 times its accuracy off.
+        // whose search went on from 15,000 to about 2e6, was 443 times its accuracy off.  The integrand and its bound
+        // read the gamma pdf in one exponential (Integrand::gammaPdf()).  Until #605 they took its factor exp(-x/nu)
+        // apart, which underflows from x/nu of about 745, where a call's forward can still be finite as nu (theta +
+        // sigma^2/2) nears 1, and read 0 there: 47 days out at nu 0.0147 and nu (theta + sigma^2/2) = 0.967, the search
+        // stopped at x = 11.2, where the forward was still finite, short of 4.3e-3 of an asset-or-nothing call struck
+        // at 704 and worth 99.74, and the rule above 0.1 threw; an asset-or-nothing call struck at 1.64e307, whose
+        // forward crosses the strike at x = 7.49, between 745 nu = 7.45 and where it overflows, 7.52, was priced at 0
+        // for 44.69.
         auto upperLimit = [start = 15.0 * std::sqrt(process_->nu() * t),
                            target = absErr_ * 1e-4](const Integrand& g, Real past, Real scale, Real& stop)
         {
