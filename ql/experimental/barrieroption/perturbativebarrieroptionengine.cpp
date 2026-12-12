@@ -84,9 +84,7 @@ namespace QuantLib
                         int igm,
                         const std::function<Real(Real, Real)>& integr,
                         const std::function<Real(Real, Real)>& integalpha,
-                        const std::function<Real(Real, Real)>& integs,
-                        const std::function<Real(Real)>& alpha,
-                        const std::function<Real(Real)>& sigmaq)
+                        const std::function<Real(Real, Real)>& integs)
         {
             Real v0 = 0.0, v1 = 0.0, v1p = 0.0, v2p = 0.0, v2pp = 0.0, gm = 0.0;
             int i = 0, j = 0;
@@ -179,6 +177,14 @@ namespace QuantLib
             if (iord == 0)
                 return v0;
 
+            // Each step takes the drift's departure from gm times half the variance at its average over the step, from
+            // the integrals gm is taken from, so that the departures add up to their integral over the life, 0 where
+            // igm is 1, whatever the drift or the variance does inside a step.  Read at the step's middle and taken for
+            // the whole step, a jump inside a step moved even a put whose barrier is out of reach, whose first- and
+            // second-order terms are 0 (#617).
+            const auto departure = [&](Real a, Real b)
+            { return (integalpha(a, b) - gm * 0.5 * integs(a, b)) / (b - a); };
+
             /*
               !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
               !!                                           !!
@@ -250,7 +256,7 @@ namespace QuantLib
                 auxnew = hbarr * gm * ccaux;
                 v1p = v1p + auxnew;
 
-                v1 = v1 + (alpha(tmp) - gm * 0.5 * sigmaq(tmp)) * v1p;
+                v1 = v1 + departure(taumin + dt * double(i - 1), i == npoint ? taumax : taumin + dt * double(i)) * v1p;
             }
 
             v1 = exp(disc) * v1 * dt / (dsqpi * 2.0);
@@ -330,10 +336,12 @@ namespace QuantLib
                         v2pp = v2pp + coefficient * caux;
                     }
 
-                    v2p = v2p + (alpha(tmp1) - gm * 0.5 * sigmaq(tmp1)) * v2pp;
+                    v2p = v2p +
+                          departure(tmp + dtp * double(j - 1), j == npoint2 ? taumax : tmp + dtp * double(j)) * v2pp;
                 }
 
-                v2 = v2 + v2p * (alpha(tmp) - gm * 0.5 * sigmaq(tmp)) * dtp;
+                v2 = v2 +
+                     v2p * departure(taumin + dt * double(i - 1), i == npoint ? taumax : taumin + dt * double(i)) * dtp;
             }
 
             v2 = exp(disc) * v2 * dt;
@@ -1566,49 +1574,6 @@ namespace QuantLib
             }
         };
 
-        struct alpha_adapter
-        {
-            ext::shared_ptr<YieldTermStructure> r;
-            ext::shared_ptr<YieldTermStructure> q;
-            Real k;
-            Time c;
-            alpha_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process,
-                          Real dividendScale,
-                          Time dividendOffset)
-            : r(*(process->riskFreeRate())), q(*(process->dividendYield())), k(dividendScale), c(dividendOffset)
-            {
-            }
-            Real operator()(Real t) const
-            {
-                const Time s = c == 0.0 ? k * t : k * t - c;
-                if (s < 0.0)
-                    return r->forwardRate(t, t, Continuous).rate();
-                return r->forwardRate(t, t, Continuous).rate() - q->forwardRate(s, s, Continuous).rate() * k;
-            }
-        };
-
-        struct sigmaq_adapter
-        {
-            ext::shared_ptr<BlackVolTermStructure> v;
-            Real s;
-            Real k;
-            Time c;
-            sigmaq_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process,
-                           Real volatilityScale,
-                           Time volatilityOffset)
-            : v(*(process->blackVolatility())), s(process->x0()), k(volatilityScale), c(volatilityOffset)
-            {
-            }
-            Real operator()(Real t) const
-            {
-                const Time u = c == 0.0 ? k * t : k * t - c;
-                if (u < 0.0)
-                    return 0.0;
-                Real sigma = v->blackForwardVol(u, u, s, true);
-                return sigma * sigma * k;
-            }
-        };
-
         struct integs_adapter
         {
             ext::shared_ptr<BlackVolTermStructure> v;
@@ -1685,9 +1650,7 @@ namespace QuantLib
 
         results_.value = BarrierUPD(kprice, stock, hbarr, tauMin, tauMax, order_, igm, integr_adapter(process_),
                                     integalpha_adapter(process_, dividendScale, dividendOffset),
-                                    integs_adapter(process_, volatilityScale, volatilityOffset),
-                                    alpha_adapter(process_, dividendScale, dividendOffset),
-                                    sigmaq_adapter(process_, volatilityScale, volatilityOffset));
+                                    integs_adapter(process_, volatilityScale, volatilityOffset));
     }
 
 }

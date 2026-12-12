@@ -47,6 +47,7 @@
 #include <ql/termstructures/volatility/equityfx/blackvariancecurve.hpp>
 #include <ql/termstructures/volatility/equityfx/blackvariancesurface.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
+#include <ql/termstructures/yield/forwardcurve.hpp>
 #include <ql/termstructures/yield/zerocurve.hpp>
 #include <ql/time/calendars/nullcalendar.hpp>
 #include <ql/time/calendars/target.hpp>
@@ -1911,6 +1912,76 @@ BOOST_AUTO_TEST_CASE(testPerturbativeEngineSecondOrderTerm, *precondition(if_spe
                             << std::setprecision(8) << term << "\n    expected:   " << expected
                             << "\n    relative error: " << std::setprecision(3) << std::fabs(term / expected - 1.0)
                             << " (tolerance " << tolerance << ")");
+}
+
+// Spot 100, a dividend yield of 2 % and a volatility of 20 % from today, and a risk-free curve with no rate for two
+// days and 5 % after: a backward-flat forward curve, whose rate jumps at its node two days out.
+ext::shared_ptr<GeneralizedBlackScholesProcess> perturbativeProcessWithAJumpInTheRate(const Date& today)
+{
+    const DayCounter dc = Actual365Fixed();
+    const Handle<YieldTermStructure> r(ext::make_shared<ForwardCurve>(
+        std::vector<Date>{today, today + 2, today + 3 * 365}, std::vector<Rate>{0.0, 0.0, 0.05}, dc));
+    return ext::make_shared<BlackScholesMertonProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
+                                                       Handle<YieldTermStructure>(flatRate(today, 0.02, dc)), r,
+                                                       Handle<BlackVolTermStructure>(flatVol(today, 0.20, dc)));
+}
+
+BOOST_AUTO_TEST_CASE(testPerturbativeEngineWhereTheDriftJumpsInsideAStep)
+{
+    BOOST_TEST_MESSAGE("Testing the perturbative engine where the drift jumps inside one of its steps...");
+
+    // Orders 1 and 2 add terms in the departure of the drift per unit of variance from its average over the option's
+    // life.  A put whose barrier is out of reach is the European put, whose terms are 0, since the departures add up to
+    // 0 over the life.  The engine read each of its thousand steps' departure at the step's middle and took it for the
+    // whole step, so where the risk-free rate jumps inside a step, here at a forward curve's node two days out, the
+    // departures read didn't add up to 0: the first order was 2.7e-6 of the price off 30 days out and 5.7e-5 a year
+    // out, where the jump falls inside the 67th and the 6th step (#617).  It takes each step's departure from the
+    // integrals over the step now, and is within 5.8e-13 of the European put.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const auto process = perturbativeProcessWithAJumpInTheRate(today);
+    for (Integer days : {30, 365})
+    {
+        const auto payoff = ext::make_shared<PlainVanillaPayoff>(Option::Put, 100.0);
+        const auto exercise = ext::make_shared<EuropeanExercise>(today + days);
+        VanillaOption european(payoff, exercise);
+        european.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+        const Real expected = european.NPV();
+        BarrierOption option(Barrier::UpOut, 10000.0, 0.0, payoff, exercise);
+        option.setPricingEngine(ext::make_shared<PerturbativeBarrierOptionEngine>(process, 1));
+        const Real calculated = option.NPV(), tolerance = 1.0e-11;
+        BOOST_CHECK_MESSAGE(std::fabs(calculated / expected - 1.0) <= tolerance,
+                            "exercised in "
+                                << days << " days:\n    calculated: " << std::setprecision(16) << calculated
+                                << "\n    expected:   " << expected << "\n    relative error: " << std::setprecision(3)
+                                << std::fabs(calculated / expected - 1.0) << " (tolerance " << tolerance << ")");
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testPerturbativeEngineSecondOrderWhereTheDriftJumpsInsideAStep, *precondition(if_speed(Slow)))
+{
+    BOOST_TEST_MESSAGE("Testing the perturbative engine's second order where the drift jumps inside one of its "
+                       "steps...");
+
+    // As in testPerturbativeEngineWhereTheDriftJumpsInsideAStep, at order 2, which also read the departure at the
+    // middle of each of a hundred inner steps from each step's middle to the expiry: a year out it was 5.8e-5 of the
+    // price off (#617).  Its outer sum weighs each step's departure by the inner sum from the step's middle, which
+    // where the departure jumps inside the step isn't the inner sum's mean over the step: that leaves 6.7e-9 here.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const auto process = perturbativeProcessWithAJumpInTheRate(today);
+    const auto payoff = ext::make_shared<PlainVanillaPayoff>(Option::Put, 100.0);
+    const auto exercise = ext::make_shared<EuropeanExercise>(today + 365);
+    VanillaOption european(payoff, exercise);
+    european.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+    const Real expected = european.NPV();
+    BarrierOption option(Barrier::UpOut, 10000.0, 0.0, payoff, exercise);
+    option.setPricingEngine(ext::make_shared<PerturbativeBarrierOptionEngine>(process, 2));
+    const Real calculated = option.NPV(), tolerance = 1.0e-8;
+    BOOST_CHECK_MESSAGE(std::fabs(calculated / expected - 1.0) <= tolerance,
+                        "calculated: " << std::setprecision(16) << calculated << "\n    expected:   " << expected
+                                       << "\n    relative error: " << std::setprecision(3)
+                                       << std::fabs(calculated / expected - 1.0) << " (tolerance " << tolerance << ")");
 }
 
 BOOST_AUTO_TEST_CASE(testLowVolatilityLargeCarry)
