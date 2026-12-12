@@ -44,12 +44,12 @@ namespace QuantLib
         ext::shared_ptr<GeneralizedBlackScholesProcess> process =
             ext::dynamic_pointer_cast<GeneralizedBlackScholesProcess>(process_);
 
-        // from its own reference date, with none of it before (#518)
+        // each curve from its own reference date, with none of it before (#518, #615)
         dividendDiscount_ = detail::discountOnClock(process->dividendYield(), d);
-        riskFreeDiscount_ = process->riskFreeRate()->discount(d);
+        riskFreeDiscount_ = detail::riskFreeDiscountOnClock(*process, d);
 
-        DayCounter rfdc = process->riskFreeRate()->dayCounter();
-        t_ = rfdc.yearFraction(process->riskFreeRate()->referenceDate(), d);
+        // the engine's time, from the clock's start, the earliest of the structures' reference dates (#615)
+        t_ = detail::clockTime(*process, d);
 
         ext::shared_ptr<BlackConstantVol> constVol =
             ext::dynamic_pointer_cast<BlackConstantVol>(*(process->blackVolatility()));
@@ -103,7 +103,8 @@ namespace QuantLib
     {
         ext::shared_ptr<GeneralizedBlackScholesProcess> process =
             ext::dynamic_pointer_cast<GeneralizedBlackScholesProcess>(process_);
-        return process->riskFreeRate()->discount(d);
+        // as riskFreeDiscount_ is read (#615)
+        return detail::riskFreeDiscountOnClock(*process, d);
     }
 
     Real FFTVanillaEngine::dividendYield(Date d) const

@@ -61,7 +61,8 @@ namespace QuantLib
         // before either starts (#555).
         Real variance = detail::blackVarianceOnClock(process_->blackVolatility(), ex->lastDate(), payoff->strike());
         DiscountFactor dividendDiscount = detail::discountOnClock(process_->dividendYield(), ex->lastDate());
-        DiscountFactor riskFreeDiscount = process_->riskFreeRate()->discount(ex->lastDate());
+        // the risk-free curve from its reference date, with no rate before it starts (#615)
+        DiscountFactor riskFreeDiscount = detail::riskFreeDiscountOnClock(*process_, ex->lastDate());
         Real spot = process_->stateVariable()->value();
         QL_REQUIRE(spot > 0.0, "negative or null underlying given");
         Real forwardPrice = spot * dividendDiscount / riskFreeDiscount;
@@ -86,11 +87,10 @@ namespace QuantLib
             results_.elasticity = black.elasticity(spot);
             results_.gamma = black.gamma(spot);
 
-            DayCounter rfdc = process_->riskFreeRate()->dayCounter();
-            Time t = rfdc.yearFraction(process_->riskFreeRate()->referenceDate(), arguments_.exercise->lastDate());
+            // each structure's own time, 0 for an exercise before it starts (#555, #615)
+            Time t = detail::ownTime(**process_->riskFreeRate(), arguments_.exercise->lastDate());
             results_.rho = black.rho(t);
 
-            // each structure's own time, 0 for an exercise before it starts (#555)
             t = detail::ownTime(**process_->dividendYield(), arguments_.exercise->lastDate());
             results_.dividendRho = black.dividendRho(t);
 

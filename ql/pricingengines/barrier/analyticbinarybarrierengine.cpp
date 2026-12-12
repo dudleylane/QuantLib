@@ -112,7 +112,9 @@ namespace QuantLib
             return;
         }
 
-        Rate riskFreeDiscount = process_->riskFreeRate()->discount(ex->lastDate());
+        // the risk-free curve from its reference date, with no rate before it starts, and a date before every
+        // structure starts refused (#615)
+        Rate riskFreeDiscount = detail::riskFreeDiscountOnClock(*process_, ex->lastDate());
 
         AnalyticBinaryBarrierEngine_helper helper(process_, payoff, ex, arguments_);
         results_.value = helper.payoffAtExpiry(spot, variance, riskFreeDiscount);

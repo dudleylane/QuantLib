@@ -58,7 +58,9 @@ namespace QuantLib
 
         const Date exerciseDate = arguments_.exercise->lastDate();
         const Handle<YieldTermStructure> rTS = process_->riskFreeRate();
-        const DiscountFactor discount = rTS->discount(exerciseDate);
+        // The risk-free curve from its reference date, with no rate before it starts, and a date before every
+        // structure starts refused (#615); each fixing's forward below too.
+        const DiscountFactor discount = detail::riskFreeDiscountOnClock(*process_, exerciseDate);
 
         // A fixing today is known, but it's the spot itself: it still moves with it.  Today is the clock's start, where
         // the structures start, so a fixing on a risk-free curve's later reference date has variance (#557).
@@ -126,8 +128,8 @@ namespace QuantLib
         {
             // The dividend curve and the volatility from their own reference dates, with no dividend and no variance
             // to a fixing before either starts (#555).
-            const Real forward =
-                weight * process_->x0() * detail::discountOnClock(qTS, fixingDate) / rTS->discount(fixingDate);
+            const Real forward = weight * process_->x0() * detail::discountOnClock(qTS, fixingDate) /
+                                 detail::riskFreeDiscountOnClock(*process_, fixingDate);
             const Real variance = strike > 0.0 ? detail::blackVarianceOnClock(volTS, fixingDate, strike) : 0.0;
             if (variance < QL_EPSILON * QL_EPSILON)
             {
@@ -170,8 +172,9 @@ namespace QuantLib
                     volTS->blackVol(fixingDate, payoff->strike()) * std::sqrt(fixingTimes[i] / fixingTimes.back());
 
                 processes.emplace_back(ext::make_shared<GeneralizedBlackScholesProcess>(
-                    Handle<Quote>(ext::make_shared<SimpleQuote>(
-                        process_->x0() * detail::discountOnClock(qTS, fixingDate) / rTS->discount(fixingDate))),
+                    Handle<Quote>(
+                        ext::make_shared<SimpleQuote>(process_->x0() * detail::discountOnClock(qTS, fixingDate) /
+                                                      detail::riskFreeDiscountOnClock(*process_, fixingDate))),
                     zeroTS, zeroTS,
                     Handle<BlackVolTermStructure>(ext::make_shared<BlackConstantVol>(
                         volRefDate, volTS->calendar(), Handle<Quote>(ext::make_shared<SimpleQuote>(sig)), volDc))));

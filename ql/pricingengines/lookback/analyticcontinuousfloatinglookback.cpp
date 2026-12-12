@@ -59,13 +59,15 @@ namespace QuantLib
         return process_->x0();
     }
 
+    // The engine's time of the exercise, from the clock's start, the earliest of the structures' reference dates
+    // (#615).
     Time AnalyticContinuousFloatingLookbackEngine::residualTime() const
     {
-        return process_->time(arguments_.exercise->lastDate());
+        return detail::clockTime(*process_, arguments_.exercise->lastDate());
     }
 
-    // The volatility and the dividend curve are read where their own day counters put the exercise date, and per
-    // year of residualTime()'s, the risk-free curve's (#468).
+    // Each structure is read where its own day counter puts the exercise date, from its own reference date, and per
+    // year of residualTime()'s (#468, #615).
     Volatility AnalyticContinuousFloatingLookbackEngine::volatility() const
     {
         return detail::blackVolOnClock(process_->blackVolatility(), arguments_.exercise->lastDate(), minmax(),
@@ -79,12 +81,12 @@ namespace QuantLib
 
     Rate AnalyticContinuousFloatingLookbackEngine::riskFreeRate() const
     {
-        return process_->riskFreeRate()->zeroRate(residualTime(), Continuous, NoFrequency);
+        return detail::zeroRateOnClock(process_->riskFreeRate(), arguments_.exercise->lastDate(), residualTime());
     }
 
     DiscountFactor AnalyticContinuousFloatingLookbackEngine::riskFreeDiscount() const
     {
-        return process_->riskFreeRate()->discount(residualTime());
+        return detail::riskFreeDiscountOnClock(*process_, arguments_.exercise->lastDate());
     }
 
     Rate AnalyticContinuousFloatingLookbackEngine::dividendYield() const

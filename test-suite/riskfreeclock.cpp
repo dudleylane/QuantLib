@@ -97,6 +97,7 @@
 #include <ql/pricingengines/lookback/analyticcontinuousfloatinglookback.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuouspartialfixedlookback.hpp>
 #include <ql/pricingengines/lookback/analyticcontinuouspartialfloatinglookback.hpp>
+#include <ql/pricingengines/vanilla/analyticbsmhullwhiteengine.hpp>
 #include <ql/pricingengines/vanilla/analyticdigitalamericanengine.hpp>
 #include <ql/pricingengines/vanilla/analyticdividendeuropeanengine.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
@@ -2770,33 +2771,47 @@ namespace
             volatility);
     }
 
-    // The risk-free curve two days after the dividend curve and the volatility, which have run two days of their
-    // rate and variance by its reference date; and the market with every structure from today and no risk-free rate
-    // over the first two days.  An engine reads each structure from its own reference date, as AnalyticEuropeanEngine
-    // does (#518), so the forward, the discount and the variance to each date are the same on both.
-    ClockProcess laterRiskFreeProcess(Volatility vol)
+    // The risk-free curve the given number of days after the dividend curve and the volatility, which have run those
+    // days of their rate and variance by its reference date; and the market with every structure from today and no
+    // risk-free rate over those days.  An engine reads each structure from its own reference date, as
+    // AnalyticEuropeanEngine does (#518), so the forward, the discount and the variance to each date are the same on
+    // both.  Two days, and a dividend yield of 2 %, unless a row says otherwise.
+    ClockProcess riskFreeCurveLaterBy(Volatility vol, Integer days, Rate dividendYield = 0.02)
     {
         const Date today = Settings::instance().evaluationDate();
         return ext::make_shared<GeneralizedBlackScholesProcess>(
             Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
-            Handle<YieldTermStructure>(ext::make_shared<FlatForward>(today, 0.02, Actual365Fixed(), Continuous)),
-            Handle<YieldTermStructure>(ext::make_shared<FlatForward>(today + 2, 0.05, Actual365Fixed(), Continuous)),
+            Handle<YieldTermStructure>(
+                ext::make_shared<FlatForward>(today, dividendYield, Actual365Fixed(), Continuous)),
+            Handle<YieldTermStructure>(ext::make_shared<FlatForward>(today + days, 0.05, Actual365Fixed(), Continuous)),
+            Handle<BlackVolTermStructure>(
+                ext::make_shared<BlackConstantVol>(today, NullCalendar(), vol, Actual365Fixed())));
+    }
+
+    ClockProcess laterRiskFreeProcess(Volatility vol)
+    {
+        return riskFreeCurveLaterBy(vol, 2);
+    }
+
+    ClockProcess noRiskFreeRateFor(Volatility vol, Integer days, Rate dividendYield = 0.02)
+    {
+        const Date today = Settings::instance().evaluationDate();
+        // the forward is 0 over the first days and 5 % after them
+        const Handle<YieldTermStructure> riskFree(
+            ext::make_shared<ForwardCurve>(std::vector<Date>{today, today + days, today + 3 * 365},
+                                           std::vector<Rate>{0.0, 0.0, 0.05}, Actual365Fixed()));
+        return ext::make_shared<GeneralizedBlackScholesProcess>(
+            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
+            Handle<YieldTermStructure>(
+                ext::make_shared<FlatForward>(today, dividendYield, Actual365Fixed(), Continuous)),
+            riskFree,
             Handle<BlackVolTermStructure>(
                 ext::make_shared<BlackConstantVol>(today, NullCalendar(), vol, Actual365Fixed())));
     }
 
     ClockProcess noEarlyRiskFreeRateProcess(Volatility vol)
     {
-        const Date today = Settings::instance().evaluationDate();
-        // the forward is 0 over the first two days and 5 % after them
-        const Handle<YieldTermStructure> riskFree(ext::make_shared<ForwardCurve>(
-            std::vector<Date>{today, today + 2, today + 3 * 365}, std::vector<Rate>{0.0, 0.0, 0.05}, Actual365Fixed()));
-        return ext::make_shared<GeneralizedBlackScholesProcess>(
-            Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
-            Handle<YieldTermStructure>(ext::make_shared<FlatForward>(today, 0.02, Actual365Fixed(), Continuous)),
-            riskFree,
-            Handle<BlackVolTermStructure>(
-                ext::make_shared<BlackConstantVol>(today, NullCalendar(), vol, Actual365Fixed())));
+        return noRiskFreeRateFor(vol, 2);
     }
 
     // The result where the structures start later is the one where every structure starts today; a pricer that
@@ -2819,17 +2834,22 @@ namespace
         }
     }
 
-    // The result where the risk-free curve starts later is the one with no risk-free rate over its first two days.
+    // The result where the risk-free curve starts later is the one with no risk-free rate over the days before it
+    // starts.
     void checkWhereTheRiskFreeCurveStartsLater(const std::string& name,
                                                const ClockPricer& price,
                                                Volatility vol,
-                                               Real tolerance = 1.0e-12)
+                                               Real tolerance = 1.0e-12,
+                                               Integer days = 2,
+                                               Rate dividendYield = 0.02)
     {
-        BOOST_TEST_CONTEXT(name << ", at a volatility of " << vol * 100 << " %, the risk-free curve from two days on")
+        BOOST_TEST_CONTEXT(name << ", at a volatility of " << vol * 100 << " %, the risk-free curve from " << days
+                                << " days on")
         {
             try
             {
-                checkClockClose(price(laterRiskFreeProcess(vol)), price(noEarlyRiskFreeRateProcess(vol)), tolerance);
+                checkClockClose(price(riskFreeCurveLaterBy(vol, days, dividendYield)),
+                                price(noRiskFreeRateFor(vol, days, dividendYield)), tolerance);
             }
             catch (std::exception& e)
             {
@@ -3241,57 +3261,59 @@ namespace
     }
 
     // The engines whose reads go through the helpers since #555 and which refuse, or price NaN, with no variance to
-    // the exercise, on options of the given type exercised tomorrow, where the dividend curve starts later and the
-    // volatility doesn't.
-    std::vector<std::pair<std::string, ClockPricer>> laterDividendPricers(Option::Type type)
+    // the exercise, on options of the given type exercised in the given number of days, tomorrow unless a row says
+    // otherwise, where the dividend curve starts later and the volatility doesn't.
+    std::vector<std::pair<std::string, ClockPricer>> laterDividendPricers(Option::Type type, Integer days = 1)
     {
         const std::string option = type == Option::Call ? "call" : "put";
-        const Real strike = strikeInTheMoney(type);
+        const Real strike = days > 1 ? 100.0 : strikeInTheMoney(type);
         const auto spread = [=]()
         {
             return ext::make_shared<BasketOption>(
                 ext::make_shared<SpreadBasketPayoff>(clockPayoff(type, type == Option::Call ? -10.0 : 10.0)),
-                clockExercise(1));
+                clockExercise(days));
         };
         std::vector<std::pair<std::string, ClockPricer>> pricers = {
             {"European " + option + ", IntegralEngine",
-             laterVanillaPricer<IntegralEngine>(clockPayoff(type, strike), clockExercise(1))},
+             laterVanillaPricer<IntegralEngine>(clockPayoff(type, strike), clockExercise(days))},
             {"operator-splitting spread " + option, laterTwoAssetPricer<OperatorSplittingSpreadEngine>(spread, 0.5)},
             {"Deng, Li and Zhou's spread " + option,
-             laterBasketPricer<DengLiZhouBasketEngine>(type, 1.0, -1.0, type == Option::Call ? -10.0 : 10.0, 1,
+             laterBasketPricer<DengLiZhouBasketEngine>(type, 1.0, -1.0, type == Option::Call ? -10.0 : 10.0, days,
                                                        Matrix{{1.0, 0.5}, {0.5, 1.0}})},
             {"Stulz's " + option + " on the maximum",
              laterTwoAssetPricer<StulzEngine>(
                  [=]()
                  {
                      return ext::make_shared<BasketOption>(ext::make_shared<MaxBasketPayoff>(clockPayoff(type, strike)),
-                                                           clockExercise(1));
+                                                           clockExercise(days));
                  },
                  0.5)},
         };
         // at the money, at quantities of 1 and 1
         if (type == Option::Call)
-            pricers.emplace_back("European Margrabe exchange at the money",
-                                 laterTwoAssetPricer<AnalyticEuropeanMargrabeEngine>(
-                                     []() { return ext::make_shared<MargrabeOption>(1, 1, clockExercise(1)); }, 0.5));
+            pricers.emplace_back(
+                "European Margrabe exchange at the money",
+                laterTwoAssetPricer<AnalyticEuropeanMargrabeEngine>(
+                    [=]() { return ext::make_shared<MargrabeOption>(1, 1, clockExercise(days)); }, 0.5));
         return pricers;
     }
 
-    // The continuous lookbacks in a year, which return NaN without variance (#516).
-    std::vector<std::pair<std::string, ClockPricer>> laterLookbackPricers(Option::Type type)
+    // The continuous lookbacks in the given number of days, a year unless a row says otherwise, which return NaN
+    // without variance (#516).
+    std::vector<std::pair<std::string, ClockPricer>> laterLookbackPricers(Option::Type type, Integer days = 365)
     {
         const std::string option = type == Option::Call ? "call" : "put";
         return {{"fixed-strike lookback " + option,
                  [=](const ClockProcess& process)
                  {
-                     ContinuousFixedLookbackOption o(100.0, clockPayoff(type, 100.0), clockExercise(365));
+                     ContinuousFixedLookbackOption o(100.0, clockPayoff(type, 100.0), clockExercise(days));
                      o.setPricingEngine(ext::make_shared<AnalyticContinuousFixedLookbackEngine>(process));
                      return o.NPV();
                  }},
                 {"floating-strike lookback " + option, [=](const ClockProcess& process)
                  {
                      ContinuousFloatingLookbackOption o(100.0, ext::make_shared<FloatingTypePayoff>(type),
-                                                        clockExercise(365));
+                                                        clockExercise(days));
                      o.setPricingEngine(ext::make_shared<AnalyticContinuousFloatingLookbackEngine>(process));
                      return o.NPV();
                  }}};
@@ -3316,21 +3338,6 @@ namespace
         option.setPricingEngine(ext::make_shared<VannaVolgaDoubleBarrierEngine<Engine>>(
             atm, put25, call25, quote(100.0), domestic, foreign));
         return option.NPV();
-    }
-
-    // The pricers above whose engines read the risk-free curve only through the clock's helpers, which have it
-    // start at its reference date (#557), so that they price an option exercised between the clock's start and that
-    // date; the others read it by date there (#615).
-    bool readsTheRiskFreeCurveOnTheClock(const std::string& name)
-    {
-        for (const char* pricer :
-             {"with a rebate of", "up-and-in", "continuous geometric average", "two-asset", "between 80 and 120", "QD+",
-              "Levy's", "double no-touch", "AnalyticBlackVasicekEngine", "American Margrabe"})
-        {
-            if (name.find(pricer) != std::string::npos)
-                return true;
-        }
-        return false;
     }
 
 }
@@ -3431,11 +3438,21 @@ BOOST_AUTO_TEST_CASE(testEnginesOnStructuresThatStartBeforeTheRiskFreeCurve)
     // no time.  Before, Levy's and the discrete geometric average's were up to 0.55 % apart a year out, and on that
     // date Ikeda and Kunitomo's double-barrier engine priced 0, Suo and Wang's and the discrete geometric average's
     // up to 18 % below, the two-asset barrier engine NaN, and QD+ and the trees refused the option.  The day before
-    // it, those that read the risk-free curve only on the clock price as on that market; the others read it by date,
-    // before its reference date (#615).
-    // Not checked: Vecer's, which times the option from today (#566); theta, which is taken at the risk-free curve's
-    // reference date, two days apart on the two markets; and the trees at no volatility, which they refuse.
+    // it, and three days on where the risk-free curve starts five days on, the engines read the risk-free curve on the
+    // clock, with no rate before it starts, and price as on that market (#615): before, most refused the option,
+    // reading the risk-free curve by date before its reference date.  The extensible options read it at their second
+    // dates too, which the risk-free curve from 400 days on puts before it.  The dividend engines, which take their
+    // dividends from the risk-free curve's reference date, refuse an option exercised before it (#616).
+    // Not checked: Vecer's, which times the option from today (#566); Bjerksund and Stensland's American engine before
+    // the risk-free curve's reference date, where it reads the curve by date (#575); theta, but the European
+    // Margrabe engine's, which the engines take at the risk-free curve's reference date, two days apart on the two
+    // markets; and the trees at no volatility, which they refuse.
     Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const auto refusesBeforeTheRiskFreeCurve = [](const std::string& name)
+    {
+        return name.find("DividendEuropeanEngine") != std::string::npos ||
+               name.find("Bjerksund and Stensland's engine") != std::string::npos;
+    };
 
     for (Option::Type type : {Option::Call, Option::Put})
     {
@@ -3445,27 +3462,95 @@ BOOST_AUTO_TEST_CASE(testEnginesOnStructuresThatStartBeforeTheRiskFreeCurve)
             for (const auto& [name, price] : laterAnalyticPricers(type, days))
             {
                 if (name.find("Vecer") != std::string::npos || name.find("theta") != std::string::npos ||
-                    (days == 1 && !readsTheRiskFreeCurveOnTheClock(name)))
+                    (days == 1 && refusesBeforeTheRiskFreeCurve(name)))
                     continue;
                 for (Volatility vol : {0.20, 0.0})
                     checkWhereTheRiskFreeCurveStartsLater(name + ", in " + std::to_string(days) + " days", price, vol);
             }
             for (const auto& [name, price] : laterByDatePricers(type, days))
             {
-                // their daily fixings from today read the risk-free curve before its reference date (#615)
-                if ((days < 365 && name.find("arithmetic average") != std::string::npos) ||
-                    (days == 1 && !readsTheRiskFreeCurveOnTheClock(name)))
+                if (days == 1 && refusesBeforeTheRiskFreeCurve(name))
                     continue;
                 for (Volatility vol : {0.20, 0.0})
                     checkWhereTheRiskFreeCurveStartsLater(name + ", in " + std::to_string(days) + " days", price, vol);
             }
+            for (const auto& [name, price] : laterDividendPricers(type, days))
+                checkWhereTheRiskFreeCurveStartsLater(name + ", in " + std::to_string(days) + " days", price, 0.20);
+            for (const auto& [name, price] : laterLookbackPricers(type, days))
+            {
+                checkWhereTheRiskFreeCurveStartsLater(name + ", in " + std::to_string(days) + " days", price, 0.20);
+                // with no dividend yield, where no rate runs to the exercise either: the engines' limit of equal rates
+                if (days < 365)
+                    checkWhereTheRiskFreeCurveStartsLater(name + " with no dividend yield, in " + std::to_string(days) +
+                                                              " days",
+                                                          price, 0.20, 1.0e-12, 2, 0.0);
+            }
+            const std::string kind = type == Option::Call ? "call" : "put";
+            checkWhereTheRiskFreeCurveStartsLater(
+                (type == Option::Call ? "soft down-and-out call between 85 and 95, in " :
+                                        "soft up-and-out put between 105 and 115, in ") +
+                    std::to_string(days) + " days",
+                [=](const ClockProcess& process)
+                {
+                    SoftBarrierOption o(type == Option::Call ? Barrier::DownOut : Barrier::UpOut,
+                                        type == Option::Call ? 85.0 : 105.0, type == Option::Call ? 95.0 : 115.0,
+                                        clockPayoff(type, 100.0), clockExercise(days));
+                    o.setPricingEngine(ext::make_shared<AnalyticSoftBarrierEngine>(process));
+                    return o.NPV();
+                },
+                0.20);
+            for (Volatility vol : {0.20, 0.0})
+                checkWhereTheRiskFreeCurveStartsLater(
+                    "European " + kind + " at 100, FFTVanillaEngine, in " + std::to_string(days) + " days",
+                    [=](const ClockProcess& process)
+                    {
+                        VanillaOption o(clockPayoff(type, 100.0), clockExercise(days));
+                        o.setPricingEngine(ext::make_shared<FFTVanillaEngine>(process));
+                        return o.NPV();
+                    },
+                    vol);
         }
-        for (const auto& [name, price] : laterLookbackPricers(type))
-            checkWhereTheRiskFreeCurveStartsLater(name, price, 0.20);
+        // the risk-free curve five days after the others, and options in three days
+        for (const auto& [name, price] : laterAnalyticPricers(type, 3))
+        {
+            if (name.find("Vecer") != std::string::npos || name.find("theta") != std::string::npos ||
+                refusesBeforeTheRiskFreeCurve(name))
+                continue;
+            for (Volatility vol : {0.20, 0.0})
+                checkWhereTheRiskFreeCurveStartsLater(name + ", in 3 days", price, vol, 1.0e-12, 5);
+        }
+        for (const auto& [name, price] : laterByDatePricers(type, 3))
+        {
+            if (refusesBeforeTheRiskFreeCurve(name))
+                continue;
+            for (Volatility vol : {0.20, 0.0})
+                checkWhereTheRiskFreeCurveStartsLater(name + ", in 3 days", price, vol, 1.0e-12, 5);
+        }
+        for (const auto& [name, price] : laterDividendPricers(type, 3))
+            checkWhereTheRiskFreeCurveStartsLater(name + ", in 3 days", price, 0.20, 1.0e-12, 5);
+        for (const auto& [name, price] : laterLookbackPricers(type, 3))
+        {
+            checkWhereTheRiskFreeCurveStartsLater(name + ", in 3 days", price, 0.20, 1.0e-12, 5);
+            checkWhereTheRiskFreeCurveStartsLater(name + " with no dividend yield, in 3 days", price, 0.20, 1.0e-12, 5,
+                                                  0.0);
+        }
+        // The dividend engines refuse an option exercised before the risk-free curve's reference date: they take their
+        // dividends from that date, and would leave out one paid before it (#616).
+        for (const auto& [days, gap] : {std::pair<Integer, Integer>(1, 2), std::pair<Integer, Integer>(3, 5)})
+        {
+            for (const auto& [name, price] : laterAnalyticPricers(type, days))
+            {
+                if (name.find("DividendEuropeanEngine") == std::string::npos || name.find("theta") != std::string::npos)
+                    continue;
+                BOOST_TEST_CONTEXT(name << ", in " << days << " days, the risk-free curve from " << gap << " days on")
+                {
+                    BOOST_CHECK_THROW(price(riskFreeCurveLaterBy(0.20, gap)), Error);
+                }
+            }
+        }
         // What the lists take only a year out: the discrete geometric average over daily fixings to the expiry, and
-        // Suo and Wang's engine on the risk-free curve's reference date.  The day before it, Suo and Wang's engine
-        // prices the option's European part with AnalyticEuropeanEngine, which reads the risk-free curve by date
-        // (#615).
+        // Suo and Wang's engine on the risk-free curve's reference date and the day before it, where it prices the
+        // option's European part with AnalyticEuropeanEngine (#615).
         const std::string option = type == Option::Call ? "call" : "put";
         for (Integer days : {2, 1})
         {
@@ -3487,12 +3572,12 @@ BOOST_AUTO_TEST_CASE(testEnginesOnStructuresThatStartBeforeTheRiskFreeCurve)
                         return o.NPV();
                     },
                     vol);
-                if (days == 2)
-                    checkWhereTheRiskFreeCurveStartsLater(
-                        "double knock-out " + option + " between 80 and 120, Suo and Wang's engine, in 2 days",
-                        laterDoubleBarrierPricer<SuoWangDoubleBarrierEngine>(DoubleBarrier::KnockOut, 80.0, 120.0, type,
-                                                                             strike, days),
-                        vol);
+                checkWhereTheRiskFreeCurveStartsLater("double knock-out " + option +
+                                                          " between 80 and 120, Suo and Wang's engine, in " +
+                                                          std::to_string(days) + " days",
+                                                      laterDoubleBarrierPricer<SuoWangDoubleBarrierEngine>(
+                                                          DoubleBarrier::KnockOut, 80.0, 120.0, type, strike, days),
+                                                      vol);
             }
         }
         // A double one-touch touched at the spot pays at once, discounted from the expiry: the day before the
@@ -3525,6 +3610,124 @@ BOOST_AUTO_TEST_CASE(testEnginesOnStructuresThatStartBeforeTheRiskFreeCurve)
                 return option.NPV();
             },
             0.20);
+        // The Hull-White hybrid's short rate runs from the risk-free curve's reference date, as the curve does: an
+        // option exercised on that date or before it takes no rate variance, and prices as AnalyticEuropeanEngine
+        // prices it (#615).
+        for (Integer days : {2, 1})
+        {
+            BOOST_TEST_CONTEXT("Hull-White hybrid's " << option << " at 100, in " << days << " days")
+            {
+                try
+                {
+                    const ClockProcess process = laterRiskFreeProcess(0.20);
+                    VanillaOption o(clockPayoff(type, 100.0), clockExercise(days));
+                    o.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+                    const Real european = o.NPV();
+                    o.setPricingEngine(ext::make_shared<AnalyticBSMHullWhiteEngine>(
+                        0.3, process, ext::make_shared<HullWhite>(process->riskFreeRate(), 0.1, 0.01)));
+                    BOOST_CHECK_EQUAL(o.NPV(), european);
+                }
+                catch (std::exception& e)
+                {
+                    BOOST_ERROR(e.what());
+                }
+            }
+        }
+        // AnalyticEuropeanEngine on a discount curve of its own reads that curve from its reference date too.
+        const Integer discounted[][3] = {{1, 2, 2}, {1, 2, 3}, {2, 2, 3}, {3, 5, 5}};
+        for (const auto& row : discounted)
+        {
+            const Integer days = row[0], gap = row[1], discountStart = row[2];
+            checkWhereTheRiskFreeCurveStartsLater(
+                "European " + option + " at 100 on a discount curve at 4 % from " + std::to_string(discountStart) +
+                    " days on, AnalyticEuropeanEngine, in " + std::to_string(days) + " days",
+                [=](const ClockProcess& process)
+                {
+                    const Date today = Settings::instance().evaluationDate();
+                    VanillaOption o(clockPayoff(type, 100.0), clockExercise(days));
+                    o.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(
+                        process, Handle<YieldTermStructure>(ext::make_shared<FlatForward>(
+                                     today + discountStart, 0.04, Actual365Fixed(), Continuous))));
+                    return o.NPV();
+                },
+                0.20, 1.0e-12, gap);
+        }
+        // The holder-extensible option exercised before the risk-free curve starts and extended to 30 days on; and
+        // both extensible options with both dates before it, where the risk-free curve starts 400 days on.
+        const Integer extended[][2] = {{1, 2}, {3, 5}, {1, 400}};
+        for (const auto& row : extended)
+        {
+            const Integer days = row[0], gap = row[1];
+            checkWhereTheRiskFreeCurveStartsLater(
+                "holder-extensible " + option + " at 100, to 30 days at 105 for 1, in " + std::to_string(days) +
+                    " days",
+                [=](const ClockProcess& process)
+                {
+                    const Date today = Settings::instance().evaluationDate();
+                    HolderExtensibleOption o(type, 1.0, today + 30, 105.0, clockPayoff(type, 100.0),
+                                             clockExercise(days));
+                    o.setPricingEngine(ext::make_shared<AnalyticHolderExtensibleOptionEngine>(process));
+                    return o.NPV();
+                },
+                0.20, 1.0e-12, gap);
+        }
+        for (const auto& [name, price] : laterByDatePricers(type, 1))
+        {
+            if (name.find("writer-extensible") != std::string::npos)
+                checkWhereTheRiskFreeCurveStartsLater(name + ", in 1 day", price, 0.20, 1.0e-12, 400);
+        }
+        // No risk-free rate runs before the risk-free curve starts, so the day before it an option's rho to that curve
+        // is 0, as its central difference is.  Barone-Adesi and Whaley's and Ju's engines give a rho to an American
+        // put alone, which they price as a European one there, with no rate to its exercise.
+        {
+            const ClockProcess process = laterRiskFreeProcess(0.20);
+            const Date today = Settings::instance().evaluationDate();
+            const auto checkNoRho = [](const std::string& name, const auto& payoff, const auto& exercise,
+                                       const ext::shared_ptr<PricingEngine>& engine)
+            {
+                BOOST_TEST_CONTEXT(name)
+                {
+                    try
+                    {
+                        VanillaOption o(payoff, exercise);
+                        o.setPricingEngine(engine);
+                        BOOST_CHECK_EQUAL(o.rho(), 0.0);
+                    }
+                    catch (std::exception& e)
+                    {
+                        BOOST_ERROR(e.what());
+                    }
+                }
+            };
+            const auto american = ext::make_shared<AmericanExercise>(today, today + 1);
+            checkNoRho("European " + option + " at 100, AnalyticEuropeanEngine, in 1 day", clockPayoff(type, 100.0),
+                       clockExercise(1), ext::make_shared<AnalyticEuropeanEngine>(process));
+            checkNoRho("digital American " + option + " paying 10 at the hit, in 1 day",
+                       ext::make_shared<CashOrNothingPayoff>(type, type == Option::Call ? 105.0 : 95.0, 10.0), american,
+                       ext::make_shared<AnalyticDigitalAmericanEngine>(process));
+            if (type == Option::Put)
+            {
+                checkNoRho("American put at 100, Barone-Adesi and Whaley's engine, in 1 day", clockPayoff(type, 100.0),
+                           american, ext::make_shared<BaroneAdesiWhaleyApproximationEngine>(process));
+                checkNoRho("American put at 100, Ju's engine, in 1 day", clockPayoff(type, 100.0), american,
+                           ext::make_shared<JuQuadraticApproximationEngine>(process));
+            }
+        }
+        // The European Margrabe engine takes the option's time on the clock too, which only its theta reads, so its
+        // theta is the same on both markets.
+        if (type == Option::Call)
+        {
+            for (Integer days : {1, 2, 365})
+                checkWhereTheRiskFreeCurveStartsLater(
+                    "theta of the European Margrabe exchange at the money, in " + std::to_string(days) + " days",
+                    [=](const ClockProcess& process)
+                    {
+                        MargrabeOption o(1, 1, clockExercise(days));
+                        o.setPricingEngine(ext::make_shared<AnalyticEuropeanMargrabeEngine>(process, process, 0.5));
+                        return o.theta();
+                    },
+                    0.20);
+        }
     }
     // On the two markets the trees take the same rate, dividend yield and variance in each step, but they take their
     // drift from the process's forward rates, which a curve gives over a ten-thousandth of a year, to 5e-11
@@ -3639,8 +3842,8 @@ BOOST_AUTO_TEST_CASE(testEnginesRefuseADateBeforeEveryStructureStarts)
 
     // Every structure starts two days on, and the option is exercised tomorrow.  The engines that time the option from
     // the earliest of the structures' reference dates read none of a structure before its reference date, and would
-    // price it on no rate, no dividend and no variance: they refuse it through the clock's helpers (#557), as most did
-    // before, reading the risk-free curve there.
+    // price it on no rate, no dividend and no variance: they refuse it through the clock's helpers (#557, #615), as
+    // most did before, reading the risk-free curve by date there.
     Settings::instance().evaluationDate() = Date(10, November, 2026);
     const Date today = Settings::instance().evaluationDate();
     const ClockProcess process = ext::make_shared<GeneralizedBlackScholesProcess>(
@@ -3726,6 +3929,33 @@ BOOST_AUTO_TEST_CASE(testEnginesRefuseADateBeforeEveryStructureStarts)
                  p, p, Handle<Quote>(ext::make_shared<SimpleQuote>(0.5))));
              return option.NPV();
          }},
+        {"fair variance of a swap to tomorrow, from options struck 5 apart",
+         [=](const ClockProcess& p)
+         {
+             std::vector<Real> calls, puts;
+             for (Real k = 100.0; k <= 150.0; k += 5.0)
+                 calls.push_back(k);
+             for (Real k = 100.0; k >= 50.0; k -= 5.0)
+                 puts.push_back(k);
+             VarianceSwap swap(Position::Long, 0.04, 50000.0, today, today + 1);
+             swap.setPricingEngine(ext::make_shared<ReplicatingVarianceSwapEngine>(p, 5.0, calls, puts));
+             return swap.variance();
+         }},
+        {"European call at 100, FFTVanillaEngine",
+         [](const ClockProcess& p)
+         {
+             VanillaOption option(clockPayoff(Option::Call, 100.0), clockExercise(1));
+             option.setPricingEngine(ext::make_shared<FFTVanillaEngine>(p));
+             return option.NPV();
+         }},
+        {"soft down-and-out call at 100 between 85 and 95",
+         [](const ClockProcess& p)
+         {
+             SoftBarrierOption option(Barrier::DownOut, 85.0, 95.0, clockPayoff(Option::Call, 100.0),
+                                      clockExercise(1));
+             option.setPricingEngine(ext::make_shared<AnalyticSoftBarrierEngine>(p));
+             return option.NPV();
+         }},
         {"convertible zero-coupon bond maturing tomorrow, 201 steps", [=](const ClockProcess& p)
          {
              const Date maturity = today + 1;
@@ -3745,9 +3975,40 @@ BOOST_AUTO_TEST_CASE(testEnginesRefuseADateBeforeEveryStructureStarts)
                                   ExpectedErrorMessage("before the structures' reference dates"));
         }
     }
-    // Levy's engine refuses it with the averaging's start, the variance swap's options refuse it before the engine
-    // reads the clock, and the binomial vanilla engine, which takes the tree's maturity from the clock's start itself,
-    // refuses it at the tree's first step.
+    // The engines that read the risk-free curve through the clock's helpers since #615 refuse it there too, but
+    // Bjerksund and Stensland's American engine, which reads it by date (#575).  The American Margrabe engine reads no
+    // risk-free curve and times the option from the evaluation date (#557): it prices the option on no dividend and
+    // no variance, as the structures give none before they start (#555).
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        auto tomorrow = laterByDatePricers(type, 1);
+        for (const auto& more : {laterDividendPricers(type), laterLookbackPricers(type, 1)})
+            tomorrow.insert(tomorrow.end(), more.begin(), more.end());
+        // the holder-extensible option, which the analytic engines' list prices
+        tomorrow.emplace_back(std::string("holder-extensible ") + (type == Option::Call ? "call" : "put") +
+                                  " at 100, extensible to 105 for 1",
+                              [=](const ClockProcess& p)
+                              {
+                                  HolderExtensibleOption o(type, 1.0, today + 545, 105.0, clockPayoff(type, 100.0),
+                                                           clockExercise(1));
+                                  o.setPricingEngine(ext::make_shared<AnalyticHolderExtensibleOptionEngine>(p));
+                                  return o.NPV();
+                              });
+        for (const auto& [name, price] : tomorrow)
+        {
+            if (name.find("Bjerksund and Stensland's engine") != std::string::npos ||
+                name.find("American Margrabe") != std::string::npos)
+                continue;
+            BOOST_TEST_CONTEXT(name)
+            {
+                BOOST_CHECK_EXCEPTION(price(process), Error,
+                                      ExpectedErrorMessage("before the structures' reference dates"));
+            }
+        }
+    }
+    // Levy's engine refuses it with the averaging's start, the cash dividend engine before it reads the clock, as it
+    // takes its dividends from the risk-free curve's reference date (#616), and the binomial vanilla engine, which
+    // takes the tree's maturity from the clock's start itself, refuses it at the tree's first step.
     struct OtherRefusal
     {
         std::string name, message;
@@ -3764,17 +4025,14 @@ BOOST_AUTO_TEST_CASE(testEnginesRefuseADateBeforeEveryStructureStarts)
                  p, Handle<Quote>(ext::make_shared<SimpleQuote>(100.0))));
              return option.NPV();
          }},
-        {"fair variance of a swap to tomorrow, from options struck 5 apart", "negative time",
+        {"European call at 100 with 2 in 182 days, CashDividendEuropeanEngine",
+         "before the risk-free curve's reference date",
          [=](const ClockProcess& p)
          {
-             std::vector<Real> calls, puts;
-             for (Real k = 100.0; k <= 150.0; k += 5.0)
-                 calls.push_back(k);
-             for (Real k = 100.0; k >= 50.0; k -= 5.0)
-                 puts.push_back(k);
-             VarianceSwap swap(Position::Long, 0.04, 50000.0, today, today + 1);
-             swap.setPricingEngine(ext::make_shared<ReplicatingVarianceSwapEngine>(p, 5.0, calls, puts));
-             return swap.variance();
+             VanillaOption option(clockPayoff(Option::Call, 100.0), clockExercise(1));
+             option.setPricingEngine(
+                 ext::make_shared<CashDividendEuropeanEngine>(p, DividendVector({today + 182}, {2.0})));
+             return option.NPV();
          }},
         {"European call at 100, 101 steps of Cox, Ross and Rubinstein's tree", "negative time",
          [](const ClockProcess& p)

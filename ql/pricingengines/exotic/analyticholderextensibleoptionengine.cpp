@@ -194,8 +194,8 @@ namespace QuantLib
         return payoff->strike();
     }
 
-    // The volatility and the dividend curve are read where their own day counters put each date, from the risk-free
-    // curve's reference date, as the risk-free curve is (#468).
+    // The volatility and the dividend curve are read where their own day counters put each date, each from its own
+    // reference date, with none of it before it starts (#468, #518, #555).
     Real AnalyticHolderExtensibleOptionEngine::variance(const Date& d) const
     {
         return detail::blackVarianceOnClock(process_->blackVolatility(), d, strike());
@@ -206,9 +206,11 @@ namespace QuantLib
         return detail::discountOnClock(process_->dividendYield(), d);
     }
 
+    // the risk-free curve from its reference date, with no rate before it starts, and a date before every structure
+    // starts refused (#615)
     DiscountFactor AnalyticHolderExtensibleOptionEngine::riskFreeDiscount(const Date& d) const
     {
-        return process_->riskFreeRate()->discount(process_->time(d));
+        return detail::riskFreeDiscountOnClock(*process_, d);
     }
 
 }
