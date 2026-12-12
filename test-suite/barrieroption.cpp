@@ -1872,7 +1872,7 @@ BOOST_AUTO_TEST_CASE(testPerturbativeEngineAtLowVolatility)
     {
         option.setPricingEngine(ext::make_shared<PerturbativeBarrierOptionEngine>(process, order));
         BOOST_CHECK_EXCEPTION(option.NPV(), Error,
-                              ExpectedErrorMessage("needs variance from the risk-free curve's reference date to the "
+                              ExpectedErrorMessage("needs variance from the structures' earliest reference date to the "
                                                    "expiry"));
     }
 }

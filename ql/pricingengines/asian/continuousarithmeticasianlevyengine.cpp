@@ -129,18 +129,24 @@ namespace QuantLib
         // original time to maturity
         Date maturity = arguments_.exercise->lastDate();
         Time T = rfdc.yearFraction(startDate, arguments_.exercise->lastDate());
-        // remaining time to maturity
-        Time T2 = rfdc.yearFraction(process_->riskFreeRate()->referenceDate(), arguments_.exercise->lastDate());
+        // Remaining time to maturity, from the clock's start, where the structures start (#557), or from the
+        // averaging's start where that is later: an averaging that starts after the clock's start is a forward start,
+        // which the formula doesn't take, and what ran before it is spread over the averaging.
+        const Date now = std::max(detail::clockStart(*process_), startDate);
+        QL_REQUIRE(maturity >= now, "exercise date (" << maturity
+                                                      << ") before the averaging's start or the structures' (" << now
+                                                      << ")");
+        Time T2 = rfdc.yearFraction(now, arguments_.exercise->lastDate());
 
         Real strike = payoff->strike();
 
-        // The volatility and the dividend yield per year of T2's day counter, the risk-free curve's (#468), each read
-        // to the expiry from its own reference date, with none of it before (#518).
+        // The rates and the volatility per year of T2's day counter, the risk-free curve's (#468), each read to the
+        // expiry from its own reference date, with none of it before (#518).
         Volatility volatility = detail::blackVolOnClock(process_->blackVolatility(), maturity, strike, T2);
 
         CumulativeNormalDistribution N;
 
-        Rate riskFreeRate = process_->riskFreeRate()->zeroRate(maturity, rfdc, Continuous, NoFrequency);
+        Rate riskFreeRate = detail::zeroRateOnClock(process_->riskFreeRate(), maturity, T2);
         Rate dividendYield = detail::zeroRateOnClock(process_->dividendYield(), maturity, T2);
         Real b = riskFreeRate - dividendYield;
 

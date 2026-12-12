@@ -56,8 +56,10 @@ namespace QuantLib
 
         Date today = Settings::instance().evaluationDate();
 
+        // The span the flat process below runs its rates and its variance over, from the evaluation date, so that its
+        // discounts and variance to the exercise date are the ones read below (#557).
         DayCounter rfdc = process1_->riskFreeRate()->dayCounter();
-        Time t = rfdc.yearFraction(process1_->riskFreeRate()->referenceDate(), arguments_.exercise->lastDate());
+        Time t = rfdc.yearFraction(today, arguments_.exercise->lastDate());
 
         Real s1 = process1_->stateVariable()->value();
         Real s2 = process2_->stateVariable()->value();

@@ -172,13 +172,13 @@ namespace QuantLib
         return payoff->strike();
     }
 
-    // The volatility and the dividend yield are per year of the risk-free curve's day counter, as riskFreeRate() is,
-    // so that mu() takes the three on one clock (#469); each read to the exercise date from its own reference date, as
-    // the variance and the dividend discount are, with none of it before (#518).
+    // The volatility and the rates are per year of the risk-free curve's day counter from the clock's start, where the
+    // structures start (#557), so that mu() takes the three on one clock (#469); each read to the exercise date from
+    // its own reference date, as the variance and the discounts are, with none of it before (#518).
     Volatility AnalyticBarrierEngine::volatility() const
     {
         const Date& d = arguments_.exercise->lastDate();
-        return detail::blackVolOnClock(process_->blackVolatility(), d, strike(), process_->time(d));
+        return detail::blackVolOnClock(process_->blackVolatility(), d, strike(), detail::clockTime(*process_, d));
     }
 
     Real AnalyticBarrierEngine::stdDeviation() const
@@ -199,19 +199,19 @@ namespace QuantLib
 
     Rate AnalyticBarrierEngine::riskFreeRate() const
     {
-        return process_->riskFreeRate()->zeroRate(arguments_.exercise->lastDate(),
-                                                  process_->riskFreeRate()->dayCounter(), Continuous, NoFrequency);
+        const Date& d = arguments_.exercise->lastDate();
+        return detail::zeroRateOnClock(process_->riskFreeRate(), d, detail::clockTime(*process_, d));
     }
 
     DiscountFactor AnalyticBarrierEngine::riskFreeDiscount() const
     {
-        return process_->riskFreeRate()->discount(arguments_.exercise->lastDate());
+        return detail::riskFreeDiscountOnClock(*process_, arguments_.exercise->lastDate());
     }
 
     Rate AnalyticBarrierEngine::dividendYield() const
     {
         const Date& d = arguments_.exercise->lastDate();
-        return detail::zeroRateOnClock(process_->dividendYield(), d, process_->time(d));
+        return detail::zeroRateOnClock(process_->dividendYield(), d, detail::clockTime(*process_, d));
     }
 
     DiscountFactor AnalyticBarrierEngine::dividendDiscount() const

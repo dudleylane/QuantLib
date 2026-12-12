@@ -213,13 +213,15 @@ namespace QuantLib
         return payoff->strike();
     }
 
+    // From the clock's start, where the structures start, so that what a dividend curve or a volatility that starts
+    // before the risk-free curve runs before it is counted where it runs (#557).
     Time AnalyticDoubleBarrierEngine::residualTime() const
     {
-        return process_->time(arguments_.exercise->lastDate());
+        return detail::clockTime(*process_, arguments_.exercise->lastDate());
     }
 
-    // The volatility and the dividend curve are read where their own day counters put the exercise date, and per
-    // year of residualTime()'s, the risk-free curve's (#468).
+    // The volatility and the curves are read where their own day counters put the exercise date, and per year of
+    // residualTime()'s, the risk-free curve's (#468), with none of each before its reference date (#518).
     Volatility AnalyticDoubleBarrierEngine::volatility() const
     {
         return detail::blackVolOnClock(process_->blackVolatility(), arguments_.exercise->lastDate(), strike(),
@@ -248,12 +250,12 @@ namespace QuantLib
 
     Rate AnalyticDoubleBarrierEngine::riskFreeRate() const
     {
-        return process_->riskFreeRate()->zeroRate(residualTime(), Continuous, NoFrequency);
+        return detail::zeroRateOnClock(process_->riskFreeRate(), arguments_.exercise->lastDate(), residualTime());
     }
 
     DiscountFactor AnalyticDoubleBarrierEngine::riskFreeDiscount() const
     {
-        return process_->riskFreeRate()->discount(residualTime());
+        return detail::riskFreeDiscountOnClock(*process_, arguments_.exercise->lastDate());
     }
 
     Rate AnalyticDoubleBarrierEngine::dividendYield() const

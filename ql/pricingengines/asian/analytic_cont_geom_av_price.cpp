@@ -57,30 +57,27 @@ namespace QuantLib
         // Each structure is read to the exercise from its own reference date, with none of it before (#518): t_q and
         // t_v are the dividend curve's and the volatility's own times of the exercise, and the volatility is the one
         // over t_v.
+        const Handle<YieldTermStructure>& riskFree = process_->riskFreeRate();
         const Handle<YieldTermStructure>& dividends = process_->dividendYield();
         const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
-        const Date& riskFreeReference = process_->riskFreeRate()->referenceDate();
+        const Time t_r = detail::ownTime(**riskFree, exercise);
         const Time t_q = detail::ownTime(**dividends, exercise);
         const Time t_v = detail::ownTime(**vol, exercise);
         Volatility volatility = detail::blackVolOnClock(vol, exercise, payoff->strike(), t_v);
         Real variance = detail::blackVarianceOnClock(vol, exercise, payoff->strike());
-        DiscountFactor riskFreeDiscount = process_->riskFreeRate()->discount(exercise);
+        DiscountFactor riskFreeDiscount = detail::riskFreeDiscountOnClock(*process_, exercise);
 
-        DayCounter rfdc = process_->riskFreeRate()->dayCounter();
         DayCounter divdc = dividends->dayCounter();
 
-        // The three rates per year of s_q, the dividend curve's day counter's time of the span from the risk-free
-        // curve's reference date, as the dividend yield is (#519): s_q is t_q where the dividend curve starts with the
-        // risk-free curve.
-        const Time s_q = divdc.yearFraction(riskFreeReference, exercise);
-        const Time t_r = rfdc.yearFraction(riskFreeReference, exercise);
+        // The three rates per year of s_q, the dividend curve's day counter's time of the span from the clock's start,
+        // where the structures start (#557), as the dividend yield is (#519): s_q is t_q where the dividend curve
+        // starts there.
+        const Time s_q = divdc.yearFraction(detail::clockStart(*process_), exercise);
         const Real perDividendYearOfRate = detail::perYearOf(t_r, s_q);
         const Real perDividendYearOfVariance = detail::perYearOf(t_v, s_q);
-        Spread dividendYield =
-            0.5 * (process_->riskFreeRate()->zeroRate(exercise, rfdc, Continuous, NoFrequency).rate() *
-                       perDividendYearOfRate +
-                   detail::zeroRateOnClock(dividends, exercise, s_q) +
-                   volatility * volatility * perDividendYearOfVariance / 6.0);
+        Spread dividendYield = 0.5 * (detail::zeroRateOnClock(riskFree, exercise, s_q) +
+                                      detail::zeroRateOnClock(dividends, exercise, s_q) +
+                                      volatility * volatility * perDividendYearOfVariance / 6.0);
 
         DiscountFactor dividendDiscount = std::exp(-dividendYield * s_q);
 

@@ -86,12 +86,15 @@ namespace QuantLib
         Real s0 = process_->x0();
         QL_REQUIRE(s0 > 0.0, "negative or null underlying");
         Date maturityDate = arguments_.exercise->lastDate();
-        Date referenceDate = process_->riskFreeRate()->referenceDate();
-        Rate riskFreeRate = process_->riskFreeRate()->zeroRate(maturityDate, rfdc, Continuous, NoFrequency);
-        // The dividend yield and the volatility to the expiry per year of the risk-free curve's day counter, so that
-        // the flat process, the tree and the lattice run on one clock (#520): each read to the expiry from its own
-        // reference date, with none of it before (#518), and taken per year of the span on the risk-free one.
-        const Time span = rfdc.yearFraction(referenceDate, maturityDate);
+        // From the clock's start, where the structures start, so that what a dividend curve or a volatility that
+        // starts before the risk-free curve runs before it is counted where it runs, with no risk-free rate before the
+        // risk-free curve's reference date (#557).
+        Date referenceDate = detail::clockStart(*process_);
+        // The rates and the volatility to the expiry per year of the risk-free curve's day counter, so that the flat
+        // process, the tree and the lattice run on one clock (#520): each read to the expiry from its own reference
+        // date, with none of it before (#518), and taken per year of the span on the risk-free one.
+        const Time span = detail::clockTime(*process_, maturityDate);
+        Rate riskFreeRate = detail::zeroRateOnClock(process_->riskFreeRate(), maturityDate, span);
         Rate q = detail::zeroRateOnClock(process_->dividendYield(), maturityDate, span);
         Volatility v = detail::blackVolOnClock(process_->blackVolatility(), maturityDate, s0, span);
 
@@ -100,7 +103,7 @@ namespace QuantLib
         for (i = 0; i < dividends_.size(); i++)
         {
             if (dividends_[i]->date() >= referenceDate)
-                s0 -= dividends_[i]->amount() * process_->riskFreeRate()->discount(dividends_[i]->date());
+                s0 -= dividends_[i]->amount() * detail::riskFreeDiscountOnClock(*process_, dividends_[i]->date());
         }
         QL_REQUIRE(s0 > 0.0, "negative value after subtracting dividends");
 
@@ -109,7 +112,7 @@ namespace QuantLib
         // stock above and isn't added back, since the stock has gone ex by then.
         if (arguments_.settlementDate > referenceDate)
             s0 *= detail::discountOnClock(process_->dividendYield(), arguments_.settlementDate) /
-                  process_->riskFreeRate()->discount(arguments_.settlementDate);
+                  detail::riskFreeDiscountOnClock(*process_, arguments_.settlementDate);
 
         // binomial trees with constant coefficient
         Handle<Quote> underlying(ext::shared_ptr<Quote>(new SimpleQuote(s0)));

@@ -375,11 +375,11 @@ namespace QuantLib
                 {
                     // knocked in, pays at expiry
                     const Date& expiry = arguments_.exercise->lastDate();
-                    results_.value = payoff->cashPayoff() * process_->riskFreeRate()->discount(expiry);
+                    results_.value = payoff->cashPayoff() * detail::riskFreeDiscountOnClock(*process_, expiry);
                     results_.delta = 0;
                     results_.gamma = 0;
                     results_.vega = 0;
-                    results_.rho = -process_->time(expiry) * results_.value;
+                    results_.rho = -detail::ownTime(**process_->riskFreeRate(), expiry) * results_.value;
                     return;
                 }
                 break;
@@ -431,11 +431,14 @@ namespace QuantLib
                 break;
         }
 
-        Time residualTime = process_->time(arguments_.exercise->lastDate());
+        // From the clock's start, where the structures start, so that what a dividend curve or a volatility that
+        // starts before the risk-free curve runs before it is counted where it runs (#557).
+        Time residualTime = detail::clockTime(*process_, arguments_.exercise->lastDate());
         QL_REQUIRE(residualTime > 0.0, "expiration time must be > 0");
         QL_REQUIRE(variance >= 0.0, "negative variance not allowed");
         Real cash = payoff->cashPayoff();
-        Rate r = process_->riskFreeRate()->zeroRate(residualTime, Continuous, NoFrequency);
+        // the risk-free rate from its own reference date, none before it, per year of residualTime
+        Rate r = detail::zeroRateOnClock(process_->riskFreeRate(), arguments_.exercise->lastDate(), residualTime);
         // The dividend yield where the dividend curve's day counter puts the expiry, per year of residualTime (#519).
         Rate q = detail::zeroRateOnClock(process_->dividendYield(), arguments_.exercise->lastDate(), residualTime);
         Real x = std::log(spot / barrier_lo);
@@ -447,7 +450,7 @@ namespace QuantLib
             case DoubleBarrier::KnockOut:
             case DoubleBarrier::KnockIn:
             {
-                DiscountFactor discount = process_->riskFreeRate()->discount(arguments_.exercise->lastDate());
+                DiscountFactor discount = detail::riskFreeDiscountOnClock(*process_, arguments_.exercise->lastDate());
                 QL_REQUIRE(discount > 0.0, "positive discount required");
                 Real noTouch = detail::doubleBarrierNoTouchProbability(spot, barrier_lo, barrier_hi, r - q,
                                                                        residualTime, variance);
@@ -492,7 +495,8 @@ namespace QuantLib
                             binaryLowerHitAtZeroVariance(outDistance, reflected ? r - q : q - r, r, residualTime) :
                             std::max(binaryLowerHit(outDistance, Z, reflected ? mu : -mu, r, residualTime, variance),
                                      0.0);
-                    const DiscountFactor discount = process_->riskFreeRate()->discount(arguments_.exercise->lastDate());
+                    const DiscountFactor discount =
+                        detail::riskFreeDiscountOnClock(*process_, arguments_.exercise->lastDate());
                     const Real noTouch = detail::doubleBarrierNoTouchProbability(spot, barrier_lo, barrier_hi, r - q,
                                                                                  residualTime, variance);
                     results_.value += arguments_.rebate * atTouch + arguments_.rebate * discount * noTouch;

@@ -138,12 +138,14 @@ namespace QuantLib
         Calendar volcal = process_->blackVolatility()->calendar();
 
         Date maturityDate = arguments_.exercise->lastDate();
-        Date referenceDate = process_->riskFreeRate()->referenceDate();
+        // The tree runs from the clock's start, where the structures start, so that what a dividend curve or a
+        // volatility that starts before the risk-free curve runs before it is counted where it runs (#557).
+        const Date referenceDate = detail::clockStart(*process_);
         Time maturity = rfdc.yearFraction(referenceDate, maturityDate);
-        Rate r = process_->riskFreeRate()->zeroRate(maturityDate, rfdc, Continuous, NoFrequency);
-        // The dividend yield and the volatility to the expiry per year of the risk-free curve's day counter, so that
-        // the flat process, and so the tree, runs on one clock (#520): each read to the expiry from its own reference
-        // date, with none of it before (#518), and taken per year of the span on the risk-free one.
+        // The rates and the volatility to the expiry per year of the risk-free curve's day counter, so that the flat
+        // process, and so the tree, runs on one clock (#520): each read to the expiry from its own reference date,
+        // with none of it before (#518), and taken per year of the span on the risk-free one.
+        Rate r = detail::zeroRateOnClock(process_->riskFreeRate(), maturityDate, maturity);
         Rate q = detail::zeroRateOnClock(process_->dividendYield(), maturityDate, maturity);
         Volatility v = detail::blackVolOnClock(process_->blackVolatility(), maturityDate, s0, maturity);
 
@@ -197,7 +199,8 @@ namespace QuantLib
 
         ext::shared_ptr<BlackScholesLattice<T>> lattice(new BlackScholesLattice<T>(tree, r, maturity, steps));
 
-        D option(arguments_, *process_, grid);
+        // the exercise dates timed on the tree's clock
+        D option(arguments_, *bs, grid);
         option.initialize(lattice, maturity);
 
         // Partial derivatives calculated from various points in the

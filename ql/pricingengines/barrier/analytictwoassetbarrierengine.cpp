@@ -54,8 +54,8 @@ namespace QuantLib
         Barrier::Type barrierType = arguments_.barrierType;
 
         Time T = residualTime();
-        // Each structure where its own day counter puts the expiry; times are the first process's risk-free curve's,
-        // and the rates and volatilities below are per year of it (#519).
+        // Each structure where its own day counter puts the expiry; times are the first process's from its clock's
+        // start, where its structures start (#557), and the rates and volatilities below are per year of it (#519).
         const Date& expiry = arguments_.exercise->lastDate();
         if (detail::blackVarianceOnClock(process2_->blackVolatility(), expiry, payoff->strike()) < QL_EPSILON)
         {
@@ -134,7 +134,7 @@ namespace QuantLib
 
     Time AnalyticTwoAssetBarrierEngine::residualTime() const
     {
-        return process1_->time(arguments_.exercise->lastDate());
+        return detail::clockTime(*process1_, arguments_.exercise->lastDate());
     }
 
     Volatility AnalyticTwoAssetBarrierEngine::volatility1() const
@@ -161,7 +161,7 @@ namespace QuantLib
 
     Rate AnalyticTwoAssetBarrierEngine::riskFreeRate() const
     {
-        return process1_->riskFreeRate()->zeroRate(residualTime(), Continuous, NoFrequency);
+        return detail::zeroRateOnClock(process1_->riskFreeRate(), arguments_.exercise->lastDate(), residualTime());
     }
 
 
