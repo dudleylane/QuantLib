@@ -116,8 +116,6 @@ namespace QuantLib
         // At least one must be specified.
         Date startDate = (arguments_.startDate != Date()) ? arguments_.startDate : startDate_;
         QL_REQUIRE(startDate != Date(), "start date not provided");
-        QL_REQUIRE(startDate <= process_->riskFreeRate()->referenceDate(),
-                   "start date must be earlier than or equal to reference date");
 
         DayCounter rfdc = process_->riskFreeRate()->dayCounter();
         Real spot = process_->stateVariable()->value();
@@ -130,9 +128,9 @@ namespace QuantLib
         Date maturity = arguments_.exercise->lastDate();
         Time T = rfdc.yearFraction(startDate, arguments_.exercise->lastDate());
         // Remaining time to maturity, from the clock's start, where the structures start (#557), or from the
-        // averaging's start where that is later: an averaging that starts after the clock's start is a forward start,
-        // which the formula doesn't take, and what ran before it is spread over the averaging.
-        const Date now = std::max(detail::clockStart(*process_), startDate);
+        // averaging's start where that is later, a forward start, priced below.
+        const Date clockStart = detail::clockStart(*process_);
+        const Date now = std::max(clockStart, startDate);
         QL_REQUIRE(maturity >= now, "exercise date (" << maturity
                                                       << ") before the averaging's start or the structures' (" << now
                                                       << ")");
@@ -147,10 +145,53 @@ namespace QuantLib
         {
             const DiscountFactor riskFreeDiscount = detail::riskFreeDiscountOnClock(*process_, maturity);
             const DiscountFactor dividendDiscount = detail::discountOnClock(process_->dividendYield(), maturity);
+            const Real forward = spot * dividendDiscount / riskFreeDiscount;
+            // With a strike at or below 0 the payoff is sure, as where the fixings so far cover the strike, below, and
+            // Black's formula refuses one below 0 (#614).
+            if (strike <= 0.0)
+            {
+                results_.value = std::max(Real(payoff->optionType()) * (forward - strike), 0.0) * riskFreeDiscount;
+                return;
+            }
             const Real variance = detail::blackVarianceOnClock(process_->blackVolatility(), maturity, strike);
-            results_.value = BlackCalculator(payoff->optionType(), strike, spot * dividendDiscount / riskFreeDiscount,
-                                             std::sqrt(variance), riskFreeDiscount)
-                                 .value();
+            results_.value =
+                BlackCalculator(payoff->optionType(), strike, forward, std::sqrt(variance), riskFreeDiscount).value();
+            return;
+        }
+
+        // An averaging that starts after the clock's start is a forward start (#614). Given the spot at its start, the
+        // average is Levy's over its own span, on the carry and the variance each structure runs from the start to the
+        // expiry, flat over the averaging, as Levy's formula takes them (#619). That spot's mean is the forward to the
+        // start and its log-variance the variance to it, so the average's mean is that forward times Levy's factor,
+        // and the variance to the start adds to its log-variance whole. Levy's formula on each structure's totals to
+        // the expiry, which the engine had taken there, averaged that variance down with the rest and counted the
+        // carry to the start only in part.
+        if (startDate > clockStart)
+        {
+            const DiscountFactor riskFreeToStart = detail::riskFreeDiscountOnClock(*process_, startDate);
+            const DiscountFactor dividendToStart = detail::discountOnClock(process_->dividendYield(), startDate);
+            const DiscountFactor riskFreeDiscount = detail::riskFreeDiscountOnClock(*process_, maturity);
+            const DiscountFactor dividendDiscount = detail::discountOnClock(process_->dividendYield(), maturity);
+            const Real carry = std::log(dividendDiscount / dividendToStart * (riskFreeToStart / riskFreeDiscount));
+            const Real meanFactor = expm1OverX(carry);
+            const Real mean = spot * dividendToStart / riskFreeToStart * meanFactor;
+            // With a strike at or below 0 the payoff is sure, as above, and needs no variance.
+            if (strike <= 0.0)
+            {
+                results_.value = std::max(Real(payoff->optionType()) * (mean - strike), 0.0) * riskFreeDiscount;
+                return;
+            }
+            const Real varianceToStart = detail::blackVarianceOnClock(process_->blackVolatility(), startDate, strike);
+            Real varianceToExpiry = detail::blackVarianceOnClock(process_->blackVolatility(), maturity, strike);
+            // A variance that falls over the averaging would be an arbitrage; one that falls by rounding isn't.
+            QL_REQUIRE(varianceToExpiry >= varianceToStart * (1.0 - 1.0e-12),
+                       "the variance to the exercise ("
+                           << varianceToExpiry << ") is below the one to the averaging's start (" << varianceToStart
+                           << ")");
+            varianceToExpiry = std::max(varianceToExpiry, varianceToStart);
+            const Real variance = levyVariance(carry, varianceToExpiry - varianceToStart);
+            const Real stdDev = std::sqrt(varianceToStart + std::log1p(variance / (meanFactor * meanFactor)));
+            results_.value = BlackCalculator(payoff->optionType(), strike, mean, stdDev, riskFreeDiscount).value();
             return;
         }
 
