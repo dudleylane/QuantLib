@@ -60,10 +60,13 @@ namespace QuantLib
         const Handle<YieldTermStructure> rTS = process_->riskFreeRate();
         const DiscountFactor discount = rTS->discount(exerciseDate);
 
-        // A fixing today is known, but it's the spot itself: it still moves with it.
+        // A fixing today is known, but it's the spot itself: it still moves with it.  Today is the clock's start, where
+        // the structures start, so a fixing on a risk-free curve's later reference date has variance (#557).
         Real spotInAccrued = 0.0;
+        const Date start = detail::clockStart(*process_);
 
-        if (futureFixings > 0 && process_->time(fixingDates.front()) == Time(0))
+        if (futureFixings > 0 && fixingDates.front() >= start &&
+            detail::clockTime(*process_, fixingDates.front()) == Time(0))
         {
             // push today fixing to past fixings
             fixingDates.erase(fixingDates.begin());
@@ -95,7 +98,7 @@ namespace QuantLib
         }
 
         QL_REQUIRE(fixingDates.back() <= exerciseDate, "last fixing date must be before exercise date");
-        QL_REQUIRE(process_->time(fixingDates.front()) >= 0.0, "first fixing date is in the past");
+        QL_REQUIRE(fixingDates.front() >= start, "first fixing date is in the past");
 
         QL_REQUIRE(std::adjacent_find(fixingDates.begin(), fixingDates.end()) == fixingDates.end(),
                    "two fixing dates are the same");

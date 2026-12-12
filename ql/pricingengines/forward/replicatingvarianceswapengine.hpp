@@ -190,7 +190,7 @@ namespace QuantLib
 
         results_.variance = computeReplicatingPortfolio(optionWeigths);
 
-        DiscountFactor riskFreeDiscount = process_->riskFreeRate()->discount(arguments_.maturityDate);
+        DiscountFactor riskFreeDiscount = this->riskFreeDiscount();
         Real multiplier;
         switch (arguments_.position)
         {
@@ -215,29 +215,37 @@ namespace QuantLib
     }
 
 
+    // From the clock's start, where the structures start, so that what a dividend curve or a volatility that starts
+    // before the risk-free curve runs before it is counted where it runs (#557).
     inline Time ReplicatingVarianceSwapEngine::residualTime() const
     {
-        return process_->time(arguments_.maturityDate);
+        return detail::clockTime(*process_, arguments_.maturityDate);
     }
 
 
     inline Time ReplicatingVarianceSwapEngine::varianceTime() const
     {
-        // from the risk-free curve's reference date, as residualTime() (#519)
-        return process_->blackVolatility()->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(),
+        // from the clock's start, as residualTime() (#519)
+        return process_->blackVolatility()->dayCounter().yearFraction(detail::clockStart(*process_),
                                                                       arguments_.maturityDate);
     }
 
 
+    // per year of residualTime(), read over the risk-free curve's own time of the maturity, with no rate before its
+    // reference date
     inline Rate ReplicatingVarianceSwapEngine::riskFreeRate() const
     {
-        return process_->riskFreeRate()->zeroRate(residualTime(), Continuous, NoFrequency, true);
+        const Handle<YieldTermStructure>& riskFree = process_->riskFreeRate();
+        if (arguments_.maturityDate < riskFree->referenceDate())
+            return 0.0;
+        const Time s = detail::ownTime(**riskFree, arguments_.maturityDate);
+        return riskFree->zeroRate(s, Continuous, NoFrequency, true) * detail::perYearOf(s, residualTime());
     }
 
 
     inline DiscountFactor ReplicatingVarianceSwapEngine::riskFreeDiscount() const
     {
-        return process_->riskFreeRate()->discount(residualTime());
+        return detail::riskFreeDiscountOnClock(*process_, arguments_.maturityDate);
     }
 
 }

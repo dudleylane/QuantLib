@@ -16,9 +16,12 @@
  FOR A PARTICULAR PURPOSE.  See the license for more details.
 */
 
+#include <ql/errors.hpp>
 #include <ql/pricingengines/riskfreeclock.hpp>
+#include <ql/processes/blackscholesprocess.hpp>
 #include <ql/termstructures/volatility/equityfx/blackvoltermstructure.hpp>
 #include <ql/termstructures/yieldtermstructure.hpp>
+#include <algorithm>
 #include <cmath>
 
 namespace QuantLib::detail
@@ -73,6 +76,36 @@ namespace QuantLib::detail
         if (d < curve->referenceDate())
             return 1.0;
         return curve->discount(ownTime(**curve, d));
+    }
+
+    Date clockStart(const GeneralizedBlackScholesProcess& process)
+    {
+        return std::min({process.riskFreeRate()->referenceDate(), process.dividendYield()->referenceDate(),
+                         process.blackVolatility()->referenceDate()});
+    }
+
+    namespace
+    {
+        // Before every structure starts the helpers read nothing, which would price there silently: refused, as the
+        // risk-free curve refuses a date before its reference date when an engine reads it by date.
+        Date clockStartOnOrBefore(const GeneralizedBlackScholesProcess& process, const Date& d)
+        {
+            const Date start = clockStart(process);
+            QL_REQUIRE(d >= start, "date (" << d << ") before the structures' reference dates (" << start << ")");
+            return start;
+        }
+    }
+
+    Time clockTime(const GeneralizedBlackScholesProcess& process, const Date& d)
+    {
+        // as process.time(d) computes it, from the clock's start
+        return process.riskFreeRate()->dayCounter().yearFraction(clockStartOnOrBefore(process, d), d);
+    }
+
+    DiscountFactor riskFreeDiscountOnClock(const GeneralizedBlackScholesProcess& process, const Date& d)
+    {
+        clockStartOnOrBefore(process, d);
+        return discountOnClock(process.riskFreeRate(), d);
     }
 
 }

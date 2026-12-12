@@ -67,8 +67,10 @@ namespace QuantLib
         ext::shared_ptr<PlainVanillaPayoff> payoff = ext::dynamic_pointer_cast<PlainVanillaPayoff>(arguments_.payoff);
         QL_REQUIRE(payoff, "non-plain payoff given");
 
-        Date referenceDate = process_->riskFreeRate()->referenceDate();
-        DayCounter rfdc = process_->riskFreeRate()->dayCounter();
+        // The option's clock starts where the structures start: a fixing from there on is still to come, and what a
+        // dividend curve or a volatility that starts before the risk-free curve runs before it is counted where it
+        // runs, with no risk-free rate before the risk-free curve's reference date (#557).
+        const Date referenceDate = detail::clockStart(*process_);
         DayCounter voldc = process_->blackVolatility()->dayCounter();
         std::vector<Time> fixingTimes;
         Size i;
@@ -90,9 +92,9 @@ namespace QuantLib
 
         Time timeSum = std::accumulate(fixingTimes.begin(), fixingTimes.end(), Real(0.0));
 
-        // The fixing times are the volatility's day counter's from the risk-free curve's reference date, so the
-        // volatility and the rates go per year of that clock, each read to the expiry from its own reference date,
-        // with none of it before (#518), and the fixing times onto each curve's clock for its sensitivity (#519).
+        // The fixing times are the volatility's day counter's from the clock's start, so the volatility and the rates
+        // go per year of that clock, each read to the expiry from its own reference date, with none of it before
+        // (#518), and the fixing times onto each curve's clock for its sensitivity (#519).
         Date exDate = arguments_.exercise->lastDate();
         const Time volatilityTime = voldc.yearFraction(referenceDate, exDate);
         const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
@@ -105,15 +107,16 @@ namespace QuantLib
         Real sigG = vola * dsigG_dsig;
         Real dmuG_dsig = -(vola * timeSum) / N;
 
-        const Real riskFreePerVolatilityYear =
-            detail::perYearOf(rfdc.yearFraction(referenceDate, exDate), volatilityTime);
+        // the risk-free curve's own time of the expiry, over which its rate runs
+        const Handle<YieldTermStructure>& riskFree = process_->riskFreeRate();
+        const Time tRho = detail::ownTime(**riskFree, exDate);
+        const Real riskFreePerVolatilityYear = detail::perYearOf(tRho, volatilityTime);
         // the dividend curve's own time of the expiry, over which its rate runs
         const Handle<YieldTermStructure>& dividends = process_->dividendYield();
         const Time tDiv = detail::ownTime(**dividends, exDate);
         const Real dividendPerVolatilityYear = detail::perYearOf(tDiv, volatilityTime);
         Rate dividendRate = detail::zeroRateOnClock(dividends, exDate, volatilityTime);
-        Rate riskFreeRate =
-            process_->riskFreeRate()->zeroRate(exDate, rfdc, Continuous, NoFrequency) * riskFreePerVolatilityYear;
+        Rate riskFreeRate = detail::zeroRateOnClock(riskFree, exDate, volatilityTime);
         Rate nu = riskFreeRate - dividendRate - 0.5 * vola * vola;
 
         Real s = process_->stateVariable()->value();
@@ -123,7 +126,7 @@ namespace QuantLib
         Real muG = pastWeight * runningLog / M + futureWeight * std::log(s) + nu * timeSum / N;
         Real forwardPrice = std::exp(muG + variance / 2.0);
 
-        DiscountFactor riskFreeDiscount = process_->riskFreeRate()->discount(arguments_.exercise->lastDate());
+        DiscountFactor riskFreeDiscount = detail::riskFreeDiscountOnClock(*process_, exDate);
 
         BlackCalculator black(payoff, forwardPrice, std::sqrt(variance), riskFreeDiscount);
 
@@ -154,9 +157,11 @@ namespace QuantLib
         // per unit of the volatility over its own time of the expiry, which vola is per year of the clock's (#518)
         results_.vega *= std::sqrt(detail::perYearOf(detail::ownTime(**vol, exDate), volatilityTime));
 
-        Time tRho = rfdc.yearFraction(process_->riskFreeRate()->referenceDate(), arguments_.exercise->lastDate());
+        // none where the risk-free curve starts on or after the expiry, as its rate then runs over none of the span
         const Time riskFreeTimeSum = timeSum * riskFreePerVolatilityYear;
-        results_.rho = black.rho(tRho) * riskFreeTimeSum / (N * tRho) - (tRho - riskFreeTimeSum / N) * results_.value;
+        results_.rho = tRho > 0.0 ? black.rho(tRho) * riskFreeTimeSum / (N * tRho) -
+                                        (tRho - riskFreeTimeSum / N) * results_.value :
+                                    0.0;
 
         // none where the dividend curve starts on or after the expiry, as its rate then runs over none of the span
         results_.dividendRho =

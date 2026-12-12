@@ -186,11 +186,14 @@ namespace QuantLib
         const Real spot = process_->x0();
         QL_REQUIRE(spot >= 0.0, "negative underlying given");
 
+        // From the clock's start, where the structures start, so that what a dividend curve or a volatility that
+        // starts before the risk-free curve runs before it is counted where it runs, with no risk-free rate before the
+        // risk-free curve's reference date (#557).
         const auto maturity = arguments_.exercise->lastDate();
-        const Time T = process_->time(maturity);
+        const Time T = detail::clockTime(*process_, maturity);
         const Real S = process_->x0();
         const Real K = payoff->strike();
-        const Rate r = -std::log(process_->riskFreeRate()->discount(maturity)) / T;
+        const Rate r = -std::log(detail::riskFreeDiscountOnClock(*process_, maturity)) / T;
         // the dividend curve from its own reference date, with no dividend before it starts (#555)
         const Rate q = -std::log(detail::discountOnClock(process_->dividendYield(), maturity)) / T;
         // per year of T's day counter, the risk-free curve's, as r and q are (#468)

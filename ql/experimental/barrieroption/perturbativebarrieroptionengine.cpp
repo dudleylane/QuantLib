@@ -84,9 +84,7 @@ namespace QuantLib
                         int igm,
                         const std::function<Real(Real, Real)>& integr,
                         const std::function<Real(Real, Real)>& integalpha,
-                        const std::function<Real(Real, Real)>& integs,
-                        const std::function<Real(Real)>& alpha,
-                        const std::function<Real(Real)>& sigmaq)
+                        const std::function<Real(Real, Real)>& integs)
         {
             Real v0 = 0.0, v1 = 0.0, v1p = 0.0, v2p = 0.0, v2pp = 0.0, gm = 0.0;
             int i = 0, j = 0;
@@ -103,7 +101,7 @@ namespace QuantLib
 
             // Every order works in units of variance, and with none to the expiry gm is undefined (#522).
             QL_REQUIRE(integs(taumin, taumax) > 0.0,
-                       "the perturbative engine needs variance from the risk-free curve's reference date to the "
+                       "the perturbative engine needs variance from the structures' earliest reference date to the "
                        "expiry: the volatility has none");
 
             if (igm == 0)
@@ -179,6 +177,14 @@ namespace QuantLib
             if (iord == 0)
                 return v0;
 
+            // Each step takes the drift's departure from gm times half the variance at its average over the step, from
+            // the integrals gm is taken from, so that the departures add up to their integral over the life, 0 where
+            // igm is 1, whatever the drift or the variance does inside a step.  Read at the step's middle and taken for
+            // the whole step, a jump inside a step moved even a put whose barrier is out of reach, whose first- and
+            // second-order terms are 0 (#617).
+            const auto departure = [&](Real a, Real b)
+            { return (integalpha(a, b) - gm * 0.5 * integs(a, b)) / (b - a); };
+
             /*
               !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
               !!                                           !!
@@ -195,11 +201,11 @@ namespace QuantLib
             tt = 0.5 * integs(taumin, taumax);
 
             // Each step's kernels divide by tt - p, half the variance from taumin to the step's middle, so they are
-            // undefined where the volatility has none there, as where it starts after the risk-free curve (#518).  That
+            // undefined where the volatility has none there, as where it starts after another structure (#518).  That
             // variance only grows, so the first step's middle decides.
             QL_REQUIRE(tt - 0.5 * integs(taumin + 0.5 * dt, taumax) > 0.0,
-                       "the perturbative engine's orders 1 and 2 need variance from the risk-free curve's reference "
-                       "date on: the volatility has none over the first 2,000th of the option's life");
+                       "the perturbative engine's orders 1 and 2 need variance from the structures' earliest "
+                       "reference date on: the volatility has none over the first 2,000th of the option's life");
 
             x = log(s0);
             // At low volatility the factor et = exp((1 - gm) x / 2) grows like exp((gm - 1) |x| / 2), as do the
@@ -250,7 +256,7 @@ namespace QuantLib
                 auxnew = hbarr * gm * ccaux;
                 v1p = v1p + auxnew;
 
-                v1 = v1 + (alpha(tmp) - gm * 0.5 * sigmaq(tmp)) * v1p;
+                v1 = v1 + departure(taumin + dt * double(i - 1), i == npoint ? taumax : taumin + dt * double(i)) * v1p;
             }
 
             v1 = exp(disc) * v1 * dt / (dsqpi * 2.0);
@@ -330,10 +336,12 @@ namespace QuantLib
                         v2pp = v2pp + coefficient * caux;
                     }
 
-                    v2p = v2p + (alpha(tmp1) - gm * 0.5 * sigmaq(tmp1)) * v2pp;
+                    v2p = v2p +
+                          departure(tmp + dtp * double(j - 1), j == npoint2 ? taumax : tmp + dtp * double(j)) * v2pp;
                 }
 
-                v2 = v2 + v2p * (alpha(tmp) - gm * 0.5 * sigmaq(tmp)) * dtp;
+                v2 = v2 +
+                     v2p * departure(taumin + dt * double(i - 1), i == npoint ? taumax : taumin + dt * double(i)) * dtp;
             }
 
             v2 = exp(disc) * v2 * dt;
@@ -1521,91 +1529,69 @@ namespace QuantLib
             return (result);
         }
 
-        struct integr_adapter
-        {
-            ext::shared_ptr<YieldTermStructure> r;
-            explicit integr_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process)
-            : r(*(process->riskFreeRate()))
-            {
-            }
-            Real operator()(Real t1, Real t2) const { return r->forwardRate(t1, t2, Continuous) * (t2 - t1); }
-        };
+        // The adapters below take times t on the engine's clock: the risk-free curve's day counter from the clock's
+        // start, the earliest of the structures' reference dates (#557). Each structure is read at k t - c, its own
+        // time of t, and its rates and variances per year of it are taken times k, so per year of the engine's clock
+        // (#519). c is its own year fraction from the clock's start to its reference date where it starts later,
+        // before which none of it has run (#518), and 0 otherwise; where each c is 0 each adapter computes what it did
+        // before, to the bit.
 
-        // The adapters below take times on the risk-free curve's clock. The dividend curve and the volatility are read
-        // at k t - c, their own time of the risk-free time t, and their rates and variances per year of it are taken
-        // times k, so per risk-free year (#519). c is the risk-free time of a structure's reference date where it
-        // starts after the risk-free curve, before which none of it has run (#518); where c is 0 each adapter
-        // computes what it did before, to the bit.
-
-        // a structure's own time of the risk-free time t
+        // a structure's own time of the engine's time t
         Time ownTimeOf(Real t, Real k, Time c)
         {
             return c == 0.0 ? k * t : std::max(k * t - c, 0.0);
         }
 
+        // the integral of the risk-free rate between the engine's times t1 and t2
+        Real riskFreeIntegral(const ext::shared_ptr<YieldTermStructure>& r, Real t1, Real t2, Real k, Time c)
+        {
+            if (c == 0.0)
+                return r->forwardRate(t1, t2, Continuous) * (t2 - t1);
+            return std::log(r->discount(ownTimeOf(t1, k, c)) / r->discount(ownTimeOf(t2, k, c)));
+        }
+
+        struct integr_adapter
+        {
+            ext::shared_ptr<YieldTermStructure> r;
+            Real k;
+            Time c;
+            integr_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process,
+                           Real riskFreeScale,
+                           Time riskFreeOffset)
+            : r(*(process->riskFreeRate())), k(riskFreeScale), c(riskFreeOffset)
+            {
+            }
+            Real operator()(Real t1, Real t2) const { return riskFreeIntegral(r, t1, t2, k, c); }
+        };
+
         struct integalpha_adapter
         {
             ext::shared_ptr<YieldTermStructure> r;
             ext::shared_ptr<YieldTermStructure> q;
+            Real kr;
+            Time cr;
             Real k;
             Time c;
             integalpha_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process,
+                               Real riskFreeScale,
+                               Time riskFreeOffset,
                                Real dividendScale,
                                Time dividendOffset)
-            : r(*(process->riskFreeRate())), q(*(process->dividendYield())), k(dividendScale), c(dividendOffset)
+            : r(*(process->riskFreeRate())), q(*(process->dividendYield())), kr(riskFreeScale), cr(riskFreeOffset),
+              k(dividendScale), c(dividendOffset)
             {
             }
             Real operator()(Real t1, Real t2) const
             {
+                if (cr != 0.0)
+                    return riskFreeIntegral(r, t1, t2, kr, cr) -
+                           std::log(q->discount(ownTimeOf(t1, k, c)) / q->discount(ownTimeOf(t2, k, c)));
                 if (c != 0.0)
                     return r->forwardRate(t1, t2, Continuous).rate() * (t2 - t1) -
                            std::log(q->discount(ownTimeOf(t1, k, c)) / q->discount(ownTimeOf(t2, k, c)));
                 Real alpha =
                     r->forwardRate(t1, t2, Continuous).rate() - q->forwardRate(k * t1, k * t2, Continuous).rate() * k;
                 return alpha * (t2 - t1);
-            }
-        };
-
-        struct alpha_adapter
-        {
-            ext::shared_ptr<YieldTermStructure> r;
-            ext::shared_ptr<YieldTermStructure> q;
-            Real k;
-            Time c;
-            alpha_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process,
-                          Real dividendScale,
-                          Time dividendOffset)
-            : r(*(process->riskFreeRate())), q(*(process->dividendYield())), k(dividendScale), c(dividendOffset)
-            {
-            }
-            Real operator()(Real t) const
-            {
-                const Time s = c == 0.0 ? k * t : k * t - c;
-                if (s < 0.0)
-                    return r->forwardRate(t, t, Continuous).rate();
-                return r->forwardRate(t, t, Continuous).rate() - q->forwardRate(s, s, Continuous).rate() * k;
-            }
-        };
-
-        struct sigmaq_adapter
-        {
-            ext::shared_ptr<BlackVolTermStructure> v;
-            Real s;
-            Real k;
-            Time c;
-            sigmaq_adapter(const ext::shared_ptr<GeneralizedBlackScholesProcess>& process,
-                           Real volatilityScale,
-                           Time volatilityOffset)
-            : v(*(process->blackVolatility())), s(process->x0()), k(volatilityScale), c(volatilityOffset)
-            {
-            }
-            Real operator()(Real t) const
-            {
-                const Time u = c == 0.0 ? k * t : k * t - c;
-                if (u < 0.0)
-                    return 0.0;
-                Real sigma = v->blackForwardVol(u, u, s, true);
-                return sigma * sigma * k;
             }
         };
 
@@ -1660,34 +1646,37 @@ namespace QuantLib
         Real hbarr = arguments_.barrier;
 
         Time tauMin = 0.0;
-        Time tauMax = process_->time(arguments_.exercise->lastDate());
+        // from the clock's start, where the structures start (#557)
+        Time tauMax = detail::clockTime(*process_, arguments_.exercise->lastDate());
 
         QL_REQUIRE(order_ <= 2, "order must be <= 2");
 
         int igm = zeroGamma_ ? 0 : 1;
 
-        // Each structure's own time of a risk-free time t is k t - c, held at 0, and is its own time of the expiry at
-        // the expiry: c is its own year fraction from the risk-free curve's reference date to its own where it starts
-        // later, before which none of it has run, and 0 otherwise; k is 1 where the two day counters agree and the
-        // structure starts with the risk-free curve (#519). Exact at every date where the two day counters are
-        // proportional, such as Actual360 and Actual365Fixed, and the structure starts on or after the risk-free
-        // curve. One that starts before it is read from its own reference date, as AnalyticEuropeanEngine reads it,
-        // with what it ran before the risk-free curve's reference date spread over the option's life (#518).
-        const Date& from = process_->riskFreeRate()->referenceDate();
+        // Each structure's own time of the engine's time t is k t - c, at least 0, and is its own time of the expiry at
+        // the expiry: c is its own year fraction from the clock's start to its own reference date, before which none
+        // of it has run, and k is 1 where its day counter is the risk-free curve's and it starts at the clock's start
+        // (#519). Exact at every date where the day counters are proportional, such as Actual360 and Actual365Fixed.
+        // The clock starts at the earliest of the reference dates, so what a dividend curve or a volatility that
+        // starts before the risk-free curve runs before it is counted where it runs, with no risk-free rate before
+        // the risk-free curve starts (#557).
+        const Date from = detail::clockStart(*process_);
         const Date& expiry = arguments_.exercise->lastDate();
+        const Handle<YieldTermStructure>& riskFree = process_->riskFreeRate();
         const Handle<YieldTermStructure>& dividends = process_->dividendYield();
         const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
+        const Time riskFreeOffset = std::max(riskFree->dayCounter().yearFraction(from, riskFree->referenceDate()), 0.0);
+        const Real riskFreeScale = detail::perYearOf(detail::ownTime(**riskFree, expiry) + riskFreeOffset, tauMax);
         const Time dividendOffset =
             std::max(dividends->dayCounter().yearFraction(from, dividends->referenceDate()), 0.0);
         const Real dividendScale = detail::perYearOf(detail::ownTime(**dividends, expiry) + dividendOffset, tauMax);
         const Time volatilityOffset = std::max(vol->dayCounter().yearFraction(from, vol->referenceDate()), 0.0);
         const Real volatilityScale = detail::perYearOf(detail::ownTime(**vol, expiry) + volatilityOffset, tauMax);
 
-        results_.value = BarrierUPD(kprice, stock, hbarr, tauMin, tauMax, order_, igm, integr_adapter(process_),
-                                    integalpha_adapter(process_, dividendScale, dividendOffset),
-                                    integs_adapter(process_, volatilityScale, volatilityOffset),
-                                    alpha_adapter(process_, dividendScale, dividendOffset),
-                                    sigmaq_adapter(process_, volatilityScale, volatilityOffset));
+        results_.value = BarrierUPD(
+            kprice, stock, hbarr, tauMin, tauMax, order_, igm, integr_adapter(process_, riskFreeScale, riskFreeOffset),
+            integalpha_adapter(process_, riskFreeScale, riskFreeOffset, dividendScale, dividendOffset),
+            integs_adapter(process_, volatilityScale, volatilityOffset));
     }
 
 }

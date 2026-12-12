@@ -52,11 +52,11 @@ namespace QuantLib
         Real spot = p1_->x0();
         QL_REQUIRE(spot > 0.0, "negative or null underlying given");
 
-        // T is the first process's risk-free time, as r is its rate, and each structure is read where its own day
-        // counter puts the expiry, per year of T (#519). Each asset's volatility is read at its own strike, the
-        // second's at X2 (#525).
+        // T is the first process's time from its clock's start, where its structures start, as r is its rate (#557),
+        // and each structure is read where its own day counter puts the expiry, per year of T (#519). Each asset's
+        // volatility is read at its own strike, the second's at X2 (#525).
         const Date& expiry = exercise->lastDate();
-        Time T = p1_->time(expiry);
+        Time T = detail::clockTime(*p1_, expiry);
         Volatility sigma1 = detail::blackVolOnClock(p1_->blackVolatility(), expiry, payoff->strike(), T);
         Volatility sigma2 = detail::blackVolOnClock(p2_->blackVolatility(), expiry, arguments_.X2, T);
 
@@ -64,7 +64,7 @@ namespace QuantLib
         Real s2 = p2_->x0();
         Rate q1 = detail::zeroRateOnClock(p1_->dividendYield(), expiry, T);
         Rate q2 = detail::zeroRateOnClock(p2_->dividendYield(), expiry, T);
-        Rate r = p1_->riskFreeRate()->zeroRate(T, Continuous, NoFrequency);
+        Rate r = detail::zeroRateOnClock(p1_->riskFreeRate(), expiry, T);
         Rate b1 = r - q1;
         Rate b2 = r - q2;
         Real rho = correlation_->value();

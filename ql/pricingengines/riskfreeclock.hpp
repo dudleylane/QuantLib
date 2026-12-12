@@ -29,8 +29,10 @@
     each function returns what the plain read does.
 
     So a structure that starts after the risk-free curve has no rate and no variance until its reference date; and
-    one that starts before it has run some of them before the engine's time starts, which an engine that takes a rate
-    or a volatility per year of its time spreads over the span (#518).
+    one that starts before it has run some of them before the risk-free curve's reference date.  An engine that times
+    the option from there, and takes a rate or a volatility per year of its time, spreads those over the span (#518);
+    one that times it from clockStart(), the earliest of the three reference dates, counts them where they run, with
+    no risk-free rate before the risk-free curve's reference date (#557).
 */
 
 #ifndef quantlib_risk_free_clock_hpp
@@ -44,6 +46,7 @@ namespace QuantLib
 
     class BlackVolTermStructure;
     class Date;
+    class GeneralizedBlackScholesProcess;
     class TermStructure;
     class YieldTermStructure;
 
@@ -84,6 +87,24 @@ namespace QuantLib
 
         //! the discount of \p curve from its reference date to \p d, 1 for a date before it
         DiscountFactor discountOnClock(const Handle<YieldTermStructure>& curve, const Date& d);
+
+        /*! The date an engine on \p process times an option from: the earliest of the risk-free curve's, the dividend
+            curve's and the volatility's reference dates, before which none of them has run.  The risk-free curve's
+            reference date where no structure starts before it (#557).
+        */
+        Date clockStart(const GeneralizedBlackScholesProcess& process);
+
+        /*! The engine's time of \p d: the year fraction of the risk-free curve's day counter from clockStart() to
+            \p d.  process.time(d), to the bit, where no structure starts before the risk-free curve (#557).  A date
+            before clockStart(), before every structure starts, is refused.
+        */
+        Time clockTime(const GeneralizedBlackScholesProcess& process, const Date& d);
+
+        /*! The risk-free curve's discount to \p d, as discountOnClock() reads it: 1 for a date before its reference
+            date.  A date before clockStart(), before every structure starts, is refused, as clockTime() refuses it
+            (#557).
+        */
+        DiscountFactor riskFreeDiscountOnClock(const GeneralizedBlackScholesProcess& process, const Date& d);
 
     }
 

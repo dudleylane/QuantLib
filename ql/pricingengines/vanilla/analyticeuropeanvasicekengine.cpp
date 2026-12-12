@@ -50,9 +50,11 @@ namespace QuantLib
         const Handle<YieldTermStructure>& riskFreeRate = blackProcess_->riskFreeRate();
         const Handle<BlackVolTermStructure>& volatility = blackProcess_->blackVolatility();
         DayCounter dc = riskFreeRate->dayCounter();
-        Date today = riskFreeRate->referenceDate();
+        // The model's time starts at the clock's start, where the structures start, as the stock's variance and its
+        // dividends are read from where they start (#557).
+        const Date today = detail::clockStart(*blackProcess_);
         Date maturity = arguments_.exercise->lastDate();
-        Real T = dc.yearFraction(today, maturity);
+        Real T = detail::clockTime(*blackProcess_, maturity);
         Real kappa = vasicekProcess_->a();
         Real sigma_r = vasicekProcess_->sigma();
         Real r_t = vasicekProcess_->r0();
