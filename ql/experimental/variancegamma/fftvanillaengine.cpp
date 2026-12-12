@@ -71,6 +71,34 @@ namespace QuantLib
         return phi;
     }
 
+    Real FFTVanillaEngine::transformTail(Real logStrike, Real alpha, Real lastPoint, Real spacing) const
+    {
+        // With a = V / 2, V the variance to the expiry, m = ln S0 - a + ln(Dq / Dr) and beta = alpha + 1, the damped
+        // call's transform times e^(-ivk) is Dr e^(beta m + a beta^2 + ivc - a v^2) / ((alpha + iv) (beta + iv)),
+        // c = m + 2 a beta - k. The Gaussian decays along rays from U within pi/4 of the real axis, and e^(ivc) along
+        // those on c's side: the tail is taken along the one at pi/8.
+        const Real a = var_ * t_ / 2.0, beta = alpha + 1.0, U = lastPoint;
+        const Real m = std::log(process_->x0()) - a + std::log(dividendDiscount_ / riskFreeDiscount_);
+        const Real c = m + 2.0 * a * beta - logStrike;
+        const Real logConstant = std::log(riskFreeDiscount_) + beta * m + a * beta * beta;
+        const Real angle = (c >= 0.0 ? M_PI : -M_PI) / 8.0;
+        const Real cosine = std::cos(angle), sine = std::sin(angle), cosine2 = std::cos(2.0 * angle);
+        const auto alongRay = [=](Real s)
+        {
+            // at v = U + s e^(i angle); the exponent's real part as terms of one sign but the first, which never
+            // gives inf - inf, and the denominator divided out factor by factor
+            const Real vr = U + s * cosine, vi = s * sine;
+            const Real realOfSquare = U * U + s * (2.0 * U * cosine + s * cosine2);
+            const Real re = logConstant - c * vi - (a > 0.0 ? a * realOfSquare : 0.0);
+            const Real im = vr * (c - 2.0 * a * vi);
+            return std::exp(std::complex<Real>(re, im)) / std::complex<Real>(alpha - vi, vr) /
+                   std::complex<Real>(beta - vi, vr);
+        };
+        const std::complex<Real> i1(0.0, 1.0);
+        const std::complex<Real> logDerivativeAtU = i1 * c - 2.0 * a * U - i1 / (alpha + i1 * U) - i1 / (beta + i1 * U);
+        return integrateTail(alongRay, logDerivativeAtU, std::polar(1.0, angle), spacing);
+    }
+
     Real FFTVanillaEngine::discountFactor(Date d) const
     {
         ext::shared_ptr<GeneralizedBlackScholesProcess> process =

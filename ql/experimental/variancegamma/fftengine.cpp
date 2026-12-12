@@ -19,12 +19,12 @@ FOR A PARTICULAR PURPOSE.  See the license for more details.
 
 #include <ql/exercise.hpp>
 #include <ql/experimental/variancegamma/fftengine.hpp>
-#include <ql/math/fastfouriertransform.hpp>
-#include <ql/math/interpolations/linearinterpolation.hpp>
+#include <ql/math/integrals/expsinhintegral.hpp>
 #include <algorithm>
 #include <cmath>
 #include <complex>
 #include <limits>
+#include <map>
 #include <utility>
 
 namespace QuantLib
@@ -88,7 +88,7 @@ namespace QuantLib
             }
         }
 
-        // Option not precalculated - do entire FFT for one option.  Not very efficient - call precalculate!
+        // Option not precalculated - take all the transform's points for it alone.  Not efficient - call precalculate!
         calculateUncached(payoff, arguments_.exercise);
     }
 
@@ -104,6 +104,47 @@ namespace QuantLib
     Real FFTEngine::criticalMoment() const
     {
         return QL_MAX_REAL;
+    }
+
+    Real FFTEngine::transformTail(Real, Real, Real, Real) const
+    {
+        return 0.0;
+    }
+
+    std::complex<Real>
+    FFTEngine::endTerms(std::complex<Real> valueAtU, std::complex<Real> logDerivativeAtU, Real spacing)
+    {
+        // With f(U + s) = f(U) e^(L s), L = f'(U) / f(U), the rule's points from U add up to h f(U) (1 / 2 + e^(L h) /
+        // (1 - e^(L h))), and the integral from U to infinity comes to -f(U) / L: their difference is f(U) (h / 2) (1 /
+        // x - coth x), x = L h / 2. Where x is small 1 / x and coth x cancel, and the series takes its place. The real
+        // part of L is negative where f decays, so x is off the imaginary axis, where coth x is infinite at each
+        // multiple of i pi.
+        const std::complex<Real> x = spacing * logDerivativeAtU / 2.0;
+        std::complex<Real> r;
+        if (std::abs(x) < 0.01)
+        {
+            const std::complex<Real> x2 = x * x;
+            r = x * (-1.0 / 3.0 + x2 * (1.0 / 45.0 - x2 * (2.0 / 945.0)));
+        }
+        else
+        {
+            r = 1.0 / x - 1.0 / std::tanh(x);
+        }
+        return valueAtU * (spacing / 2.0) * r;
+    }
+
+    Real FFTEngine::integrateTail(const std::function<std::complex<Real>(Real)>& alongRay,
+                                  std::complex<Real> logDerivativeAtU,
+                                  std::complex<Real> direction,
+                                  Real spacing)
+    {
+        const std::complex<Real> valueAtU = alongRay(0.0);
+        // f doesn't grow along the ray, so where it underflows at U it does past it
+        if (valueAtU == std::complex<Real>(0.0, 0.0))
+            return 0.0;
+        const Real integral =
+            ExpSinhIntegral(1e-10, 12).integrate([&](Real s) { return (alongRay(s) * direction).real(); });
+        return integral + endTerms(valueAtU, logDerivativeAtU, spacing).real();
     }
 
     std::pair<Real, Size> FFTEngine::dampingAndGridSize(Real minLogStrike, Size log2_n) const
@@ -190,7 +231,7 @@ namespace QuantLib
     void FFTEngine::precalculate(const std::vector<ext::shared_ptr<Instrument>>& optionList)
     {
         // Group payoffs by expiry date
-        // as with FFT we can compute a bunch of these at once
+        // as one expiry's points of the transform serve all its strikes
         resultMap_.clear();
 
         typedef std::vector<ext::shared_ptr<StrikedTypePayoff>> PayoffList;
@@ -252,57 +293,65 @@ namespace QuantLib
             log2_n = log2_m;
             Size n = static_cast<std::size_t>(1) << log2_n;
 
-            // Strike range (equation 19,20), from centre - b to centre + b - lambda
-            Real b = n * lambda_ / 2.0;
-
-            // Grid spacing (equation 23)
+            // The transform's points, 2 pi / w apart over the grid's width w = n lambda (equation 23)
             Real eta = 2.0 * M_PI / (lambda_ * n);
+            const Real lastPoint = eta * (n - 1);
 
             // Discount factor
             Real df = discountFactor(expiryDate);
             Real div = dividendYield(expiryDate);
 
-            // Input to fourier transform
-            std::vector<std::complex<Real>> fti;
-            fti.resize(n);
-
+            // The damped call's transform at the points, weighted by the trapezoid rule: eta / 2 at both ends, where
+            // the rule's sum on [0, U] meets the tail past U (transformTail()). Carr and Madan's Simpson weights are
+            // 4/3 T(eta) - 1/3 T(2 eta), and T(2 eta)'s period is n lambda / 2, half the trapezoid's: at the default
+            // spacing then, 0.001, they were off by about 1.2e-5 times the spot, and by 6 % of it ten years out at a
+            // volatility of 0.5 (#577).
+            std::vector<Real> weightedRe(n), weightedIm(n);
+            Size last = 0; // the last point whose weighted transform isn't 0: those past it add nothing
             for (Size i = 0; i < n; i++)
             {
                 Real v_j = eta * i;
-                // The trapezoid rule. Carr and Madan's Simpson weights are 4/3 T(eta) - 1/3 T(2 eta), and T(2 eta)'s
-                // period is n lambda / 2, half the trapezoid's: at the default spacing they were off by about 1.2e-5
-                // times the spot, and by 6 % of it ten years out at a volatility of 0.5 (#577).
-                Real sw = (i == 0) ? eta / 2.0 : eta;
+                Real sw = (i == 0 || i == n - 1) ? eta / 2.0 : eta;
 
                 std::complex<Real> psi = df * complexFourierTransform(v_j - (alpha + 1) * i1);
                 psi = psi / (alpha * alpha + alpha - v_j * v_j + i1 * (2 * alpha + 1.0) * v_j);
 
-                fti[i] = std::exp(i1 * (b - centre) * v_j) * sw * psi;
+                weightedRe[i] = sw * psi.real();
+                weightedIm[i] = sw * psi.imag();
+                if (weightedRe[i] != 0.0 || weightedIm[i] != 0.0)
+                    last = i;
             }
 
-            // Perform fft
-            std::vector<std::complex<Real>> results(n);
-            FastFourierTransform fft(log2_n);
-            fft.transform(fti.begin(), fti.end(), results.begin());
-
-            // Call prices only at the points from the one below the lowest strike to the one above the highest, and one
-            // more on each side: linear interpolation reads no others. At a wide grid's ends exp(k) leaves a double's
-            // range, and the strikes there aren't increasing, which QL_EXTRA_SAFETY_CHECKS refuses.
-            const auto position = [&](Real logStrike) { return (logStrike - (centre - b)) / lambda_; };
-            const Size first = static_cast<Size>(std::max(0.0, std::floor(position(minLogStrike)) - 1.0));
-            const Size last = static_cast<Size>(std::min(n - 1.0, std::ceil(position(maxLogStrike)) + 1.0));
-            std::vector<Real> prices(last - first + 1), strikes(last - first + 1);
-            for (Size i = first; i <= last; i++)
+            // Each strike's call from the rule's sum at its own log strike k, the real part of the sum of the weighted
+            // transform times e^(-i eta j k), plus the transform's tail past U, once for each strike (#607). Until #607
+            // an FFT gave the sum at the grid's points, and the strikes between them took the linear interpolation, off
+            // by up to 8.3 % of a variance-gamma call's value a day out at the default spacing then, 0.001; and the sum
+            // stopped at U. e^(-i eta j k) comes by rotation, from the cosine and sine of eta k, rather than from each
+            // phase taken whole.
+            std::map<Real, Real> callsByStrike;
+            const auto call = [&](Real strike)
             {
-                Real k_u = centre - b + lambda_ * i;
-                prices[i - first] = (std::exp(-alpha * k_u) / M_PI) * results[i].real();
-                strikes[i - first] = std::exp(k_u);
-            }
-            LinearInterpolation calls(strikes.begin(), strikes.end(), prices.begin());
+                const auto found = callsByStrike.find(strike);
+                if (found != callsByStrike.end())
+                    return found->second;
+                const Real k = std::log(strike);
+                const Real c = std::cos(eta * k), s = std::sin(eta * k);
+                Real zr = 1.0, zi = 0.0, sum = 0.0;
+                for (Size j = 0; j <= last; ++j)
+                {
+                    sum += weightedRe[j] * zr - weightedIm[j] * zi;
+                    const Real t = zr * c + zi * s;
+                    zi = zi * c - zr * s;
+                    zr = t;
+                }
+                const Real price = std::exp(-alpha * k) / M_PI * (sum + transformTail(k, alpha, lastPoint, eta));
+                callsByStrike.emplace(strike, price);
+                return price;
+            };
 
             for (const auto& payoff : payIt.second)
             {
-                Real callPrice = calls(payoff->strike());
+                Real callPrice = call(payoff->strike());
                 switch (payoff->optionType())
                 {
                     case Option::Call:
