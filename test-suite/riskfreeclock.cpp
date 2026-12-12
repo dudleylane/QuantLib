@@ -3785,6 +3785,72 @@ BOOST_AUTO_TEST_CASE(testEnginesRefuseADateBeforeEveryStructureStarts)
     BOOST_CHECK_EXCEPTION(average.NPV(), Error, ExpectedErrorMessage("first fixing date is in the past"));
 }
 
+BOOST_AUTO_TEST_CASE(testLevyEngineOnAnAveragingThatStartsOnItsExerciseDate)
+{
+    BOOST_TEST_MESSAGE("Testing Levy's engine on an averaging that starts on its exercise date...");
+
+    // An averaging that starts on its exercise date averages the spot on that date, so the option is the European
+    // option to it.  Levy's formula divides by the averaging's length, and the engine priced NaN there (#558): on an
+    // option exercised today, on a market with every structure from today, and where the risk-free curve starts two
+    // days after the dividend curve and the volatility, on each day to its reference date, where the option is the
+    // European option on the market with every structure from today and no risk-free rate over the first two days.
+    // Where the dividend curve and the volatility start after the risk-free curve, one of no length today reads none
+    // of either, as AnalyticEuropeanEngine does.  One that started 30 days ago, at an average of 95, has none of its
+    // length left on its exercise date, today, and pays on that average, as the formula has it.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    Settings::instance().includeReferenceDateEvents() = true; // for the options exercised today
+    const auto levy =
+        [](const ClockProcess& process, Option::Type type, Real strike, Integer start, Integer days, Real average)
+    {
+        ContinuousAveragingAsianOption option(Average::Arithmetic, Date(Settings::instance().evaluationDate()) + start,
+                                              clockPayoff(type, strike), clockExercise(days));
+        option.setPricingEngine(ext::make_shared<ContinuousArithmeticAsianLevyEngine>(
+            process, Handle<Quote>(ext::make_shared<SimpleQuote>(average))));
+        return option.NPV();
+    };
+    const auto european = [](const ClockProcess& process, Option::Type type, Real strike, Integer days)
+    {
+        VanillaOption option(clockPayoff(type, strike), clockExercise(days));
+        option.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+        return option.NPV();
+    };
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        for (Real strike : {90.0, 100.0, 110.0})
+        {
+            for (Volatility vol : {0.20, 0.0})
+            {
+                BOOST_TEST_CONTEXT((type == Option::Call ? "call" : "put")
+                                   << " at " << strike << ", at a volatility of " << vol * 100 << " %")
+                {
+                    try
+                    {
+                        const ClockProcess fromToday = clockProcess(Actual365Fixed(), Actual365Fixed(), vol);
+                        checkClockClose(levy(fromToday, type, strike, 0, 0, 100.0),
+                                        european(fromToday, type, strike, 0));
+                        checkClockClose(levy(laterStructuresProcess(vol), type, strike, 0, 0, 100.0),
+                                        european(fromTodayProcess(vol), type, strike, 0));
+                        checkClockClose(levy(fromToday, type, strike, -30, 0, 95.0),
+                                        std::max(type == Option::Call ? 95.0 - strike : strike - 95.0, 0.0));
+                        for (Integer days : {0, 1, 2})
+                        {
+                            BOOST_TEST_CONTEXT("where the risk-free curve starts later, in " << days << " days")
+                            {
+                                checkClockClose(levy(laterRiskFreeProcess(vol), type, strike, days, days, 100.0),
+                                                european(noEarlyRiskFreeRateProcess(vol), type, strike, days));
+                            }
+                        }
+                    }
+                    catch (std::exception& e)
+                    {
+                        BOOST_ERROR(e.what());
+                    }
+                }
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testBarriersOutOfReachWhereStructuresStartOnOtherDates)
 {
     BOOST_TEST_MESSAGE("Testing barriers out of reach where the structures start on other dates...");

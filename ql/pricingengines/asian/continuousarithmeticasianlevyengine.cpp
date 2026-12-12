@@ -140,6 +140,20 @@ namespace QuantLib
 
         Real strike = payoff->strike();
 
+        // An averaging of no length, which starts on the exercise date, averages the spot on that date, so the option
+        // is the European option to it, each structure read as below (#558): the formula divides by the averaging's
+        // length, and priced NaN there.
+        if (T == 0.0)
+        {
+            const DiscountFactor riskFreeDiscount = detail::riskFreeDiscountOnClock(*process_, maturity);
+            const DiscountFactor dividendDiscount = detail::discountOnClock(process_->dividendYield(), maturity);
+            const Real variance = detail::blackVarianceOnClock(process_->blackVolatility(), maturity, strike);
+            results_.value = BlackCalculator(payoff->optionType(), strike, spot * dividendDiscount / riskFreeDiscount,
+                                             std::sqrt(variance), riskFreeDiscount)
+                                 .value();
+            return;
+        }
+
         // The rates and the volatility per year of T2's day counter, the risk-free curve's (#468), each read to the
         // expiry from its own reference date, with none of it before (#518).
         Volatility volatility = detail::blackVolOnClock(process_->blackVolatility(), maturity, strike, T2);
