@@ -28,17 +28,13 @@ namespace QuantLib
     namespace
     {
 
-        // The instantaneous continuous rate of ts at `reference`, per year of its own day counter: none where ts
-        // starts after it, since none of ts has run there, and its forward at its own time of the date where ts
-        // starts before it (#518).
-        Rate instantaneousRate(const YieldTermStructure& ts, const Date& reference)
+        // The instantaneous continuous rate of ts where the option's clock starts, per year of its own day counter:
+        // none where ts starts after it, since none of ts has run there (#518), and its rate at its time 0 where ts
+        // starts on it.  The clock starts on the earliest of the structures' reference dates, so none starts before
+        // it (#623).
+        Rate instantaneousRate(const YieldTermStructure& ts, const Date& clockStart)
         {
-            if (ts.referenceDate() > reference)
-                return 0.0;
-            const Time s = detail::ownTime(ts, reference);
-            if (s == 0.0)
-                return ts.zeroRate(0.0, Continuous);
-            return ts.forwardRate(s, s, Continuous);
+            return ts.referenceDate() > clockStart ? 0.0 : ts.zeroRate(0.0, Continuous);
         }
 
     }
@@ -62,15 +58,17 @@ namespace QuantLib
     {
         // Each rate, and the local variance, times its own day counter's time of the span to the expiry over the
         // volatility's: exactly 1 where the two count days alike, so that the terms are the overload above's (#524).
-        // Each is read at the risk-free curve's reference date, the dividend yield and the local volatility as 0
-        // where their structure starts after it (#518).
-        const Date reference = p->riskFreeRate()->referenceDate();
+        // Each is read where the option's clock starts, the earliest of the structures' reference dates, as 0 where
+        // its structure starts after it (#518): where the risk-free curve starts after the dividend curve and the
+        // volatility, no risk-free rate runs there (#623).  Where it starts no later than the others, the clock starts
+        // on its reference date, and every read is the one before.
+        const Date reference = detail::clockStart(*p);
         const Time volatilityTime = p->blackVolatility()->dayCounter().yearFraction(reference, expiry);
         const auto perVolatilityYear = [&reference, &expiry, volatilityTime](const DayCounter& dc)
         { return detail::perYearOf(dc.yearFraction(reference, expiry), volatilityTime); };
 
         Real u = p->stateVariable()->value();
-        Rate r = p->riskFreeRate()->zeroRate(0.0, Continuous) * perVolatilityYear(p->riskFreeRate()->dayCounter());
+        Rate r = instantaneousRate(**p->riskFreeRate(), reference) * perVolatilityYear(p->riskFreeRate()->dayCounter());
         Rate q =
             instantaneousRate(**p->dividendYield(), reference) * perVolatilityYear(p->dividendYield()->dayCounter());
         const Handle<LocalVolTermStructure>& localVol = p->localVolatility();

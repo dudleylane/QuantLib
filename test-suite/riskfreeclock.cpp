@@ -1412,8 +1412,8 @@ namespace
         return pricers;
     }
 
-    // Every binomial vanilla engine's theta, European and American.
-    std::vector<std::pair<std::string, ClockPricer>> binomialThetaPricers()
+    // Every binomial vanilla engine's theta, European and American, in a year or in the given number of days.
+    std::vector<std::pair<std::string, ClockPricer>> binomialThetaPricers(Integer days = 365)
     {
         std::vector<std::pair<std::string, ClockPricer>> pricers;
         for (Option::Type type : {Option::Call, Option::Put})
@@ -1424,17 +1424,19 @@ namespace
                                            (type == Option::Call ? "call" : "put") + " at 100, 101 steps, ";
                 const auto theta = &OneAssetOption::theta;
                 pricers.emplace_back(option + "Cox-Ross-Rubinstein's theta",
-                                     binomialClockPricer<CoxRossRubinstein>(type, american, 101, theta));
+                                     binomialClockPricer<CoxRossRubinstein>(type, american, 101, theta, days));
                 pricers.emplace_back(option + "Jarrow-Rudd's theta",
-                                     binomialClockPricer<JarrowRudd>(type, american, 101, theta));
+                                     binomialClockPricer<JarrowRudd>(type, american, 101, theta, days));
                 pricers.emplace_back(option + "additive EQP's theta",
-                                     binomialClockPricer<AdditiveEQPBinomialTree>(type, american, 101, theta));
+                                     binomialClockPricer<AdditiveEQPBinomialTree>(type, american, 101, theta, days));
                 pricers.emplace_back(option + "Trigeorgis's theta",
-                                     binomialClockPricer<Trigeorgis>(type, american, 101, theta));
-                pricers.emplace_back(option + "Tian's theta", binomialClockPricer<Tian>(type, american, 101, theta));
+                                     binomialClockPricer<Trigeorgis>(type, american, 101, theta, days));
+                pricers.emplace_back(option + "Tian's theta",
+                                     binomialClockPricer<Tian>(type, american, 101, theta, days));
                 pricers.emplace_back(option + "Leisen-Reimer's theta",
-                                     binomialClockPricer<LeisenReimer>(type, american, 101, theta));
-                pricers.emplace_back(option + "Joshi's theta", binomialClockPricer<Joshi4>(type, american, 101, theta));
+                                     binomialClockPricer<LeisenReimer>(type, american, 101, theta, days));
+                pricers.emplace_back(option + "Joshi's theta",
+                                     binomialClockPricer<Joshi4>(type, american, 101, theta, days));
             }
         }
         return pricers;
@@ -2775,14 +2777,17 @@ namespace
     // days of their rate and variance by its reference date; and the market with every structure from today and no
     // risk-free rate over those days.  An engine reads each structure from its own reference date, as
     // AnalyticEuropeanEngine does (#518), so the forward, the discount and the variance to each date are the same on
-    // both.  Two days, and a dividend yield of 2 %, unless a row says otherwise.
-    ClockProcess riskFreeCurveLaterBy(Volatility vol, Integer days, Rate dividendYield = 0.02)
+    // both.  Two days, and a dividend yield of 2 % on Actual365Fixed, unless a row says otherwise.
+    ClockProcess riskFreeCurveLaterBy(Volatility vol,
+                                      Integer days,
+                                      Rate dividendYield = 0.02,
+                                      const DayCounter& dividendDayCounter = Actual365Fixed())
     {
         const Date today = Settings::instance().evaluationDate();
         return ext::make_shared<GeneralizedBlackScholesProcess>(
             Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
             Handle<YieldTermStructure>(
-                ext::make_shared<FlatForward>(today, dividendYield, Actual365Fixed(), Continuous)),
+                ext::make_shared<FlatForward>(today, dividendYield, dividendDayCounter, Continuous)),
             Handle<YieldTermStructure>(ext::make_shared<FlatForward>(today + days, 0.05, Actual365Fixed(), Continuous)),
             Handle<BlackVolTermStructure>(
                 ext::make_shared<BlackConstantVol>(today, NullCalendar(), vol, Actual365Fixed())));
@@ -2793,7 +2798,10 @@ namespace
         return riskFreeCurveLaterBy(vol, 2);
     }
 
-    ClockProcess noRiskFreeRateFor(Volatility vol, Integer days, Rate dividendYield = 0.02)
+    ClockProcess noRiskFreeRateFor(Volatility vol,
+                                   Integer days,
+                                   Rate dividendYield = 0.02,
+                                   const DayCounter& dividendDayCounter = Actual365Fixed())
     {
         const Date today = Settings::instance().evaluationDate();
         // the forward is 0 over the first days and 5 % after them
@@ -2803,7 +2811,7 @@ namespace
         return ext::make_shared<GeneralizedBlackScholesProcess>(
             Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
             Handle<YieldTermStructure>(
-                ext::make_shared<FlatForward>(today, dividendYield, Actual365Fixed(), Continuous)),
+                ext::make_shared<FlatForward>(today, dividendYield, dividendDayCounter, Continuous)),
             riskFree,
             Handle<BlackVolTermStructure>(
                 ext::make_shared<BlackConstantVol>(today, NullCalendar(), vol, Actual365Fixed())));
@@ -2841,15 +2849,16 @@ namespace
                                                Volatility vol,
                                                Real tolerance = 1.0e-12,
                                                Integer days = 2,
-                                               Rate dividendYield = 0.02)
+                                               Rate dividendYield = 0.02,
+                                               const DayCounter& dividendDayCounter = Actual365Fixed())
     {
         BOOST_TEST_CONTEXT(name << ", at a volatility of " << vol * 100 << " %, the risk-free curve from " << days
                                 << " days on")
         {
             try
             {
-                checkClockClose(price(riskFreeCurveLaterBy(vol, days, dividendYield)),
-                                price(noRiskFreeRateFor(vol, days, dividendYield)), tolerance);
+                checkClockClose(price(riskFreeCurveLaterBy(vol, days, dividendYield, dividendDayCounter)),
+                                price(noRiskFreeRateFor(vol, days, dividendYield, dividendDayCounter)), tolerance);
             }
             catch (std::exception& e)
             {
@@ -3516,7 +3525,8 @@ BOOST_AUTO_TEST_CASE(testBinomialEnginesReadEachStructureFromItsReferenceDate)
     // The binomial engines took the dividend yield and the volatility to the expiry from each one's own reference
     // date, as if it started with the risk-free curve (#518): on these markets their values were up to 5.3e-3 apart,
     // relatively, and an American put's theta -2.7 where it is 2.4.  The vanilla engines' theta takes the rates and the
-    // local volatility at the risk-free curve's reference date, where a structure that starts later has none.
+    // local volatility where the clock starts, on these markets the risk-free curve's reference date, at which a
+    // structure that starts later has none (#623).
     Settings::instance().evaluationDate() = Date(10, November, 2026);
 
     for (const auto& [name, price] : binomialClockPricers())
@@ -3547,11 +3557,14 @@ BOOST_AUTO_TEST_CASE(testEnginesOnStructuresThatStartBeforeTheRiskFreeCurve)
     // the dividend engines time the option from the clock's start too, and take the dividends paid from then on
     // (#616): before, a cover date, a lookback period's start or end, a mother's expiry or a choosing date before the
     // risk-free curve's reference date was refused, and the dividend engines left out a dividend paid before it and
-    // refused an option exercised before it.
+    // refused an option exercised before it.  The trees' theta and the discrete geometric average's read the rates
+    // and the local volatility where the clock starts, with no risk-free rate there (#623): before, they read them on
+    // the risk-free curve's reference date, 2.3 to 2.5 a year apart, and 4.6 to 8.2 where the dividend curve and the
+    // volatility change after the first day.
     // Not checked: Vecer's, which times the option from today (#566); Bjerksund and Stensland's American engine before
     // the risk-free curve's reference date, where it reads the curve by date (#575); theta, but the European
-    // Margrabe, compound and dividend engines' (the binomial and discrete geometric average engines read the
-    // risk-free rate for it on its curve's reference date, #623); and the trees at no volatility, which they refuse.
+    // Margrabe, compound, dividend, binomial and discrete geometric average engines'; and the trees at no volatility,
+    // which they refuse.
     Settings::instance().evaluationDate() = Date(10, November, 2026);
     const auto refusesBeforeTheRiskFreeCurve = [](const std::string& name)
     { return name.find("Bjerksund and Stensland's engine") != std::string::npos; };
@@ -3850,12 +3863,99 @@ BOOST_AUTO_TEST_CASE(testEnginesOnStructuresThatStartBeforeTheRiskFreeCurve)
     }
     // On the two markets the trees take the same rate, dividend yield and variance in each step, but they take their
     // drift from the process's forward rates, which a curve gives over a ten-thousandth of a year, to 5e-11
-    // relatively.  Those roundings differ with the rates, and the trees' values are up to 1.2e-11 apart.
+    // relatively.  Those roundings differ with the rates, and the trees' values are up to 1.2e-11 apart.  Their
+    // theta takes the rates and the local volatility where the clock starts, with no risk-free rate there (#623); and
+    // so does the discrete geometric average's, a year out and on the risk-free curve's reference date and the day
+    // before it, and in three days where the risk-free curve starts five days on.
     for (Integer days : {365, 2, 1})
     {
         for (const auto& [name, price] : binomialClockPricers(days))
             checkWhereTheRiskFreeCurveStartsLater(name + ", in " + std::to_string(days) + " days", price, 0.20,
                                                   1.0e-10);
+        for (const auto& [name, theta] : binomialThetaPricers(days))
+            checkWhereTheRiskFreeCurveStartsLater(name + ", in " + std::to_string(days) + " days", theta, 0.20,
+                                                  1.0e-10);
+    }
+    for (const auto& [name, theta] : binomialThetaPricers(3))
+        checkWhereTheRiskFreeCurveStartsLater(name + ", in 3 days", theta, 0.20, 1.0e-10, 5);
+    // A dividend curve on 30/360 counts the days to the expiry from the clock's start otherwise than from the
+    // risk-free curve's reference date, and the theta takes its rate per year of the volatility's day counter over the
+    // span from the clock's start.
+    const DayCounter thirty360 = Thirty360(Thirty360::BondBasis);
+    for (const auto& [name, theta] : binomialThetaPricers())
+        checkWhereTheRiskFreeCurveStartsLater(name + ", on a dividend curve on 30/360", theta, 0.20, 1.0e-10, 2, 0.02,
+                                              thirty360);
+    const auto averageTheta = [](Option::Type type, Integer days, Integer every) -> ClockPricer
+    {
+        return [=](const ClockProcess& process)
+        {
+            const Date today = Settings::instance().evaluationDate();
+            std::vector<Date> fixings;
+            for (Integer day = every; day < days; day += every)
+                fixings.push_back(today + day);
+            fixings.push_back(today + days);
+            DiscreteAveragingAsianOption o(Average::Geometric, 1.0, 0, fixings, clockPayoff(type, 100.0),
+                                           clockExercise(days));
+            o.setPricingEngine(ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianEngine>(process));
+            return o.theta();
+        };
+    };
+    const Integer averagedRows[][3] = {{365, 30, 2}, {2, 1, 2}, {1, 1, 2}, {3, 1, 5}};
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        const std::string average = std::string("theta of the discrete geometric average ") +
+                                    (type == Option::Call ? "call" : "put") + " at 100 over fixings every ";
+        for (const auto& row : averagedRows)
+        {
+            const Integer days = row[0], every = row[1], gap = row[2];
+            checkWhereTheRiskFreeCurveStartsLater(average + std::to_string(every) + " days, in " +
+                                                      std::to_string(days) + " days",
+                                                  averageTheta(type, days, every), 0.20, 1.0e-12, gap);
+        }
+        checkWhereTheRiskFreeCurveStartsLater(average + "30 days, in 365 days, on a dividend curve on 30/360",
+                                              averageTheta(type, 365, 30), 0.20, 1.0e-12, 2, 0.02, thirty360);
+    }
+    // A dividend curve whose forward rises from 0 to 4 % after the first day, and a volatility of 30 % over the first
+    // day and about 20 % after it: the theta reads both where the clock starts, not on the risk-free curve's reference
+    // date.
+    {
+        const Date today = Settings::instance().evaluationDate();
+        const Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0));
+        const Handle<YieldTermStructure> dividends(ext::make_shared<ForwardCurve>(
+            std::vector<Date>{today, today + 1, today + 3 * 365}, std::vector<Rate>{0.0, 0.0, 0.04}, Actual365Fixed()));
+        const Handle<BlackVolTermStructure> volatility(
+            ext::make_shared<BlackVarianceCurve>(today, std::vector<Date>{today + 1, today + 3 * 365},
+                                                 std::vector<Volatility>{0.30, 0.20}, Actual365Fixed()));
+        const ClockProcess later = ext::make_shared<GeneralizedBlackScholesProcess>(
+            spot, dividends,
+            Handle<YieldTermStructure>(ext::make_shared<FlatForward>(today + 2, 0.05, Actual365Fixed(), Continuous)),
+            volatility);
+        const ClockProcess noRate =
+            ext::make_shared<GeneralizedBlackScholesProcess>(spot, dividends,
+                                                             Handle<YieldTermStructure>(ext::make_shared<ForwardCurve>(
+                                                                 std::vector<Date>{today, today + 2, today + 3 * 365},
+                                                                 std::vector<Rate>{0.0, 0.0, 0.05}, Actual365Fixed())),
+                                                             volatility);
+        const auto checkTheta = [&](const std::string& name, const ClockPricer& theta, Real tolerance)
+        {
+            BOOST_TEST_CONTEXT(name << ", on a dividend curve and a volatility that change after the first day")
+            {
+                try
+                {
+                    checkClockClose(theta(later), theta(noRate), tolerance);
+                }
+                catch (std::exception& e)
+                {
+                    BOOST_ERROR(e.what());
+                }
+            }
+        };
+        for (const auto& [name, theta] : binomialThetaPricers())
+            checkTheta(name, theta, 1.0e-10);
+        for (Option::Type type : {Option::Call, Option::Put})
+            checkTheta(std::string("theta of the discrete geometric average ") +
+                           (type == Option::Call ? "call" : "put") + " at 100 over fixings every 30 days, in 365 days",
+                       averageTheta(type, 365, 30), 1.0e-12);
     }
     // A convertible bond's tree runs from its settlement date, which settlement days put between the clock's start and
     // the risk-free curve's reference date; and a dividend tomorrow, before that date, comes off the stock.

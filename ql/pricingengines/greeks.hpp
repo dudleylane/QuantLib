@@ -39,10 +39,12 @@ namespace QuantLib
 
     /*! Theta per year of the Black volatility's day counter, as AnalyticEuropeanEngine's is: Black and Scholes'
         equation at time 0 as above, with the risk-free rate, the dividend yield and the local variance each taken from
-        per year of its own structure's day counter to per year of the volatility's over the span from the risk-free
-        curve's reference date to \p expiry (#524).  That is exact where the day counters are proportional, as
-        Actual360 and Actual365Fixed are, and an average over the span otherwise; where they count days alike, it is
-        the overload above's theta to the bit.
+        per year of its own structure's day counter to per year of the volatility's over the span from
+        detail::clockStart(), the earliest of the structures' reference dates, to \p expiry (#524).  That is exact
+        where the day counters are proportional, as Actual360 and Actual365Fixed are, and an average over the span
+        otherwise.  Each is read at clockStart(), as 0 where its structure starts after it (#518), so where the
+        risk-free curve starts after the others no risk-free rate runs there (#623).  Where every structure starts on
+        the same date and the day counters count days alike, it is the overload above's theta to the bit.
     */
     Real blackScholesTheta(
         const ext::shared_ptr<GeneralizedBlackScholesProcess>&, Real value, Real delta, Real gamma, const Date& expiry);
