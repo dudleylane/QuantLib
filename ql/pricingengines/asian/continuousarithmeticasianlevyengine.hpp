@@ -32,6 +32,15 @@ namespace QuantLib
 
     //! Levy engine for continuously averaged arithmetic Asian options
     /*! Formulas from Haug, "Option Pricing Formulas".
+
+        Levy's formula takes the carry and the variance flat over the averaging.  Where they aren't, the engine takes
+        the mean and variance of the average still to come from each structure as it is across the averaging, each
+        of its days weighed alike, a day at a time, and prices Levy's lognormal on them; the fixings so far weigh
+        against it by the risk-free curve's time (#630).  Where each curve is a FlatForward compounded continuously
+        and the volatility a BlackConstantVol, each on Actual/360, Actual/364, Actual/365.25, Actual/365 (Fixed) or
+        Actual/366 without the last day, and none starts after the average still to come does, the formula is exact
+        and the engine doesn't integrate.
+
         \ingroup asianengines
     */
     class ContinuousArithmeticAsianLevyEngine : public ContinuousAveragingAsianOption::engine

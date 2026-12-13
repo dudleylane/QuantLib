@@ -22,8 +22,17 @@
 #include <ql/pricingengines/asian/continuousarithmeticasianlevyengine.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
 #include <ql/pricingengines/riskfreeclock.hpp>
+#include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
+#include <ql/termstructures/yield/flatforward.hpp>
+#include <ql/time/daycounters/actual360.hpp>
+#include <ql/time/daycounters/actual364.hpp>
+#include <ql/time/daycounters/actual36525.hpp>
+#include <ql/time/daycounters/actual365fixed.hpp>
+#include <ql/time/daycounters/actual366.hpp>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
+#include <string>
 #include <utility>
 
 using namespace std;
@@ -88,6 +97,166 @@ namespace QuantLib
                 w *= 2.0;
             }
             return variance;
+        }
+
+        // Neumaier's compensated sum, which keeps what each addition rounds off: a sum of thousands of terms is then
+        // as accurate as its terms.
+        class CompensatedSum
+        {
+          public:
+            void add(Real x)
+            {
+                const Real sum = sum_ + x;
+                compensation_ += std::fabs(sum_) >= std::fabs(x) ? (sum_ - sum) + x : (x - sum) + sum_;
+                sum_ = sum;
+            }
+            Real value() const { return sum_ + compensation_; }
+
+          private:
+            Real sum_ = 0.0, compensation_ = 0.0;
+        };
+
+        /* Levy's mean factor and variance, as expm1OverX() and levyVariance() give them, of the average of the spot
+           from `from` to `to`, given the spot at `from`, from each structure as it is across the averaging (#619).
+           With F the forward to each instant over the one to `from`, V the variance to it at the strike, and T2 the
+           averaging's length, the mean factor is the integral of F over T2, and the variance twice the integral of
+           F(u) expm1(V(u) - V(from)) F(v) over u < v, over T2 squared.  Levy's formula takes F exponential and V
+           linear in time over the averaging.  The average is over time as it passes, each of its days alike, whatever
+           the structures' day counters: on a risk-free curve's clock a zero-rate curve on 30/360 would weigh the 31st
+           of a month at nothing.
+
+           A structure's features lie at whole dates: its reference date, before which none of it runs, its nodes, and
+           the steps of a day counter that counts days in lumps.  Between two whole dates the integrands are smooth.  So
+           each day is taken by Gauss-Legendre on three nodes, the triangle within it through the integral of the
+           quadratic through the nodes, the three-stage Gauss-Legendre Runge-Kutta tableau, and each structure is read
+           at its own time of each date, linear within a day, as the process's clock maps read it.  On longer panels an
+           adaptive rule accepted panels whose nodes all missed a forward rate's spike a day or two long, 2.7e-5 of the
+           strike off; two nodes a day missed the triangle by 3e-10, relatively, and Simpson's rule by 7e-11 of it on
+           an averaging of 12 days.  Without the variance, the mean factor alone, a variance of 0, and no read of the
+           volatility.
+        */
+        std::pair<Real, Real> momentsAcrossTheAveraging(const GeneralizedBlackScholesProcess& process,
+                                                        const Date& from,
+                                                        const Date& to,
+                                                        Real strike,
+                                                        bool withVariance)
+        {
+            const Real root15 = std::sqrt(15.0);
+            const Real node[3] = {0.5 - root15 / 10.0, 0.5, 0.5 + root15 / 10.0};
+            const Real weight[3] = {5.0 / 18.0, 4.0 / 9.0, 5.0 / 18.0};
+            // tableau[k][j]: the integral from 0 to node k of the quadratic that is 1 at node j and 0 at the others
+            const Real tableau[3][3] = {{5.0 / 36.0, 2.0 / 9.0 - root15 / 15.0, 5.0 / 36.0 - root15 / 30.0},
+                                        {5.0 / 36.0 + root15 / 24.0, 2.0 / 9.0, 5.0 / 36.0 - root15 / 24.0},
+                                        {5.0 / 36.0 + root15 / 30.0, 2.0 / 9.0 + root15 / 15.0, 5.0 / 36.0}};
+            const YieldTermStructure& riskFree = **process.riskFreeRate();
+            const YieldTermStructure& dividend = **process.dividendYield();
+            const BlackVolTermStructure* volatility = withVariance ? &**process.blackVolatility() : nullptr;
+            // each structure's own time of the day's start, 0 on or before its reference date (#518)
+            Time riskFreeTime = detail::ownTime(riskFree, from);
+            Time dividendTime = detail::ownTime(dividend, from);
+            Time volatilityTime = withVariance ? detail::ownTime(*volatility, from) : 0.0;
+            const DiscountFactor riskFreeFrom = riskFree.discount(riskFreeTime);
+            const DiscountFactor dividendFrom = dividend.discount(dividendTime);
+            const Real varianceFrom = withVariance ? volatility->blackVariance(volatilityTime, strike) : 0.0;
+            // the integrals over the days so far, in days, of F, of F expm1(V - V(from)), and over the triangle
+            CompensatedSum meanSum, weightedSum, triangleSum;
+            Real t = 0.0;
+            for (Date d = from; d < to;)
+            {
+                const Date next = std::min(d + 1, to);
+                const Real tNext = daysBetween(from, next), h = tNext - t;
+                const Time riskFreeNext = detail::ownTime(riskFree, next);
+                const Time dividendNext = detail::ownTime(dividend, next);
+                const Time volatilityNext = withVariance ? detail::ownTime(*volatility, next) : 0.0;
+                Real forward[3], weighted[3];
+                for (Size k = 0; k < 3; ++k)
+                {
+                    const Real s = node[k];
+                    forward[k] = dividend.discount(dividendTime + s * (dividendNext - dividendTime)) / dividendFrom *
+                                 (riskFreeFrom / riskFree.discount(riskFreeTime + s * (riskFreeNext - riskFreeTime)));
+                    weighted[k] = 0.0;
+                    if (withVariance)
+                    {
+                        const Real variance =
+                            volatility->blackVariance(volatilityTime + s * (volatilityNext - volatilityTime), strike);
+                        weighted[k] = forward[k] * std::expm1(variance - varianceFrom);
+                    }
+                }
+                Real mean = 0.0, weightedMean = 0.0, triangle = 0.0;
+                for (Size k = 0; k < 3; ++k)
+                {
+                    mean += weight[k] * forward[k];
+                    weightedMean += weight[k] * weighted[k];
+                    triangle +=
+                        weight[k] * forward[k] *
+                        (tableau[k][0] * weighted[0] + tableau[k][1] * weighted[1] + tableau[k][2] * weighted[2]);
+                }
+                // the triangle within the day, and the day against those before it
+                triangleSum.add(h * h * triangle + weightedSum.value() * (h * mean));
+                weightedSum.add(h * weightedMean);
+                meanSum.add(h * mean);
+                t = tNext;
+                riskFreeTime = riskFreeNext;
+                dividendTime = dividendNext;
+                volatilityTime = volatilityNext;
+                d = next;
+            }
+            return {meanSum.value() / t, 2.0 * triangleSum.value() / (t * t)};
+        }
+
+        // Whether a day counter's year fraction is the number of days between the dates over a fixed number: Actual/N
+        // without the last day.  Its name is read once: a DayCounter compares by its name, which it builds anew.
+        bool countsActualDays(const DayCounter& dayCounter)
+        {
+            static const std::string actualN[] = {Actual365Fixed().name(), Actual360().name(), Actual36525().name(),
+                                                  Actual364().name(), Actual366().name()};
+            const std::string name = dayCounter.name();
+            return std::find(std::begin(actualN), std::end(actualN), name) != std::end(actualN);
+        }
+
+        /* Whether Levy's formula is exact across the averaging from `from`: each curve a FlatForward compounded
+           continuously, the volatility a BlackConstantVol, each on an Actual/N day counter without the last day, and
+           none starting after `from`.  Each structure then runs its rate or its variance at one pace per day across
+           the averaging, as the formula takes them.  It only spares the integration's cost: where the moments are
+           integrated on such a market they agree with Levy's, which the engine then keeps.
+        */
+        bool levyIsExact(const GeneralizedBlackScholesProcess& process, const Date& from)
+        {
+            const auto* riskFree = dynamic_cast<const FlatForward*>(process.riskFreeRate().currentLink().get());
+            const auto* dividend = dynamic_cast<const FlatForward*>(process.dividendYield().currentLink().get());
+            const auto* volatility =
+                dynamic_cast<const BlackConstantVol*>(process.blackVolatility().currentLink().get());
+            return riskFree != nullptr && dividend != nullptr && volatility != nullptr &&
+                   riskFree->compounding() == Continuous && dividend->compounding() == Continuous &&
+                   riskFree->referenceDate() <= from && dividend->referenceDate() <= from &&
+                   volatility->referenceDate() <= from && countsActualDays(riskFree->dayCounter()) &&
+                   countsActualDays(dividend->dayCounter()) && countsActualDays(volatility->dayCounter());
+        }
+
+        /* Levy's mean factor and variance, or the ones across the averaging where either differs from Levy's by more
+           than 1e-12 relatively (#619).  Where the carry and the variance are flat over the averaging they agree within
+           1e-15, and the engine keeps Levy's, so that its price is the one before, to the bit; elsewhere they differ by
+           as much as the structures do.
+        */
+        void takeMomentsAcrossTheAveraging(const GeneralizedBlackScholesProcess& process,
+                                           const Date& from,
+                                           const Date& to,
+                                           Real strike,
+                                           bool withVariance,
+                                           Real& meanFactor,
+                                           Real& variance)
+        {
+            if (levyIsExact(process, from))
+                return;
+            const std::pair<Real, Real> acrossTheAveraging =
+                momentsAcrossTheAveraging(process, from, to, strike, withVariance);
+            const auto agrees = [](Real integrated, Real levys)
+            { return std::fabs(integrated - levys) <= 1.0e-12 * std::fabs(levys); };
+            if (!agrees(acrossTheAveraging.first, meanFactor) || !agrees(acrossTheAveraging.second, variance))
+            {
+                meanFactor = acrossTheAveraging.first;
+                variance = acrossTheAveraging.second;
+            }
         }
     }
 
@@ -160,12 +329,11 @@ namespace QuantLib
         }
 
         // An averaging that starts after the clock's start is a forward start (#614). Given the spot at its start, the
-        // average is Levy's over its own span, on the carry and the variance each structure runs from the start to the
-        // expiry, flat over the averaging, as Levy's formula takes them (#619). That spot's mean is the forward to the
-        // start and its log-variance the variance to it, so the average's mean is that forward times Levy's factor,
-        // and the variance to the start adds to its log-variance whole. Levy's formula on each structure's totals to
-        // the expiry, which the engine had taken there, averaged that variance down with the rest and counted the
-        // carry to the start only in part.
+        // average's mean factor and variance are those over its own span, from each structure as it is across it
+        // (#619). That spot's mean is the forward to the start and its log-variance the variance to it, so the
+        // average's mean is that forward times the mean factor, and the variance to the start adds to its
+        // log-variance whole. Levy's formula on each structure's totals to the expiry, which the engine had taken
+        // there, averaged that variance down with the rest and counted the carry to the start only in part.
         if (startDate > clockStart)
         {
             const DiscountFactor riskFreeToStart = detail::riskFreeDiscountOnClock(*process_, startDate);
@@ -173,11 +341,13 @@ namespace QuantLib
             const DiscountFactor riskFreeDiscount = detail::riskFreeDiscountOnClock(*process_, maturity);
             const DiscountFactor dividendDiscount = detail::discountOnClock(process_->dividendYield(), maturity);
             const Real carry = std::log(dividendDiscount / dividendToStart * (riskFreeToStart / riskFreeDiscount));
-            const Real meanFactor = expm1OverX(carry);
-            const Real mean = spot * dividendToStart / riskFreeToStart * meanFactor;
+            Real meanFactor = expm1OverX(carry);
             // With a strike at or below 0 the payoff is sure, as above, and needs no variance.
             if (strike <= 0.0)
             {
+                Real noVariance = 0.0;
+                takeMomentsAcrossTheAveraging(*process_, startDate, maturity, strike, false, meanFactor, noVariance);
+                const Real mean = spot * dividendToStart / riskFreeToStart * meanFactor;
                 results_.value = std::max(Real(payoff->optionType()) * (mean - strike), 0.0) * riskFreeDiscount;
                 return;
             }
@@ -189,7 +359,9 @@ namespace QuantLib
                            << varianceToExpiry << ") is below the one to the averaging's start (" << varianceToStart
                            << ")");
             varianceToExpiry = std::max(varianceToExpiry, varianceToStart);
-            const Real variance = levyVariance(carry, varianceToExpiry - varianceToStart);
+            Real variance = levyVariance(carry, varianceToExpiry - varianceToStart);
+            takeMomentsAcrossTheAveraging(*process_, startDate, maturity, strike, true, meanFactor, variance);
+            const Real mean = spot * dividendToStart / riskFreeToStart * meanFactor;
             const Real stdDev = std::sqrt(varianceToStart + std::log1p(variance / (meanFactor * meanFactor)));
             results_.value = BlackCalculator(payoff->optionType(), strike, mean, stdDev, riskFreeDiscount).value();
             return;
@@ -205,10 +377,8 @@ namespace QuantLib
         Rate dividendYield = detail::zeroRateOnClock(process_->dividendYield(), maturity, T2);
         Real b = riskFreeRate - dividendYield;
 
-        const Real meanFactor = expm1OverX(b * T2);
-        const Real mean = spot * T2 / T * meanFactor;
+        Real meanFactor = expm1OverX(b * T2);
         const DiscountFactor discount = std::exp(-riskFreeRate * T2);
-        const Real Se = mean * discount;
 
         Real X;
         if (T2 < T)
@@ -223,7 +393,14 @@ namespace QuantLib
         }
 
         // With a strike already covered by the fixings so far, the payoff is sure.
-        const Real variance = X > 0.0 ? levyVariance(b * T2, volatility * volatility * T2) : 0.0;
+        Real variance = X > 0.0 ? levyVariance(b * T2, volatility * volatility * T2) : 0.0;
+        // Levy's formula takes the carry and the variance flat over the averaging; the engine takes the mean factor and
+        // the variance from each structure as it is across it, the variance only where the payoff isn't sure (#619).
+        // An averaging that ends where the clock starts has none of it left.
+        if (T2 > 0.0)
+            takeMomentsAcrossTheAveraging(*process_, now, maturity, strike, X > 0.0, meanFactor, variance);
+        const Real mean = spot * T2 / T * meanFactor;
+        const Real Se = mean * discount;
         const Real stdDev = std::sqrt(std::log1p(variance / (meanFactor * meanFactor)));
         const Real eta = Real(payoff->optionType());
         if (stdDev == 0.0)
