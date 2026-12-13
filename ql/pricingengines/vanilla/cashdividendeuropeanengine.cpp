@@ -142,32 +142,19 @@ namespace QuantLib
                     rho[i][j] = rho[j][i] = QL_EPSILON;
         }
 
+        // The call is the dividend discount times the basket's put struck at the spot, and the put the dividend
+        // discount times the basket's call, which the basket's parity makes the call less the discounted forward minus
+        // the strike. Taken as that difference, a put worth nothing was the rounding of two numbers of the size of the
+        // forward, and at zero volatility mostly below zero (#624).
+        const Option::Type basketType = (payoff->optionType() == Option::Call) ? Option::Put : Option::Call;
         BasketOption basketOption(
-            ext::make_shared<AverageBasketPayoff>(ext::make_shared<PlainVanillaPayoff>(Option::Put, process_->x0()),
+            ext::make_shared<AverageBasketPayoff>(ext::make_shared<PlainVanillaPayoff>(basketType, process_->x0()),
                                                   Array(underlyings.size(), 1.0)),
             ext::make_shared<EuropeanExercise>(maturityDate));
 
         basketOption.setPricingEngine(ext::make_shared<ChoiBasketEngine>(processes, rho, 10, 2000, false, true));
 
         const DiscountFactor dividendDiscount = detail::discountOnClock(qTS, maturityDate);
-        if (payoff->optionType() == Option::Call)
-            results_.value = basketOption.NPV() * dividendDiscount;
-        else
-        {
-            const Real divDiscounted =
-                std::accumulate(dividends.begin(), dividends.end(), Real(0),
-                                [this, &qTS](Real acc, const ext::shared_ptr<Dividend>& div) -> Real
-                                {
-                                    return acc + div->amount() *
-                                                     detail::riskFreeDiscountOnClock(*process_, div->date()) /
-                                                     detail::discountOnClock(qTS, div->date());
-                                });
-
-            const Real fwd = (process_->x0() - divDiscounted) * dividendDiscount /
-                             detail::riskFreeDiscountOnClock(*process_, maturityDate);
-
-            results_.value = basketOption.NPV() * dividendDiscount -
-                             (fwd - payoff->strike()) * detail::riskFreeDiscountOnClock(*process_, maturityDate);
-        }
+        results_.value = basketOption.NPV() * dividendDiscount;
     }
 }
