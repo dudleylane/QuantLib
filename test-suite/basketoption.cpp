@@ -2335,6 +2335,9 @@ BOOST_AUTO_TEST_CASE(testChoiBasketEngineWithoutVolatility)
                                 processes, rho, 10.0, std::numeric_limits<Size>::max(), true, controlVariate));
 
                             BOOST_CHECK_SMALL(option.NPV() - value, 1.0e-11);
+                            // with the control variate, options out of the money and some at the forward had priced
+                            // below 0 by the rule's rounding (#626)
+                            BOOST_CHECK_GE(option.NPV(), 0.0);
                             BOOST_CHECK_SMALL(option.result<Real>("forwardDelta 0") -
                                                   cp * inTheMoney * discount * b.weight1,
                                               1.0e-11);
@@ -2345,6 +2348,82 @@ BOOST_AUTO_TEST_CASE(testChoiBasketEngineWithoutVolatility)
                     }
                 }
             }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testChoiBasketEngineControlVariateFarFromTheMoney)
+{
+    BOOST_TEST_MESSAGE("Testing the Choi basket engine's control variate far from the money...");
+
+    // The engine as CashDividendEuropeanEngine's spot model builds it, with the control variate, at lambda = 10 and at
+    // most 2,000 nodes. Taking sum_k Delta_k F_k (fHat_k - 1) off the rule's price, it had priced this put, struck at
+    // 0.3 times the basket's forward, at about -1.28e-6, and had left each forward delta off its limit by up to 2.1e-4
+    // of the discounted weight (#626).
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date maturity = today + 365;
+    const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(maturity);
+
+    const Handle<YieldTermStructure> riskFreeRate(flatRate(today, 0.050686, dc));
+    const DiscountFactor discount = riskFreeRate->discount(maturity);
+
+    const Real spots[] = {111.988022, 95.308685, 46.187423, 99.986521};
+    const Rate yields[] = {0.034570, 0.017959, -0.004826, 0.042653};
+    const Volatility vols[] = {0.521695, 0.141452, 0.084414, 0.324211};
+    const Real loadings[] = {0.985233, 0.464415, 0.981602, 0.798198};
+    const Array weights({0.657286, 0.675999, 0.631995, 0.613701});
+
+    std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>> processes;
+    Real forward = 0.0;
+    for (Size i = 0; i < 4; ++i)
+    {
+        const Handle<YieldTermStructure> dividendYield(flatRate(today, yields[i], dc));
+        processes.push_back(ext::make_shared<BlackScholesMertonProcess>(
+            Handle<Quote>(ext::make_shared<SimpleQuote>(spots[i])), dividendYield, riskFreeRate,
+            Handle<BlackVolTermStructure>(flatVol(today, vols[i], dc))));
+        forward += weights[i] * spots[i] * dividendYield->discount(maturity) / discount;
+    }
+
+    // one factor
+    Matrix rho(4, 4);
+    for (Size i = 0; i < 4; ++i)
+        for (Size j = 0; j < 4; ++j)
+            rho[i][j] = (i == j) ? 1.0 : loadings[i] * loadings[j];
+
+    const ext::shared_ptr<PricingEngine> engine =
+        ext::make_shared<ChoiBasketEngine>(processes, rho, 10.0, 2000, false, true);
+
+    const Real strike = 0.3 * forward;
+    const auto option = [&](Option::Type type)
+    {
+        const auto o = ext::make_shared<BasketOption>(
+            ext::make_shared<AverageBasketPayoff>(ext::make_shared<PlainVanillaPayoff>(type, strike), weights),
+            exercise);
+        o->setPricingEngine(engine);
+        return o;
+    };
+    const auto put = option(Option::Put);
+    const auto call = option(Option::Call);
+
+    // the engine without the control variate at lambda = 40 and at most 1e6 nodes, within 4.5e-15 of it at lambda = 20
+    // and 30; at lambda = 10 and 2,000 nodes the engine is about 0.8 % below it
+    const Real expectedPut = 1.68292e-9;
+    BOOST_CHECK_GE(put->NPV(), 0.0);
+    BOOST_CHECK_SMALL(put->NPV() - expectedPut, 0.02 * expectedPut);
+
+    // a call less a put is the discounted basket forward less the strike
+    BOOST_CHECK_SMALL(call->NPV() - put->NPV() - discount * (forward - strike), 1.0e-13 * forward);
+
+    // so far out of the money the put's forward deltas are about 0, and the call's the discounted weights
+    for (Size k = 0; k < 4; ++k)
+    {
+        BOOST_TEST_CONTEXT("asset " << k)
+        {
+            const std::string name = "forwardDelta " + std::to_string(k);
+            BOOST_CHECK_SMALL(put->result<Real>(name), 1.0e-8 * discount * weights[k]);
+            BOOST_CHECK_SMALL(call->result<Real>(name) - discount * weights[k], 1.0e-8 * discount * weights[k]);
         }
     }
 }
