@@ -44,7 +44,10 @@ namespace QuantLib
 
         Real spot = process_->x0();
         QL_REQUIRE(spot > 0.0, "negative or null underlying");
-        const Date& today = process_->riskFreeRate()->referenceDate();
+        // The option is timed from the earliest of the structures' reference dates, before which none of them has run,
+        // so the spot is the underlying's there: the risk-free curve's reference date where no structure starts before
+        // it, and the date before it from which the others run where they do (#616).
+        const Date today = detail::clockStart(*process_);
         const Date& start = arguments_.lookbackPeriodStart;
         const Date& exercise = arguments_.exercise->lastDate();
         QL_REQUIRE(start >= today, "lookback start date must not be in the past");

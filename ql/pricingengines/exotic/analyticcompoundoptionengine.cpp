@@ -82,12 +82,13 @@ namespace QuantLib
         Real phi = typeDaughter(); // -1 or 1
         Real w = typeMother();     // -1 or 1
 
-        // The engine runs on the volatility's clock: its times are the volatility's day counter's from the risk-free
-        // curve's reference date, and its rates per year of it (#519). It works from discount factors and total
-        // variances, since the option depends only on the underlying at the mother's expiry and on the forward and
-        // the variance between the two expiries; so the curves and the volatility needn't be flat (#529, #530).
-        // The variances are the volatility's to each expiry from its own reference date, with none of it before
-        // (#518), and rTM and rTD, the times the vega and theta take them over, are its own times of the expiries.
+        // The engine runs on the volatility's clock: its times are the volatility's day counter's from the earliest of
+        // the structures' reference dates (#616), and its rates per year of it (#519). It works from discount factors
+        // and total variances, since the option depends only on the underlying at the mother's expiry and on the
+        // forward and the variance between the two expiries; so the curves and the volatility needn't be flat
+        // (#529, #530). The variances are the volatility's to each expiry from its own reference date, with none of it
+        // before (#518), and rTM and rTD, the times the vega and theta take them over, are its own times of the
+        // expiries.
         const Handle<BlackVolTermStructure>& vol = process_->blackVolatility();
         Time rTM = detail::ownTime(**vol, maturityMother());
         Time rTD = detail::ownTime(**vol, maturityDaughter());
@@ -206,27 +207,17 @@ namespace QuantLib
         return arguments_.exercise->lastDate();
     }
 
-    Time AnalyticCompoundOptionEngine::residualTimeDaughter() const
-    {
-        return process_->time(maturityDaughter());
-    }
-
-    Time AnalyticCompoundOptionEngine::residualTimeMother() const
-    {
-        return process_->time(maturityMother());
-    }
-
-    // Where the volatility's day counter puts each maturity, from the risk-free curve's reference date (#519).
+    // Where the volatility's day counter puts each maturity (#519), from the earliest of the structures' reference
+    // dates, before which none of them has run: the risk-free curve's where no structure starts before it (#616).
     Time AnalyticCompoundOptionEngine::volatilityTimeDaughter() const
     {
-        return process_->blackVolatility()->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(),
+        return process_->blackVolatility()->dayCounter().yearFraction(detail::clockStart(*process_),
                                                                       maturityDaughter());
     }
 
     Time AnalyticCompoundOptionEngine::volatilityTimeMother() const
     {
-        return process_->blackVolatility()->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(),
-                                                                      maturityMother());
+        return process_->blackVolatility()->dayCounter().yearFraction(detail::clockStart(*process_), maturityMother());
     }
 
     // The variance to a date, at the daughter's strike: the formulas take one underlying's variance to both expiries,
@@ -261,14 +252,16 @@ namespace QuantLib
         return payoffDaughter()->strike();
     }
 
+    // The risk-free curve from its reference date, with no rate before it starts, and a date before every structure
+    // starts refused (#616).
     DiscountFactor AnalyticCompoundOptionEngine::riskFreeDiscountDaughter() const
     {
-        return process_->riskFreeRate()->discount(residualTimeDaughter());
+        return detail::riskFreeDiscountOnClock(*process_, maturityDaughter());
     }
 
     DiscountFactor AnalyticCompoundOptionEngine::riskFreeDiscountMother() const
     {
-        return process_->riskFreeRate()->discount(residualTimeMother());
+        return detail::riskFreeDiscountOnClock(*process_, maturityMother());
     }
 
     // The dividend discounts, and the rates, where each curve's own day counter puts each maturity (#519).
@@ -287,17 +280,16 @@ namespace QuantLib
         return process_->x0();
     }
 
-    // per year of the volatility's day counter
+    // per year of the volatility's day counter, from the risk-free curve's reference date, with no rate before it
+    // (#616)
     Real AnalyticCompoundOptionEngine::riskFreeRateMother() const
     {
-        return process_->riskFreeRate()->zeroRate(residualTimeMother(), Continuous, NoFrequency).rate() *
-               detail::perYearOf(residualTimeMother(), volatilityTimeMother());
+        return detail::zeroRateOnClock(process_->riskFreeRate(), maturityMother(), volatilityTimeMother());
     }
 
     Real AnalyticCompoundOptionEngine::riskFreeRateDaughter() const
     {
-        return process_->riskFreeRate()->zeroRate(residualTimeDaughter(), Continuous, NoFrequency).rate() *
-               detail::perYearOf(residualTimeDaughter(), volatilityTimeDaughter());
+        return detail::zeroRateOnClock(process_->riskFreeRate(), maturityDaughter(), volatilityTimeDaughter());
     }
 
     Real AnalyticCompoundOptionEngine::dividendRateDaughter() const
