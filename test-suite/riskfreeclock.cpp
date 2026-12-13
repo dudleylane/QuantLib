@@ -45,6 +45,7 @@
 #include <ql/instruments/varianceswap.hpp>
 #include <ql/instruments/writerextensibleoption.hpp>
 #include <ql/math/integrals/gaussianquadratures.hpp>
+#include <ql/math/interpolations/linearinterpolation.hpp>
 #include <ql/methods/finitedifferences/meshers/fdmblackscholesmesher.hpp>
 #include <ql/methods/finitedifferences/meshers/fdmblackscholesmultistrikemesher.hpp>
 #include <ql/methods/finitedifferences/meshers/fdmmeshercomposite.hpp>
@@ -4343,56 +4344,141 @@ BOOST_AUTO_TEST_CASE(testLevyEngineOnAnAveragingThatStartsOnItsExerciseDate)
     }
 }
 
+namespace
+{
+
+    // The average's mean factor and Levy's variance over the averaging from `from` to `to`, given the spot at `from`,
+    // as the market has them (#619): with F the forward to each instant over the one to `from` and V the variance to
+    // it at the strike, the mean factor is the mean of F over the averaging's days, and the variance twice the integral
+    // of F(u) expm1(V(u) - V(from)) F(v) over u < v, over the days squared.  Each structure is read at its own time of
+    // each date, 0 on or before its reference date (#518), and linearly within a day, as the process's clock maps read
+    // it.  Both integrals are taken a day at a time by Gauss-Legendre on five nodes, and the integral of
+    // F expm1(V - V(from)) from the day's start to each node by Gauss-Legendre on five nodes of its own.  Without the
+    // variance, the mean factor alone, a variance of 0, and no read of the volatility.
+    std::pair<Real, Real> levyMomentsAsTheMarketHasThem(
+        const ClockProcess& process, const Date& from, const Date& to, Real strike, bool withVariance = true)
+    {
+        if (to == from)
+            return {1.0, 0.0};
+        const YieldTermStructure& riskFree = **process->riskFreeRate();
+        const YieldTermStructure& dividend = **process->dividendYield();
+        const BlackVolTermStructure& volatility = **process->blackVolatility();
+        const auto own = [](const TermStructure& structure, const Date& d)
+        { return d <= structure.referenceDate() ? 0.0 : structure.timeFromReference(d); };
+        const DiscountFactor riskFreeFrom = riskFree.discount(own(riskFree, from));
+        const DiscountFactor dividendFrom = dividend.discount(own(dividend, from));
+        const Real varianceFrom = withVariance ? volatility.blackVariance(own(volatility, from), strike) : 0.0;
+        GaussLegendreIntegration gauss(5);
+        Real days = 0.0, mean = 0.0, weighted = 0.0, triangle = 0.0;
+        for (Date d = from; d < to; ++d)
+        {
+            const Date next = d + 1;
+            const Time riskFree0 = own(riskFree, d), riskFree1 = own(riskFree, next);
+            const Time dividend0 = own(dividend, d), dividend1 = own(dividend, next);
+            const Time volatility0 = withVariance ? own(volatility, d) : 0.0;
+            const Time volatility1 = withVariance ? own(volatility, next) : 0.0;
+            // at the fraction s of the day
+            const auto forward = [&](Real s)
+            {
+                return dividend.discount(dividend0 + s * (dividend1 - dividend0)) / dividendFrom *
+                       (riskFreeFrom / riskFree.discount(riskFree0 + s * (riskFree1 - riskFree0)));
+            };
+            const auto weightedForward = [&](Real s)
+            {
+                if (!withVariance)
+                    return 0.0;
+                const Real variance = volatility.blackVariance(volatility0 + s * (volatility1 - volatility0), strike);
+                return forward(s) * std::expm1(variance - varianceFrom);
+            };
+            Real dayMean = 0.0, dayWeighted = 0.0, dayTriangle = 0.0;
+            for (Size k = 0; k < gauss.order(); ++k)
+            {
+                const Real s = 0.5 * (1.0 + gauss.x()[k]), weight = 0.5 * gauss.weights()[k];
+                Real toNode = 0.0;
+                for (Size j = 0; j < gauss.order(); ++j)
+                    toNode += 0.5 * gauss.weights()[j] * weightedForward(0.5 * s * (1.0 + gauss.x()[j]));
+                dayMean += weight * forward(s);
+                dayWeighted += weight * weightedForward(s);
+                dayTriangle += weight * forward(s) * s * toNode;
+            }
+            // the triangle within the day, and the day against those before it
+            triangle += dayTriangle + weighted * dayMean;
+            weighted += dayWeighted;
+            mean += dayMean;
+            days += 1.0;
+        }
+        return {mean / days, 2.0 * triangle / (days * days)};
+    }
+
+    // Levy's engine's price as the market has it (#619): Black's formula on the lognormal with the average's first two
+    // moments, from each structure as it is across the averaging.  From the clock's start, the earliest reference date,
+    // the fixings so far, at the given average, weigh as the engine weighs them, by the risk-free curve's time (#630).
+    // An averaging that starts later is a forward start: given the spot at its start, whose mean is the forward to it
+    // and whose log-variance is the variance to it, the average is the one over its own span, so its mean is that
+    // forward times the mean factor and the variance to the start adds to its log-variance whole.  With the fixings so
+    // far covering the strike, or a forward start's strike at or below 0, the payoff is sure.
+    Real levyPriceAsTheMarketHasIt(const ClockProcess& process,
+                                   Option::Type type,
+                                   Real strike,
+                                   const Date& start,
+                                   const Date& expiry,
+                                   Real average)
+    {
+        const auto discount = [](const Handle<YieldTermStructure>& curve, const Date& d)
+        { return d <= curve->referenceDate() ? 1.0 : curve->discount(d); };
+        const Date clockStart =
+            std::min({process->riskFreeRate()->referenceDate(), process->dividendYield()->referenceDate(),
+                      process->blackVolatility()->referenceDate()});
+        const Real eta = type == Option::Call ? 1.0 : -1.0;
+        const DiscountFactor riskFree = discount(process->riskFreeRate(), expiry);
+        if (start > clockStart)
+        {
+            const Real forwardToStart =
+                process->x0() * discount(process->dividendYield(), start) / discount(process->riskFreeRate(), start);
+            if (strike <= 0.0)
+            {
+                const Real meanFactor = levyMomentsAsTheMarketHasThem(process, start, expiry, strike, false).first;
+                return std::max(eta * (forwardToStart * meanFactor - strike), 0.0) * riskFree;
+            }
+            const auto [meanFactor, variance] = levyMomentsAsTheMarketHasThem(process, start, expiry, strike);
+            const Real toStart = start <= process->blackVolatility()->referenceDate() ?
+                                     0.0 :
+                                     process->blackVolatility()->blackVariance(start, strike);
+            return blackFormula(type, strike, forwardToStart * meanFactor,
+                                std::sqrt(toStart + std::log1p(variance / (meanFactor * meanFactor))), riskFree);
+        }
+        const DayCounter clock = process->riskFreeRate()->dayCounter();
+        const Time T = clock.yearFraction(start, expiry), T2 = clock.yearFraction(clockStart, expiry);
+        const Real X = strike - (T - T2) / T * average;
+        const auto [meanFactor, variance] = levyMomentsAsTheMarketHasThem(process, clockStart, expiry, strike, X > 0.0);
+        const Real mean = process->x0() * T2 / T * meanFactor;
+        if (X <= 0.0)
+            return std::max(eta * (mean - X), 0.0) * riskFree;
+        return blackFormula(type, X, mean, std::sqrt(std::log1p(variance / (meanFactor * meanFactor))), riskFree);
+    }
+
+}
+
 BOOST_AUTO_TEST_CASE(testLevyEngineOnForwardStartAveragings)
 {
     BOOST_TEST_MESSAGE("Testing Levy's engine on averagings that start after the structures...");
 
-    // An averaging that starts after the structures' earliest reference date is a forward start.  Levy's formula takes
-    // the average's first two moments with the carry and the variance flat over the averaging, and prices Black's
-    // formula on a lognormal with those moments: given the spot at the start, the average is Levy's over the averaging,
-    // so its mean is the forward to the start times the averaging's mean factor, and the variance to the start adds to
-    // its log-variance whole.  Here the moments are integrated by Gauss-Legendre from the forward and the variance to
-    // the averaging's two ends, each structure read from its own reference date, with none of it before (#518).  The
-    // engine had taken Levy's formula on each structure's totals to the expiry: where the risk-free curve starts two
-    // days after the dividend curve and the volatility, an option three days out averaging from that curve's reference
-    // date priced 13 % low (#614), and where every structure starts today it refused an averaging that starts
-    // later.  From the earliest reference date it takes the same moments, as before.  With a strike at or below 0 the
-    // payoff is sure.
+    // An averaging that starts after the structures' earliest reference date is a forward start.  The engine prices
+    // Black's formula on a lognormal with the average's first two moments: given the spot at the start, the average is
+    // the one over the averaging, so its mean is the forward to the start times the averaging's mean factor, and the
+    // variance to the start adds to its log-variance whole.  The moments here are levyPriceAsTheMarketHasIt()'s, from
+    // each structure as it is across the averaging (#619), each read from its own reference date, with none of it
+    // before (#518).  The engine had taken Levy's formula on each structure's totals to the expiry: where the risk-free
+    // curve starts two days after the dividend curve and the volatility, an option three days out averaging from that
+    // curve's reference date priced 13 % low (#614), and where every structure starts today it refused an averaging
+    // that starts later.  An averaging from the earliest reference date takes the same moments.  With a strike at or
+    // below 0 the payoff is sure.
     Settings::instance().evaluationDate() = Date(10, November, 2026);
     const Date today = Settings::instance().evaluationDate();
 
-    const auto discount = [](const Handle<YieldTermStructure>& curve, const Date& d)
-    { return d <= curve->referenceDate() ? 1.0 : curve->discount(d); };
-    const auto variance = [](const Handle<BlackVolTermStructure>& vol, const Date& d, Real strike)
-    { return d <= vol->referenceDate() ? 0.0 : vol->blackVariance(d, strike); };
-    const GaussLegendreIntegration gauss(20);
-    const auto overUnit = [&gauss](const std::function<Real(Real)>& f)
-    { return 0.5 * gauss([&f](Real x) { return f(0.5 * (1.0 + x)); }); };
-    const auto expected = [&](const ClockProcess& process, Option::Type type, Real strike, Integer start, Integer days)
-    {
-        const Date from = today + start, to = today + days;
-        const Real forwardToStart =
-            process->x0() * discount(process->dividendYield(), from) / discount(process->riskFreeRate(), from);
-        const Real carry = std::log(process->x0() * discount(process->dividendYield(), to) /
-                                    discount(process->riskFreeRate(), to) / forwardToStart);
-        const Real toStart = variance(process->blackVolatility(), from, strike);
-        const Real over = variance(process->blackVolatility(), to, strike) - toStart;
-        const Real mean = forwardToStart * overUnit([&](Real u) { return std::exp(carry * u); });
-        // twice the covariance of the spot at s u and at u, over 0 < s < 1 and 0 < u < 1
-        const Real averageVariance =
-            2.0 * forwardToStart * forwardToStart *
-            overUnit(
-                [&](Real u)
-                {
-                    return u * std::exp(carry * u) *
-                           overUnit([&](Real s)
-                                    { return std::exp(carry * s * u) * std::expm1(toStart + over * s * u); });
-                });
-        const DiscountFactor riskFree = discount(process->riskFreeRate(), to);
-        if (strike <= 0.0)
-            return std::max(Real(type) * (mean - strike), 0.0) * riskFree;
-        return blackFormula(type, strike, mean, std::sqrt(std::log1p(averageVariance / (mean * mean))), riskFree);
-    };
+    const auto expected =
+        [&today](const ClockProcess& process, Option::Type type, Real strike, Integer start, Integer days)
+    { return levyPriceAsTheMarketHasIt(process, type, strike, today + start, today + days, 100.0); };
     const auto levy = [](const ClockProcess& process, Option::Type type, Real strike, Integer start, Integer days)
     {
         ContinuousAveragingAsianOption option(Average::Arithmetic, Date(Settings::instance().evaluationDate()) + start,
@@ -4533,6 +4619,167 @@ BOOST_AUTO_TEST_CASE(testLevyEngineOnForwardStartAveragings)
         {
             BOOST_ERROR(e.what());
         }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testLevyEngineOnStructuresThatChangeOverTheAveraging)
+{
+    BOOST_TEST_MESSAGE("Testing Levy's engine on structures that change over the averaging...");
+
+    // Levy's formula takes the carry and the variance flat over the averaging, and the engine took it on each
+    // structure's totals to the expiry whatever the market (#619): a volatility of 40 % over the first 30 days and 20 %
+    // after them priced a call on a year's average at the money 12.0 % low, a risk-free forward rising from 1 % to 9 %
+    // over the year 7.50 % high, and #518's market, where the dividend curve starts a day into the averaging and the
+    // volatility two days into it, a call on a three-day average 179 % high.  The engine now takes the average's two
+    // moments from each structure as it is across the averaging, as levyPriceAsTheMarketHasIt() does, and keeps Levy's
+    // where both agree within 1e-12.  Where each curve is a FlatForward compounded continuously and the volatility a
+    // BlackConstantVol, each counting actual days over a fixed year and none starting after the averaging, Levy's
+    // formula is exact, and the engine doesn't integrate.  Beside the issue's markets, each of the others fails one of
+    // those alone: a risk-free curve compounded simply, and a risk-free curve, a dividend curve or a volatility on
+    // 30/360, which counts days in lumps.  Each is priced on an averaging from today, on one that started 30 days ago
+    // at an average of 95, and on one from tomorrow, a forward start.
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const Date today = Settings::instance().evaluationDate();
+    const DayCounter dc = Actual365Fixed();
+    const DayCounter thirty = Thirty360(Thirty360::BondBasis);
+    const auto curve = [today](Rate rate, const DayCounter& dayCounter, Compounding compounding)
+    { return Handle<YieldTermStructure>(ext::make_shared<FlatForward>(today, rate, dayCounter, compounding)); };
+    const auto constantVol = [today](Volatility vol, const DayCounter& dayCounter)
+    {
+        return Handle<BlackVolTermStructure>(
+            ext::make_shared<BlackConstantVol>(today, NullCalendar(), vol, dayCounter));
+    };
+    const auto market = [](const Handle<YieldTermStructure>& dividend, const Handle<YieldTermStructure>& riskFree,
+                           const Handle<BlackVolTermStructure>& vol)
+    {
+        return ext::make_shared<GeneralizedBlackScholesProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
+                                                                dividend, riskFree, vol);
+    };
+    const auto rising = [today, dc]()
+    {
+        return Handle<YieldTermStructure>(ext::make_shared<InterpolatedForwardCurve<Linear>>(
+            std::vector<Date>{today, today + 365, today + 3 * 365}, std::vector<Rate>{0.01, 0.09, 0.09}, dc,
+            NullCalendar(), Linear()));
+    };
+    const std::pair<std::string, std::function<ClockProcess(Volatility)>> markets[] = {
+        {"the volatility twice as high over the first 30 days",
+         [=](Volatility vol)
+         {
+             // the variance to day 30 at twice the volatility, and at the volatility from then on
+             const Handle<BlackVolTermStructure> twiceAsHigh(ext::make_shared<BlackVarianceCurve>(
+                 today, std::vector<Date>{today + 30, today + 365},
+                 std::vector<Volatility>{2.0 * vol, vol * std::sqrt((4.0 * 30.0 + 335.0) / 365.0)}, dc));
+             return market(curve(0.02, dc, Continuous), curve(0.05, dc, Continuous), twiceAsHigh);
+         }},
+        {"a risk-free forward rising from 1 % to 9 % over the year",
+         [=](Volatility vol) { return market(curve(0.02, dc, Continuous), rising(), constantVol(vol, dc)); }},
+        {"the dividend curve and the volatility after the risk-free curve", laterStructuresProcess},
+        {"the risk-free curve two days after the others", laterRiskFreeProcess},
+        {"a risk-free curve compounded simply", [=](Volatility vol)
+         { return market(curve(0.02, dc, Continuous), curve(0.05, dc, Simple), constantVol(vol, dc)); }},
+        {"a risk-free curve on 30/360", [=](Volatility vol)
+         { return market(curve(0.02, dc, Continuous), curve(0.05, thirty, Continuous), constantVol(vol, dc)); }},
+        {"a dividend curve on 30/360", [=](Volatility vol)
+         { return market(curve(0.02, thirty, Continuous), curve(0.05, dc, Continuous), constantVol(vol, dc)); }},
+        {"a volatility on 30/360", [=](Volatility vol)
+         { return market(curve(0.02, dc, Continuous), curve(0.05, dc, Continuous), constantVol(vol, thirty)); }}};
+    const auto levy =
+        [today](const ClockProcess& process, Option::Type type, Real strike, Integer start, Integer days, Real average)
+    {
+        ContinuousAveragingAsianOption option(Average::Arithmetic, today + start, clockPayoff(type, strike),
+                                              clockExercise(days));
+        option.setPricingEngine(ext::make_shared<ContinuousArithmeticAsianLevyEngine>(
+            process, Handle<Quote>(ext::make_shared<SimpleQuote>(average))));
+        return option.NPV();
+    };
+    const auto check = [&](const std::string& name, const ClockProcess& process, Option::Type type, Real strike,
+                           Integer start, Integer days, Real average)
+    {
+        BOOST_TEST_CONTEXT(name << ", " << (type == Option::Call ? "call" : "put") << " at " << strike
+                                << " averaged from day " << start << " to day " << days)
+        {
+            try
+            {
+                checkClockClose(levy(process, type, strike, start, days, average),
+                                levyPriceAsTheMarketHasIt(process, type, strike, today + start, today + days, average));
+            }
+            catch (std::exception& e)
+            {
+                BOOST_ERROR(e.what());
+            }
+        }
+    };
+
+    for (const auto& [name, process] : markets)
+    {
+        for (Volatility vol : {0.20, 0.0})
+        {
+            const ClockProcess p = process(vol);
+            for (Integer days : {3, 30, 365})
+            {
+                for (Integer start : {-30, 0, 1})
+                {
+                    for (Option::Type type : {Option::Call, Option::Put})
+                    {
+                        for (Real strike : {90.0, 100.0, 110.0})
+                            check(name + (vol > 0.0 ? ", at a volatility of 20 %" : ", at no volatility"), p, type,
+                                  strike, start, days, 95.0);
+                    }
+                }
+            }
+        }
+    }
+
+    // Where the fixings so far cover the strike the payoff is sure, and the engine takes the mean factor alone from
+    // the structures, with no variance.
+    for (const auto& [name, process] : markets)
+    {
+        for (Integer days : {3, 365})
+        {
+            for (Option::Type type : {Option::Call, Option::Put})
+                check(name, process(0.20), type, 5.0, -30, days, 95.0);
+        }
+    }
+
+    // An averaging that ends today, where the clock starts, has none of it left: the option pays what the fixings so
+    // far give, and the engine takes no moments over no days.  Events on the evaluation date are included here, or the
+    // option, exercised on that date, would be expired and priced at 0 without the engine.
+    {
+        SavedSettings backup;
+        Settings::instance().includeReferenceDateEvents() = true;
+        for (const auto& [name, process] : markets)
+        {
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                for (Real strike : {90.0, 100.0, 110.0})
+                {
+                    BOOST_TEST_CONTEXT(name << ", " << (type == Option::Call ? "call" : "put") << " at " << strike
+                                            << " averaged from day -30 to today")
+                    {
+                        checkClockClose(levy(process(0.20), type, strike, -30, 0, 95.0),
+                                        std::max((type == Option::Call ? 1.0 : -1.0) * (95.0 - strike), 0.0));
+                    }
+                }
+            }
+        }
+    }
+
+    // A forward start with a strike at or below 0 pays for sure and reads no volatility, so one that ends before the
+    // expiry refuses none of it.
+    const ClockProcess shortVolatility =
+        market(curve(0.02, dc, Continuous), rising(),
+               Handle<BlackVolTermStructure>(ext::make_shared<BlackVarianceCurve>(today, std::vector<Date>{today + 180},
+                                                                                  std::vector<Volatility>{0.20}, dc)));
+    for (Option::Type type : {Option::Call, Option::Put})
+        check("a volatility that ends on day 180", shortVolatility, type, -10.0, 30, 365, 100.0);
+
+    // The engine weighs each day of the averaging alike, whatever the structures' day counters: with no rates, an
+    // averaging from today has one price whatever the curves' day counters, beside a volatility on 30/360.
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        checkOnEveryCurveClock(
+            std::string(type == Option::Call ? "call" : "put") + " averaged from today",
+            [=](const ClockProcess& process) { return levy(process, type, 100.0, 0, 365, 100.0); }, 0.20);
     }
 }
 
