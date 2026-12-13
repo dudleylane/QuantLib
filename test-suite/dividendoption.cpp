@@ -1257,6 +1257,95 @@ BOOST_AUTO_TEST_CASE(testCashDividendEuropeanEngineWithSingleDividends)
 }
 
 
+BOOST_AUTO_TEST_CASE(testCashDividendSpotModelPutsOutOfTheMoney)
+{
+    BOOST_TEST_MESSAGE("Testing cash-dividend European engine's spot model on puts out of the money...");
+
+    // The spot model prices a put as the dividend discount times the basket's call on the dividends and the strike,
+    // struck at the spot, as it prices a call from the basket's put. Until #624 it took the put from the call by
+    // parity, so a put worth nothing was the rounding of two numbers of the size of the forward: below zero at zero
+    // volatility, and above it up to 1.5e-13 where the escrowed model prices the put below 1e-20.
+    const DayCounter dc = Actual365Fixed();
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+
+    const Real spot = 100.0;
+    for (Rate r : {0.0, 0.01, 0.03, 0.05})
+        for (Rate q : {0.0, 0.02})
+            for (Volatility vol : {0.0, 0.01, 0.10, 0.40})
+            {
+                const Handle<YieldTermStructure> rTS(flatRate(today, r, dc));
+                const Handle<YieldTermStructure> qTS(flatRate(today, q, dc));
+                const ext::shared_ptr<BlackScholesMertonProcess> process = ext::make_shared<BlackScholesMertonProcess>(
+                    Handle<Quote>(ext::make_shared<SimpleQuote>(spot)), qTS, rTS,
+                    Handle<BlackVolTermStructure>(flatVol(today, vol, dc)));
+
+                for (Integer days : {3, 30, 182, 365})
+                    for (Size n : {1, 2})
+                    {
+                        // a dividend of 2 halfway to the expiry, or two of 1 at a third and at two thirds of the way
+                        std::vector<Date> dividendDates;
+                        for (Size i = 1; i <= n; ++i)
+                            dividendDates.push_back(today + Integer(i) * days / Integer(n + 1));
+                        const std::vector<Real> dividendAmounts(n, 2.0 / Real(n));
+                        const DividendSchedule dividends = DividendVector(dividendDates, dividendAmounts);
+
+                        const ext::shared_ptr<PricingEngine> spotEngine =
+                            ext::make_shared<CashDividendEuropeanEngine>(process, dividends);
+                        const ext::shared_ptr<PricingEngine> escrowedEngine =
+                            ext::make_shared<CashDividendEuropeanEngine>(process, dividends,
+                                                                         CashDividendEuropeanEngine::Escrowed);
+
+                        const Date maturity = today + days;
+                        Real dividendValue = 0.0;
+                        for (Size i = 0; i < n; ++i)
+                            dividendValue +=
+                                dividendAmounts[i] * rTS->discount(dividendDates[i]) / qTS->discount(dividendDates[i]);
+                        const Real forward = (spot - dividendValue) * qTS->discount(maturity) / rTS->discount(maturity);
+
+                        const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(maturity);
+                        for (Real strike : {30.0, 40.0, 50.0, 70.0, 100.0, 130.0, 170.0})
+                        {
+                            VanillaOption put(ext::make_shared<PlainVanillaPayoff>(Option::Put, strike), exercise);
+                            VanillaOption call(ext::make_shared<PlainVanillaPayoff>(Option::Call, strike), exercise);
+                            put.setPricingEngine(spotEngine);
+                            call.setPricingEngine(spotEngine);
+                            const Real value = put.NPV();
+
+                            // The put is still the call less the discounted forward minus the strike, to the
+                            // basket's rounding: at most 3.6e-15 of the spot on these options.
+                            const Real byParity = call.NPV() - (forward - strike) * rTS->discount(maturity);
+                            if (std::fabs(value - byParity) > 1.0e-13 * spot)
+                                BOOST_ERROR("spot model's put away from the call by parity"
+                                            << "\n    risk-free rate : " << r << "\n    dividend yield : " << q
+                                            << "\n    volatility     : " << vol << "\n    expiry in      : " << days
+                                            << " days\n    dividends      : " << n << "\n    strike         : "
+                                            << strike << std::scientific << "\n    put            : " << value
+                                            << "\n    by parity      : " << byParity << std::defaultfloat);
+
+                            // At zero volatility a put out of the money is worth 0, as in the escrowed model. Above
+                            // it, a put the escrowed model prices below 1e-20 is at most 2.1e-20 here, and 1e-18 lies
+                            // far below the rounding of the forward.
+                            if (strike < forward)
+                            {
+                                put.setPricingEngine(escrowedEngine);
+                                const Real escrowed = put.NPV();
+                                const Real bound = (vol == 0.0) ? 0.0 : 1.0e-18;
+                                if (escrowed < 1.0e-20 && (value < 0.0 || value > bound))
+                                    BOOST_ERROR("spot model's put out of the money "
+                                                << (vol == 0.0 ? "not 0" : "below 0 or above 1e-18")
+                                                << "\n    risk-free rate : " << r << "\n    dividend yield : " << q
+                                                << "\n    volatility     : " << vol << "\n    expiry in      : " << days
+                                                << " days\n    dividends      : " << n << "\n    strike         : "
+                                                << strike << std::scientific << "\n    spot model     : " << value
+                                                << "\n    escrowed model : " << escrowed << std::defaultfloat);
+                            }
+                        }
+                    }
+            }
+}
+
+
 BOOST_AUTO_TEST_CASE(testZeroStrikeCallWithCashDividends)
 {
     BOOST_TEST_MESSAGE("Testing zero strike call with cash dividend model...");
