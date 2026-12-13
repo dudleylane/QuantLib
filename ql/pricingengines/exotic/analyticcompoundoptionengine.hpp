@@ -66,8 +66,6 @@ namespace QuantLib
         ext::shared_ptr<GeneralizedBlackScholesProcess> process_;
 
         // helper methods
-        Time residualTimeMother() const;
-        Time residualTimeDaughter() const;
         Time volatilityTimeMother() const;
         Time volatilityTimeDaughter() const;
 

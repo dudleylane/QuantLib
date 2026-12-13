@@ -37,13 +37,15 @@ namespace QuantLib
         It doesn't currently cover the case of knock-in
         partial-time end options.
 
-        A start window watches the underlying from today, and so
-        does an end window of type B2 whose cover date is today.
-        A spot already past the barrier is then refused with
-        "barrier touched", as in AnalyticBarrierEngine.
+        The engine times the option from today, the earliest of
+        the curves' and the volatility's reference dates. A start
+        window watches the underlying from today, and so does an
+        end window of type B2 whose cover date is today. A spot
+        already past the barrier is then refused with "barrier
+        touched", as in AnalyticBarrierEngine.
 
-        A cover date before the evaluation date is refused, since
-        part of the window would be in the past.
+        A cover date before today is refused, since part of the
+        window would be in the past.
 
         The formulas take the curves and the volatility through
         the discount factors and the variances to the cover date

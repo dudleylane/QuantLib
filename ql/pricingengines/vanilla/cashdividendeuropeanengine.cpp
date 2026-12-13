@@ -58,25 +58,23 @@ namespace QuantLib
         const Handle<YieldTermStructure> rTS = process_->riskFreeRate();
         const Handle<YieldTermStructure> qTS = process_->dividendYield();
 
-        const Date settlementDate = rTS->referenceDate();
+        // The option is timed from the earliest of the structures' reference dates, before which none of them has run,
+        // so the spot is the underlying's there and the dividends are those paid from then on. Maturity is the
+        // risk-free curve's time from then, the risk-free curve is read from its own reference date, with no rate
+        // before it starts, and a date before every structure starts is refused (#616).
+        const Date start = detail::clockStart(*process_);
         const Date maturityDate = exercise->lastDate();
-        const Time maturity = process_->time(maturityDate);
-        // The dividends are taken from the risk-free curve's reference date, so an exercise before it would leave out
-        // any paid between the earliest reference date and the exercise (#616): such an exercise is refused, as the
-        // reads of the risk-free curve by date refused it until #615.
-        QL_REQUIRE(maturityDate >= settlementDate,
-                   "exercise date (" << maturityDate << ") before the risk-free curve's reference date ("
-                                     << settlementDate << ")");
+        const Time maturity = detail::clockTime(*process_, maturityDate);
 
         DividendSchedule dividends;
         std::copy_if(dividends_.begin(), dividends_.end(), std::back_inserter(dividends),
-                     [settlementDate, maturityDate](const ext::shared_ptr<Dividend>& div) -> bool
-                     { return (div->date() >= settlementDate && div->date() <= maturityDate && div->amount() > 0.0); });
+                     [start, maturityDate](const ext::shared_ptr<Dividend>& div) -> bool
+                     { return (div->date() >= start && div->date() <= maturityDate && div->amount() > 0.0); });
         std::sort(dividends.begin(), dividends.end(),
                   [](const ext::shared_ptr<Dividend>& d1, const ext::shared_ptr<Dividend>& d2)
                   { return d1->date() < d2->date(); });
 
-        if (cashDividendModel_ == Escrowed || (dividends.size() == 1 && dividends.back()->date() == settlementDate))
+        if (cashDividendModel_ == Escrowed || (dividends.size() == 1 && dividends.back()->date() == start))
         {
             VanillaOption option(payoff, exercise);
             option.setPricingEngine(ext::make_shared<AnalyticDividendEuropeanEngine>(process_, dividends_));
@@ -105,27 +103,25 @@ namespace QuantLib
 
         const Handle<BlackVolTermStructure> volTS = process_->blackVolatility();
 
-        const Handle<YieldTermStructure> zeroRateTS(
-            ext::make_shared<FlatForward>(settlementDate, 0.0, rTS->dayCounter()));
+        const Handle<YieldTermStructure> zeroRateTS(ext::make_shared<FlatForward>(start, 0.0, rTS->dayCounter()));
 
         // Each underlying's volatility, its variance over maturity, is per year of maturity's day counter, the
-        // risk-free curve's, and counts on it (#468) from the settlement date, where maturity starts, whatever the
+        // risk-free curve's, and counts on it (#468) from the clock's start, where maturity starts, whatever the
         // volatility's own reference date: the variance is the volatility's by date, with none of it before that
         // (#518). The dividend curve and the volatility are read through the helpers, which hold either at no rate and
-        // no variance before it starts (#555).
+        // no variance before it starts (#555), and so is the risk-free curve (#616).
         std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>> processes;
         for (const auto& div : underlyings)
         {
-            const Rate r_mod = std::log(rTS->discount(div->date())) / maturity;
+            const Rate r_mod = std::log(detail::riskFreeDiscountOnClock(*process_, div->date())) / maturity;
             const Rate q_mod = std::log(detail::discountOnClock(qTS, div->date())) / maturity;
 
             processes.emplace_back(ext::make_shared<GeneralizedBlackScholesProcess>(
                 Handle<Quote>(ext::make_shared<SimpleQuote>(div->amount())),
-                Handle<YieldTermStructure>(
-                    ext::make_shared<FlatForward>(settlementDate, q_mod - r_mod, rTS->dayCounter())),
+                Handle<YieldTermStructure>(ext::make_shared<FlatForward>(start, q_mod - r_mod, rTS->dayCounter())),
                 zeroRateTS,
                 Handle<BlackVolTermStructure>(ext::make_shared<BlackConstantVol>(
-                    settlementDate, volTS->calendar(),
+                    start, volTS->calendar(),
                     Handle<Quote>(ext::make_shared<SimpleQuote>(
                         std::sqrt(detail::blackVarianceOnClock(volTS, div->date(), strike) / maturity))),
                     rTS->dayCounter()))));
@@ -158,17 +154,20 @@ namespace QuantLib
             results_.value = basketOption.NPV() * dividendDiscount;
         else
         {
-            const Real divDiscounted = std::accumulate(
-                dividends.begin(), dividends.end(), Real(0),
-                [&rTS, &qTS](Real acc, const ext::shared_ptr<Dividend>& div) -> Real
-                {
-                    return acc + div->amount() * rTS->discount(div->date()) / detail::discountOnClock(qTS, div->date());
-                });
+            const Real divDiscounted =
+                std::accumulate(dividends.begin(), dividends.end(), Real(0),
+                                [this, &qTS](Real acc, const ext::shared_ptr<Dividend>& div) -> Real
+                                {
+                                    return acc + div->amount() *
+                                                     detail::riskFreeDiscountOnClock(*process_, div->date()) /
+                                                     detail::discountOnClock(qTS, div->date());
+                                });
 
-            const Real fwd = (process_->x0() - divDiscounted) * dividendDiscount / rTS->discount(maturityDate);
+            const Real fwd = (process_->x0() - divDiscounted) * dividendDiscount /
+                             detail::riskFreeDiscountOnClock(*process_, maturityDate);
 
-            results_.value =
-                basketOption.NPV() * dividendDiscount - (fwd - payoff->strike()) * rTS->discount(maturityDate);
+            results_.value = basketOption.NPV() * dividendDiscount -
+                             (fwd - payoff->strike()) * detail::riskFreeDiscountOnClock(*process_, maturityDate);
         }
     }
 }
