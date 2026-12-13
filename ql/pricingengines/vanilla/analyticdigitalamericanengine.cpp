@@ -50,10 +50,10 @@ namespace QuantLib
         Real spot = process_->stateVariable()->value();
         QL_REQUIRE(spot > 0.0, "negative or null underlying given");
 
-        // the volatility and the dividend curve from their own reference dates, none of either before it starts (#555)
+        // each structure from its own reference date, none of it before it starts (#555, #615)
         Real variance = detail::blackVarianceOnClock(process_->blackVolatility(), ex->lastDate(), payoff->strike());
         Rate dividendDiscount = detail::discountOnClock(process_->dividendYield(), ex->lastDate());
-        Rate riskFreeDiscount = process_->riskFreeRate()->discount(ex->lastDate());
+        Rate riskFreeDiscount = detail::riskFreeDiscountOnClock(*process_, ex->lastDate());
 
         if (ex->payoffAtExpiry())
         {
@@ -71,8 +71,8 @@ namespace QuantLib
                 results_.delta = pricer.delta();
                 results_.gamma = pricer.gamma();
 
-                DayCounter rfdc = process_->riskFreeRate()->dayCounter();
-                Time t = rfdc.yearFraction(process_->riskFreeRate()->referenceDate(), arguments_.exercise->lastDate());
+                // the risk-free curve's own time, 0 for an exercise before it starts (#615)
+                Time t = detail::ownTime(**process_->riskFreeRate(), arguments_.exercise->lastDate());
                 results_.rho = pricer.rho(t);
             }
         }

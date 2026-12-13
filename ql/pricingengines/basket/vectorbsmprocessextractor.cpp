@@ -44,8 +44,10 @@ namespace QuantLib::detail
 
     DiscountFactor VectorBsmProcessExtractor::getInterestRateDf(const Date& maturityDate) const
     {
+        // each risk-free curve from its reference date, with no rate before it starts, and a date before every
+        // structure of a process starts refused (#615)
         const Array dr = extractProcesses([maturityDate](const auto& p) -> DiscountFactor
-                                          { return p->riskFreeRate()->discount(maturityDate); });
+                                          { return detail::riskFreeDiscountOnClock(*p, maturityDate); });
 
         QL_REQUIRE(
             std::equal(dr.begin() + 1, dr.end(), dr.begin(), [](Real a, Real b) -> bool { return close_enough(a, b); }),

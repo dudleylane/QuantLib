@@ -70,9 +70,13 @@ namespace QuantLib
                                                      payoff->strike());
         DiscountFactor dividendDiscount =
             detail::discountOnClock(process_->dividendYield(), arguments_.exercise->lastDate());
-        DiscountFactor df = discountPtr->discount(arguments_.exercise->lastDate());
+        // The risk-free curve from its reference date, with no rate before it starts, a date before every structure
+        // starts refused; and the discount curve, where one is given, from its own (#615).
         DiscountFactor riskFreeDiscountForFwdEstimation =
-            process_->riskFreeRate()->discount(arguments_.exercise->lastDate());
+            detail::riskFreeDiscountOnClock(*process_, arguments_.exercise->lastDate());
+        DiscountFactor df = discountCurve_.empty() ?
+                                riskFreeDiscountForFwdEstimation :
+                                detail::discountOnClock(discountCurve_, arguments_.exercise->lastDate());
         Real spot = process_->stateVariable()->value();
         QL_REQUIRE(spot > 0.0, "negative or null underlying given");
         Real forwardPrice = spot * dividendDiscount / riskFreeDiscountForFwdEstimation;
@@ -86,8 +90,13 @@ namespace QuantLib
         results_.elasticity = black.elasticity(spot);
         results_.gamma = black.gamma(spot);
 
+        // the risk-free curve's time, on the discount curve's day counter as before, and 0 for an exercise before it
+        // starts (#615)
         DayCounter rfdc = discountPtr->dayCounter();
-        Time t = rfdc.yearFraction(process_->riskFreeRate()->referenceDate(), arguments_.exercise->lastDate());
+        const Date& riskFreeReference = process_->riskFreeRate()->referenceDate();
+        Time t = arguments_.exercise->lastDate() < riskFreeReference ?
+                     0.0 :
+                     rfdc.yearFraction(riskFreeReference, arguments_.exercise->lastDate());
         results_.rho = black.rho(t);
 
         // the dividend curve's own time and the volatility's, 0 for an exercise before either starts (#555)

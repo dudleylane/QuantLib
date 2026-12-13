@@ -59,12 +59,12 @@ namespace QuantLib
         // S = spot
         Real spot = process_->stateVariable()->value();
 
-        // For the B&S formulae, the dividend curve and the volatility from their own reference dates, with none of
-        // either before it starts (#555):
+        // For the B&S formulae, each curve and the volatility from its own reference date, with none of it before it
+        // starts, and a date before every structure starts refused (#555, #615):
         const Date date1 = exercise1->lastDate();
         const Date date2 = exercise2->lastDate();
-        const DiscountFactor discount1 = process_->riskFreeRate()->discount(date1);
-        const DiscountFactor discount2 = process_->riskFreeRate()->discount(date2);
+        const DiscountFactor discount1 = detail::riskFreeDiscountOnClock(*process_, date1);
+        const DiscountFactor discount2 = detail::riskFreeDiscountOnClock(*process_, date2);
         const Real growth2 = detail::discountOnClock(process_->dividendYield(), date2);
         const Real forward1 = spot * detail::discountOnClock(process_->dividendYield(), date1) / discount1;
         const Real forward2 = spot * growth2 / discount2;

@@ -40,7 +40,9 @@ void TurnbullWakemanAsianEngine::calculate() const
     }
     results_.additionalResults["accrued"] = accruedAverage;
 
-    Real discount = process_->riskFreeRate()->discount(arguments_.exercise->lastDate());
+    // The risk-free curve from its reference date, with no rate before it starts, and a date before every structure
+    // starts refused (#615); each fixing's below too.
+    Real discount = detail::riskFreeDiscountOnClock(*process_, arguments_.exercise->lastDate());
     results_.additionalResults["discount"] = discount;
 
     ext::shared_ptr<PlainVanillaPayoff> payoff = ext::dynamic_pointer_cast<PlainVanillaPayoff>(arguments_.payoff);
@@ -75,7 +77,7 @@ void TurnbullWakemanAsianEngine::calculate() const
             {
                 // the dividend curve from its own reference date, with no dividend before it starts (#555)
                 S_A_hat += (spot * detail::discountOnClock(process_->dividendYield(), fd) /
-                            process_->riskFreeRate()->discount(fd)) /
+                            detail::riskFreeDiscountOnClock(*process_, fd)) /
                            m;
             }
             results_.value = discount * (S_A_hat - payoff->strike());
@@ -107,7 +109,7 @@ void TurnbullWakemanAsianEngine::calculate() const
         // The dividend curve and the volatility from their own reference dates, with no dividend and no variance to a
         // fixing before either starts (#555).
         DiscountFactor dividendDiscount = detail::discountOnClock(process_->dividendYield(), fd);
-        DiscountFactor riskFreeDiscountForFwdEstimation = process_->riskFreeRate()->discount(fd);
+        DiscountFactor riskFreeDiscountForFwdEstimation = detail::riskFreeDiscountOnClock(*process_, fd);
 
         forwards.push_back(spot * dividendDiscount / riskFreeDiscountForFwdEstimation);
         times.push_back(detail::ownTime(**process_->blackVolatility(), fd));

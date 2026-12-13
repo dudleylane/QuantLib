@@ -22,6 +22,7 @@
 */
 
 #include <ql/math/expm1.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/analyticbsmhullwhiteengine.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
 #include <ql/termstructures/volatility/equityfx/blackvoltermstructure.hpp>
@@ -86,8 +87,9 @@ namespace QuantLib
 
         const ext::shared_ptr<Exercise> exercise = arguments_.exercise;
 
-        Time t = process_->riskFreeRate()->dayCounter().yearFraction(process_->riskFreeRate()->referenceDate(),
-                                                                     exercise->lastDate());
+        // The short rate's time, the risk-free curve's own, 0 for an exercise before it starts: no rate runs before
+        // the curve does, and AnalyticEuropeanEngine reads none (#615).
+        Time t = detail::ownTime(**process_->riskFreeRate(), exercise->lastDate());
 
         const Real a = model_->params()[0];
         const Real sigma = model_->params()[1];

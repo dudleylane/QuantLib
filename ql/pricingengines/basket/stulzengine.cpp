@@ -132,11 +132,12 @@ namespace QuantLib
 
         Real strike = payoff->strike();
 
-        // Each volatility and dividend curve from its own reference date, with none of it before it starts (#555).
+        // Each curve and volatility from its own reference date, with none of it before it starts, and a date before
+        // every structure of the first process starts refused (#555, #615).
         Real variance1 = detail::blackVarianceOnClock(process1_->blackVolatility(), exercise->lastDate(), strike);
         Real variance2 = detail::blackVarianceOnClock(process2_->blackVolatility(), exercise->lastDate(), strike);
 
-        DiscountFactor riskFreeDiscount = process1_->riskFreeRate()->discount(exercise->lastDate());
+        DiscountFactor riskFreeDiscount = detail::riskFreeDiscountOnClock(*process1_, exercise->lastDate());
 
         // cannot handle non zero dividends, so don't believe this...
         DiscountFactor dividendDiscount1 = detail::discountOnClock(process1_->dividendYield(), exercise->lastDate());

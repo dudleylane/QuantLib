@@ -61,6 +61,12 @@ namespace QuantLib
         const Date settlementDate = rTS->referenceDate();
         const Date maturityDate = exercise->lastDate();
         const Time maturity = process_->time(maturityDate);
+        // The dividends are taken from the risk-free curve's reference date, so an exercise before it would leave out
+        // any paid between the earliest reference date and the exercise (#616): such an exercise is refused, as the
+        // reads of the risk-free curve by date refused it until #615.
+        QL_REQUIRE(maturityDate >= settlementDate,
+                   "exercise date (" << maturityDate << ") before the risk-free curve's reference date ("
+                                     << settlementDate << ")");
 
         DividendSchedule dividends;
         std::copy_if(dividends_.begin(), dividends_.end(), std::back_inserter(dividends),

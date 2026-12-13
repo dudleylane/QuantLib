@@ -51,18 +51,21 @@ namespace QuantLib
         const Option::Type optionType = payoff->optionType();
 
 
-        // Each dividend curve and volatility from its own reference date, with none of it before it starts (#555).
+        // Each curve and volatility from its own reference date, with none of it before it starts, and a date before
+        // every structure of a process starts refused (#555, #615).
         const Date maturityDate = exercise->lastDate();
-        const Real f1 = process1_->stateVariable()->value() / process1_->riskFreeRate()->discount(maturityDate) *
+        const Real f1 = process1_->stateVariable()->value() /
+                        detail::riskFreeDiscountOnClock(*process1_, maturityDate) *
                         detail::discountOnClock(process1_->dividendYield(), maturityDate);
 
-        const Real f2 = process2_->stateVariable()->value() / process2_->riskFreeRate()->discount(maturityDate) *
+        const Real f2 = process2_->stateVariable()->value() /
+                        detail::riskFreeDiscountOnClock(*process2_, maturityDate) *
                         detail::discountOnClock(process2_->dividendYield(), maturityDate);
 
         const Real variance1 = detail::blackVarianceOnClock(process1_->blackVolatility(), maturityDate, f1);
         const Real variance2 = detail::blackVarianceOnClock(process2_->blackVolatility(), maturityDate, f2);
 
-        const DiscountFactor df = process1_->riskFreeRate()->discount(exercise->lastDate());
+        const DiscountFactor df = detail::riskFreeDiscountOnClock(*process1_, exercise->lastDate());
 
         results_.value = calculate(f1, f2, strike, optionType, variance1, variance2, df);
     }

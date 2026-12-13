@@ -58,7 +58,8 @@ namespace QuantLib
         Real variance1 = detail::blackVarianceOnClock(process1_->blackVolatility(), exercise->lastDate(), s1);
         Real variance2 = detail::blackVarianceOnClock(process2_->blackVolatility(), exercise->lastDate(), s2);
 
-        DiscountFactor riskFreeDiscount = process1_->riskFreeRate()->discount(exercise->lastDate());
+        // the risk-free curve from its reference date, with no rate before it starts (#615)
+        DiscountFactor riskFreeDiscount = detail::riskFreeDiscountOnClock(*process1_, exercise->lastDate());
 
         DiscountFactor dividendDiscount1 = detail::discountOnClock(process1_->dividendYield(), exercise->lastDate());
         DiscountFactor dividendDiscount2 = detail::discountOnClock(process2_->dividendYield(), exercise->lastDate());
@@ -79,8 +80,8 @@ namespace QuantLib
         Nd2 = cum(d2);
         nd1 = norm(d1);
         nd2 = norm(d2);
-        DayCounter rfdc = process1_->riskFreeRate()->dayCounter();
-        Time t = rfdc.yearFraction(process1_->riskFreeRate()->referenceDate(), arguments_.exercise->lastDate());
+        // the engine's time, from the clock's start, the earliest of the structures' reference dates (#615)
+        Time t = detail::clockTime(*process1_, arguments_.exercise->lastDate());
         Real sqt = std::sqrt(t);
         Real q1 = -std::log(dividendDiscount1) / (sqt * sqt);
         Real q2 = -std::log(dividendDiscount2) / (sqt * sqt);
