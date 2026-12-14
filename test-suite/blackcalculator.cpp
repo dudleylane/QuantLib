@@ -24,6 +24,7 @@
 #include <ql/math/comparison.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
 #include <ql/pricingengines/blackformula.hpp>
+#include <ql/pricingengines/blackformulatemplate.hpp>
 #include <ql/pricingengines/blackscholescalculator.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
 #include <ql/pricingengines/vanilla/baroneadesiwhaleyengine.hpp>
@@ -922,6 +923,134 @@ BOOST_AUTO_TEST_CASE(testBlackCalculatorPutsFarOutOfTheMoney)
                          ext::make_shared<EuropeanExercise>(today + 365));
     option.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
     BOOST_CHECK_CLOSE_FRACTION(option.NPV(), rows[1].put, valueTolerance);
+}
+
+BOOST_AUTO_TEST_CASE(testBlackCalculatorNearTheForward)
+{
+    BOOST_TEST_MESSAGE("Testing BlackCalculator near the forward at small standard deviations...");
+
+    // #633: below QL_EPSILON BlackCalculator took an option whose forward was within close() of its strike as one at
+    // the money, with N(d1) = N(d2) = 1/2: in the money it priced at half its value without volatility, and out of the
+    // money below zero, to -3.8e-11 on a forward of 10,000. From QL_EPSILON, F N(d1) - K N(d2) is the difference of
+    // two numbers near F / 2 where the option is worth about 0.4 F s D: up to 1e-15 it priced below zero, where
+    // blackFormula refused it, and at 1e-12 it was up to 1.1e-2 of its value off. Strikes up to 60 ulps either side
+    // of forwards of 1, 100 and 10,000, and at them, at standard deviations from 0 to 1e-8.
+    const Real discount = 0.97, cash = 10.0;
+    const int ulps[] = {-60, -42, -20, -2, -1, 0, 1, 2, 20, 42, 60};
+    const Real stdDevs[] = {0.0, 1.0e-17, 1.0e-16, QL_EPSILON, 1.0e-15, 1.0e-14, 1.0e-12, 1.0e-10, 1.0e-8};
+    for (Real forward : {1.0, 100.0, 1.0e4})
+        for (Real stdDev : stdDevs)
+            for (int j : ulps)
+            {
+                Real strike = forward;
+                for (int i = 0; i < std::abs(j); ++i)
+                    strike = std::nextafter(strike, j > 0 ? 2.0 * forward : 0.0);
+                for (Option::Type type : {Option::Call, Option::Put})
+                {
+                    const Real intrinsic = discount * std::max(Integer(type) * (forward - strike), 0.0);
+                    const BlackCalculator calculator(type, strike, forward, stdDev, discount);
+                    const BlackCalculator gap(ext::make_shared<GapPayoff>(type, strike, strike), forward, stdDev,
+                                              discount);
+                    const BlackCalculator cashOrNothing(ext::make_shared<CashOrNothingPayoff>(type, strike, cash),
+                                                        forward, stdDev, discount);
+                    const BlackCalculator assetOrNothing(ext::make_shared<AssetOrNothingPayoff>(type, strike), forward,
+                                                         stdDev, discount);
+                    const Real values[] = {calculator.value(), blackFormula(type, strike, forward, stdDev, discount),
+                                           blackFormulaT<Real>(type, strike, forward, stdDev, discount)};
+                    BOOST_TEST_CONTEXT(type << ", forward " << forward << ", stdDev " << stdDev << ", strike " << j
+                                            << " ulps from it")
+                    {
+                        for (Real value : values)
+                        {
+                            if (stdDev < QL_EPSILON)
+                            {
+                                // The value without volatility, within 0.4 F s D of the option's, less than the
+                                // rounding of F.
+                                BOOST_CHECK_EQUAL(value, intrinsic);
+                            }
+                            else
+                            {
+                                // Never below the value without volatility, beyond its rounding, and at the money
+                                // D F erf(s / sqrt(8)).
+                                BOOST_CHECK_GE(value, intrinsic * (1.0 - 4.0 * QL_EPSILON));
+                                if (j == 0)
+                                    BOOST_CHECK_CLOSE_FRACTION(
+                                        value, discount * forward * std::erf(stdDev / std::sqrt(8.0)), 1.0e-14);
+                            }
+                        }
+
+                        // A gap option paid at its strike is the plain one; the digital options are each the
+                        // discounted payoff times its probability.
+                        BOOST_CHECK_EQUAL(gap.value(), calculator.value());
+                        BOOST_CHECK_EQUAL(cashOrNothing.value(),
+                                          discount * (cash * cashOrNothing.itmCashProbability()));
+                        BOOST_CHECK_EQUAL(assetOrNothing.value(),
+                                          discount * (forward * assetOrNothing.itmAssetProbability()));
+
+                        // Without volatility each is on its own side of the strike unless the forward is the strike.
+                        if (stdDev == 0.0)
+                        {
+                            const Real probability = j == 0 ? 0.5 : (intrinsic > 0.0 ? 1.0 : 0.0);
+                            BOOST_CHECK_EQUAL(cashOrNothing.itmCashProbability(), probability);
+                            BOOST_CHECK_EQUAL(assetOrNothing.itmAssetProbability(), probability);
+                        }
+                    }
+                }
+                BOOST_TEST_CONTEXT("forward " << forward << ", stdDev " << stdDev << ", strike " << j
+                                              << " ulps from it")
+                {
+                    const Real parity = BlackCalculator(Option::Call, strike, forward, stdDev, discount).value() -
+                                        BlackCalculator(Option::Put, strike, forward, stdDev, discount).value();
+                    BOOST_CHECK_SMALL(parity - discount * (forward - strike), 4.0 * QL_EPSILON * discount * forward);
+                }
+            }
+
+    // Against the formula in 50 digits on these inputs, on a forward of 100 discounted at 0.97: on the parent the rows
+    // at QL_EPSILON were below zero or up to 9.5 times their value off, those at 1e-12 up to 1.1e-2 of it and those
+    // just below 2^-26 up to 1.2e-6. Each tolerance is about ten times the largest error measured on its rows: 2.2e-15
+    // on those within two standard deviations of the forward, and 5.4e-13 on those eight out, where the value's two
+    // terms cancel.
+    const Real nearTolerance = 2.0e-14, farTolerance = 5.0e-12;
+    struct Row
+    {
+        Option::Type type;
+        Real stdDev, strike, value, tolerance;
+    };
+    const Row rows[] = {
+        {Option::Put, QL_EPSILON, 99.999999999999829, 2.16086992615277105e-29, farTolerance},
+        {Option::Call, QL_EPSILON, 99.999999999999986, 1.71868746193178072e-14, nearTolerance},
+        {Option::Put, QL_EPSILON, 99.999999999999986, 3.40234554557186437e-15, nearTolerance},
+        {Option::Call, QL_EPSILON, 100.00000000000004, 2.26001188068747470e-16, nearTolerance},
+        {Option::Call, QL_EPSILON, 100.00000000000017, 2.16086992615299918e-29, farTolerance},
+        {Option::Put, 1.0e-12, 99.9999999992, 7.32371459510731761e-27, farTolerance},
+        {Option::Call, 1.0e-12, 99.999999999949992, 6.76916304118868167e-11, nearTolerance},
+        {Option::Put, 1.0e-12, 99.999999999949992, 1.91838726013748402e-11, nearTolerance},
+        {Option::Call, 1.0e-12, 100.00000000019999, 8.23833018208035908e-13, nearTolerance},
+        {Option::Call, 1.0e-12, 100.0000000008, 7.32371459902785960e-27, farTolerance},
+        {Option::Put, 1.4901161193847655e-08, 99.999988079071755, 1.09132440433791535e-22, farTolerance},
+        {Option::Call, 1.4901161193847655e-08, 99.99999925494194, 1.00860395939211191e-06, nearTolerance},
+        {Option::Put, 1.4901161193847655e-08, 99.99999925494194, 2.85897641490500585e-07, nearTolerance},
+        {Option::Call, 1.4901161193847655e-08, 100.00000298023228, 1.22725690712885560e-08, nearTolerance},
+        {Option::Call, 1.4901161193847655e-08, 100.00001192092967, 1.09132453443393014e-22, farTolerance}};
+    for (const Row& row : rows)
+    {
+        BOOST_TEST_CONTEXT(row.type << ", stdDev " << row.stdDev << ", strike " << row.strike)
+        {
+            BOOST_CHECK_CLOSE_FRACTION(BlackCalculator(row.type, row.strike, 100.0, row.stdDev, 0.97).value(),
+                                       row.value, row.tolerance);
+            BOOST_CHECK_CLOSE_FRACTION(blackFormula(row.type, row.strike, 100.0, row.stdDev, 0.97), row.value,
+                                       row.tolerance);
+            BOOST_CHECK_CLOSE_FRACTION(blackFormulaT<Real>(row.type, row.strike, 100.0, row.stdDev, 0.97), row.value,
+                                       row.tolerance);
+        }
+    }
+
+    // Where (F - K) / K overflows, the density at d2 is 0 and a call is worth its value without volatility.
+    BOOST_CHECK_EQUAL(BlackCalculator(Option::Call, 1.0e-20, 1.0e300, 1.0e-10, discount).value(),
+                      discount * (1.0e300 - 1.0e-20));
+    BOOST_CHECK_EQUAL(blackFormula(Option::Call, 1.0e-20, 1.0e300, 1.0e-10, discount), discount * (1.0e300 - 1.0e-20));
+    BOOST_CHECK_EQUAL(blackFormulaT<Real>(Option::Call, 1.0e-20, 1.0e300, 1.0e-10, discount),
+                      discount * (1.0e300 - 1.0e-20));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

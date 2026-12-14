@@ -968,6 +968,43 @@ BOOST_AUTO_TEST_CASE(testBachelierCalculatorPutsFarOutOfTheMoney)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testBachelierCalculatorZeroVolatilityNearTheStrike)
+{
+    BOOST_TEST_MESSAGE("Testing BachelierCalculator without volatility on forwards a rounding from the strike...");
+
+    // #633: without volatility BachelierCalculator took an option whose forward was within close() of its strike as one
+    // at the money, with N(d) = 1/2: in the money it priced at half its value without volatility, and its digital
+    // options at half theirs in the money or out. Each is on its own side of the strike unless the forward is the
+    // strike. Strikes up to 42 ulps either side of forwards of 1, 100 and 10,000, and at them.
+    const Real discount = 0.97, cash = 10.0;
+    for (Real forward : {1.0, 100.0, 1.0e4})
+        for (int j : {-42, -20, -1, 0, 1, 20, 42})
+        {
+            Real strike = forward;
+            for (int i = 0; i < std::abs(j); ++i)
+                strike = std::nextafter(strike, j > 0 ? 2.0 * forward : 0.0);
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                const Real intrinsic = std::max(Integer(type) * (forward - strike), 0.0);
+                const Real probability = j == 0 ? 0.5 : (intrinsic > 0.0 ? 1.0 : 0.0);
+                const BachelierCalculator cashOrNothing(ext::make_shared<CashOrNothingPayoff>(type, strike, cash),
+                                                        forward, 0.0, discount);
+                const BachelierCalculator assetOrNothing(ext::make_shared<AssetOrNothingPayoff>(type, strike), forward,
+                                                         0.0, discount);
+                BOOST_TEST_CONTEXT(type << ", forward " << forward << ", strike " << j << " ulps from it")
+                {
+                    BOOST_CHECK_EQUAL(BachelierCalculator(type, strike, forward, 0.0, discount).value(),
+                                      discount * intrinsic);
+                    BOOST_CHECK_EQUAL(bachelierBlackFormula(type, strike, forward, 0.0, discount),
+                                      discount * intrinsic);
+                    BOOST_CHECK_EQUAL(cashOrNothing.itmCashProbability(), probability);
+                    BOOST_CHECK_EQUAL(cashOrNothing.value(), discount * (cash * probability));
+                    BOOST_CHECK_EQUAL(assetOrNothing.value(), discount * (forward * probability));
+                }
+            }
+        }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()

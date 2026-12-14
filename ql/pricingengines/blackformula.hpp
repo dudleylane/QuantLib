@@ -40,6 +40,17 @@
 namespace QuantLib
 {
 
+    namespace detail
+    {
+        /*! From QL_EPSILON up to this standard deviation, 2^-26 or sqrt(QL_EPSILON), blackFormula(), blackFormulaT()
+            and BlackCalculator take an option's value as D [F (N(d1) - N(d2)) + w (F - K) N(w d2)], w 1 for a call
+            and -1 for a put, with N(d1) - N(d2) from the density at d2 and the log-moneyness from std::log1p: near
+            the forward F N(d1) - K N(d2) is the difference of two numbers near F / 2 where the option is worth about
+            0.4 F s, and it priced below zero (#633).  Below QL_EPSILON they take the value at zero volatility.
+        */
+        constexpr Real blackNearForwardStdDev = 0x1p-26;
+    }
+
     /*! Black 1976 formula
         \warning instead of volatility it uses standard deviation,
                  i.e. volatility*sqrt(timeToMaturity)
