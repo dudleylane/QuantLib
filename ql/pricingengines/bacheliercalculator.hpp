@@ -155,7 +155,7 @@ namespace QuantLib
         // option's value, D [F N(w d) + w s n(d)] as value() takes it, over D F (#195).
         QL_REQUIRE(forward_ != 0.0, "the asset probability isn't defined at a forward of 0");
         const Real w = (type_ == Option::Call) ? 1.0 : -1.0;
-        const Real timeValue = (stdDev_ > QL_EPSILON) ? stdDev_ * n_d_ : 0.0;
+        const Real timeValue = (stdDev_ >= QL_EPSILON) ? stdDev_ * n_d_ : 0.0;
         return itmCashProbability() + w * timeValue / forward_;
     }
 
