@@ -1083,6 +1083,43 @@ BOOST_AUTO_TEST_CASE(testHouseholderReflection)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testHouseholderMatrixWithoutReflection)
+{
+    BOOST_TEST_MESSAGE("Testing the Householder matrix where no reflection is needed...");
+
+    // reflectionVector returns the zero vector where its argument already lies along e to within QL_EPSILON, which
+    // operator() takes as the identity; getMatrix() divided it by its norm, and every entry was NaN (#627). Of the
+    // vectors below only the first takes a reflection: for the others x / 10 is below QL_EPSILON.
+    const Matrix identity = HouseholderTransformation(Array(3, 0.0)).getMatrix();
+    for (Size i = 0; i < 3; ++i)
+        for (Size j = 0; j < 3; ++j)
+            BOOST_CHECK_EQUAL(identity[i][j], (i == j) ? 1.0 : 0.0);
+
+    constexpr double tol = 1e4 * QL_EPSILON;
+
+    // any other vector, however short and whatever its zero entries, is taken along its direction
+    const Matrix reflection = HouseholderTransformation(Array({6e-151, 8e-151, 0.0})).getMatrix();
+    const Matrix expectedReflection = {{0.28, -0.96, 0.0}, {-0.96, -0.28, 0.0}, {0.0, 0.0, 1.0}};
+    for (Size i = 0; i < 3; ++i)
+        for (Size j = 0; j < 3; ++j)
+            QL_CHECK_SMALL(reflection[i][j] - expectedReflection[i][j], tol);
+
+    const Array e = {1.0, 0.0, 0.0};
+    for (const Real sign : {1.0, -1.0})
+        for (const Real x : {1e-14, 2e-15, 1e-15, 1e-20, 1e-300, 0.0})
+        {
+            const Array a = {sign * 10.0, x, 0.0};
+            const Matrix H = HouseholderTransformation(HouseholderReflection(e).reflectionVector(a)).getMatrix();
+
+            QL_CHECK_CLOSE_ARRAY_TOL(H * a, HouseholderReflection(e)(a), tol);
+
+            const Matrix HHt = H * transpose(H);
+            for (Size i = 0; i < 3; ++i)
+                for (Size j = 0; j < 3; ++j)
+                    QL_CHECK_SMALL(HHt[i][j] - ((i == j) ? 1.0 : 0.0), tol);
+        }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()
