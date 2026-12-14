@@ -22,6 +22,7 @@
 #include <ql/instruments/payoffs.hpp>
 #include <ql/instruments/vanillaoption.hpp>
 #include <ql/math/comparison.hpp>
+#include <ql/math/distributions/normaldistribution.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
 #include <ql/pricingengines/blackformula.hpp>
 #include <ql/pricingengines/blackformulatemplate.hpp>
@@ -32,7 +33,9 @@
 #include <ql/processes/blackscholesprocess.hpp>
 #include <ql/quotes/simplequote.hpp>
 #include <ql/time/daycounters/actual365fixed.hpp>
+#include <algorithm>
 #include <cmath>
+#include <iomanip>
 
 using namespace QuantLib;
 using namespace boost::unit_test_framework;
@@ -1051,6 +1054,117 @@ BOOST_AUTO_TEST_CASE(testBlackCalculatorNearTheForward)
     BOOST_CHECK_EQUAL(blackFormula(Option::Call, 1.0e-20, 1.0e300, 1.0e-10, discount), discount * (1.0e300 - 1.0e-20));
     BOOST_CHECK_EQUAL(blackFormulaT<Real>(Option::Call, 1.0e-20, 1.0e300, 1.0e-10, discount),
                       discount * (1.0e300 - 1.0e-20));
+}
+
+BOOST_AUTO_TEST_CASE(testBlackCalculatorGreeksNearTheForward)
+{
+    BOOST_TEST_MESSAGE("Testing BlackCalculator's Greeks near the forward at small standard deviations...");
+
+    // #639: every Greek but vanna and volga took F alpha' + x beta', which for a plain option is F n(d1) - K n(d2) = 0,
+    // as the difference of two numbers near F n(d1), and divided it by the standard deviation s or by s^2, and vega
+    // took log(K / F) / s^2; near the forward the rounding outweighed the Greek, and from QL_EPSILON to 1e-14 a plain
+    // call's deltas, gammas, vega and rhos could have the wrong sign. At s = QL_EPSILON itself the Greeks took their
+    // limits without volatility, where the constructor takes the volatility, and from 2^-26 on d1 and d2 came from
+    // log(F / K), off by up to QL_EPSILON / (2 s). Each Greek of plain and cash-or-nothing calls and puts against its
+    // closed form, with d1 and d2 from log1p((F - K) / K): strikes up to 20 ulps either side of forwards of 1 and 100,
+    // at them, and F exp(m s) for m of +-0.5, +-2 and +-8, at standard deviations from QL_EPSILON to 1e-4.
+    const Real discount = 0.97, cash = 10.0, maturity = 2.0, rootT = std::sqrt(maturity);
+    const Real stdDevs[] = {QL_EPSILON, 1.0e-15, 1.0e-14, 1.0e-12, 1.0e-10, 1.0e-8, 0x1p-26, 1.0e-6, 1.0e-4};
+    const NormalDistribution density;
+    const CumulativeNormalDistribution cumulative;
+    // Each Greek within 1e-12 of its closed form, or of the size of the closed form's terms where they cancel: in d1
+    // and d2, x / s and s / 2, and the factors 1 - d1 d2 and d1^2 d2 - d1 - d2.
+    const auto check = [](const char* greek, Real value, Real expected, Real size)
+    {
+        BOOST_TEST_CONTEXT(greek)
+        {
+            BOOST_CHECK_LE(std::fabs(value - expected),
+                           1.0e-12 * std::max({std::fabs(value), std::fabs(expected), size}));
+        }
+    };
+    for (Real forward : {1.0, 100.0})
+        for (Real s : stdDevs)
+        {
+            Real strikes[13];
+            int k = 0;
+            for (int j : {-20, -2, -1, 0, 1, 2, 20})
+            {
+                Real strike = forward;
+                for (int i = 0; i < std::abs(j); ++i)
+                    strike = std::nextafter(strike, j > 0 ? 2.0 * forward : 0.0);
+                strikes[k++] = strike;
+            }
+            for (Real m : {-8.0, -2.0, -0.5, 0.5, 2.0, 8.0})
+                strikes[k++] = forward * std::exp(m * s);
+            const Real F = forward, S = 0.95 * forward, D = discount, T = maturity, C = cash;
+            for (Real K : strikes)
+            {
+                const Real x = std::log1p((F - K) / K), d1 = x / s + 0.5 * s, d2 = d1 - s;
+                const Real n1 = density(d1), n2 = density(d2), dSize = std::fabs(x / s) + 0.5 * s;
+                for (Option::Type type : {Option::Call, Option::Put})
+                {
+                    const Real w = Integer(type), N1 = cumulative(w * d1), N2 = cumulative(w * d2);
+                    BOOST_TEST_CONTEXT(type << ", forward " << F << ", stdDev " << s << ", strike "
+                                            << std::setprecision(17) << K)
+                    {
+                        const BlackCalculator plain(type, K, F, s, D);
+                        const Real delta = D * w * N1 * F / S, gamma = D * n1 * F / (S * S * s);
+                        check("plain forward delta", plain.deltaForward(), D * w * N1, 0.0);
+                        check("plain delta", plain.delta(S), delta, 0.0);
+                        check("plain forward gamma", plain.gammaForward(), D * n1 / (F * s), 0.0);
+                        check("plain gamma", plain.gamma(S), gamma, 0.0);
+                        check("plain vega", plain.vega(T), D * F * n1 * rootT, 0.0);
+                        check(
+                            "plain theta", plain.theta(S, T),
+                            -(std::log(D) * plain.value() + std::log(F / S) * S * delta + 0.5 * s * s * S * S * gamma) /
+                                T,
+                            (std::fabs(std::log(D) * plain.value()) + std::fabs(std::log(F / S) * S * delta) +
+                             0.5 * s * s * S * S * gamma) /
+                                T);
+                        check("plain rho", plain.rho(T), T * D * w * K * N2, 0.0);
+                        check("plain dividend rho", plain.dividendRho(T), -T * D * w * F * N1, 0.0);
+                        check("plain strike sensitivity", plain.strikeSensitivity(), -D * w * N2, 0.0);
+                        check("plain strike gamma", plain.strikeGamma(), D * n2 / (K * s), 0.0);
+                        check("plain vanna", plain.vanna(S, T), -D * rootT * F * n1 * d2 / (S * s),
+                              D * rootT * F * n1 * dSize / (S * s));
+                        check("plain volga", plain.volga(T), D * T * F * n1 * d1 * d2 / s,
+                              D * T * F * n1 * dSize * dSize / s);
+
+                        const BlackCalculator digital(ext::make_shared<CashOrNothingPayoff>(type, K, C), F, s, D);
+                        const Real cDelta = D * w * C * n2 / (S * s), cGamma = -D * w * C * n2 * d1 / (S * S * s * s),
+                                   cGammaSize = D * C * n2 * dSize / (S * S * s * s);
+                        check("cash-or-nothing forward delta", digital.deltaForward(), D * w * C * n2 / (F * s), 0.0);
+                        check("cash-or-nothing delta", digital.delta(S), cDelta, 0.0);
+                        check("cash-or-nothing forward gamma", digital.gammaForward(),
+                              -D * w * C * n2 * d1 / (F * F * s * s), D * C * n2 * dSize / (F * F * s * s));
+                        check("cash-or-nothing gamma", digital.gamma(S), cGamma, cGammaSize);
+                        check("cash-or-nothing vega", digital.vega(T), -D * w * C * n2 * d1 * rootT / s,
+                              D * C * n2 * dSize * rootT / s);
+                        check("cash-or-nothing theta", digital.theta(S, T),
+                              -(std::log(D) * digital.value() + std::log(F / S) * S * cDelta +
+                                0.5 * s * s * S * S * cGamma) /
+                                  T,
+                              (std::fabs(std::log(D) * digital.value()) + std::fabs(std::log(F / S) * S * cDelta) +
+                               0.5 * s * s * S * S * cGammaSize) /
+                                  T);
+                        check("cash-or-nothing rho", digital.rho(T), T * D * C * (w * n2 / s - N2),
+                              T * D * C * (n2 / s + N2));
+                        check("cash-or-nothing dividend rho", digital.dividendRho(T), -T * D * w * C * n2 / s, 0.0);
+                        check("cash-or-nothing strike sensitivity", digital.strikeSensitivity(),
+                              -D * w * C * n2 / (K * s), 0.0);
+                        check("cash-or-nothing strike gamma", digital.strikeGamma(),
+                              D * w * C * n2 * (1.0 - d2 / s) / (K * K * s),
+                              D * C * n2 * (1.0 + dSize / s) / (K * K * s));
+                        check("cash-or-nothing vanna", digital.vanna(S, T),
+                              -D * w * C * rootT * n2 * (1.0 - d1 * d2) / (S * s * s),
+                              D * C * rootT * n2 * (1.0 + dSize * dSize) / (S * s * s));
+                        check("cash-or-nothing volga", digital.volga(T),
+                              -D * w * C * T * n2 * (d1 * d1 * d2 - d1 - d2) / (s * s),
+                              D * C * T * n2 * (dSize * dSize * dSize + 2.0 * dSize) / (s * s));
+                    }
+                }
+            }
+        }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
