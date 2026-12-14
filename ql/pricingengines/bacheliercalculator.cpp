@@ -213,9 +213,11 @@ namespace QuantLib
 
     Real BachelierCalculator::value() const
     {
-        // V = D [(slope F + intercept) N(w d) + slope w s n(d)], as in initialize().
+        // V = D [(slope F + intercept) N(w d) + slope w s n(d)], as in initialize(), with the time value from a
+        // standard deviation of QL_EPSILON on, where initialize() takes the volatility.  Taken only above it, an option
+        // an ulp in the money priced below its intrinsic value at QL_EPSILON, and one at the forward at 0 (#640).
         const Real w = (type_ == Option::Call) ? 1.0 : -1.0;
-        const Real timeValue = (stdDev_ > QL_EPSILON) ? stdDev_ * n_d_ : 0.0;
+        const Real timeValue = (stdDev_ >= QL_EPSILON) ? stdDev_ * n_d_ : 0.0;
         const Real result = (slope_ * forward_ + intercept_) * itmCashProbability() + slope_ * w * timeValue;
 
         // A vanilla option can't be worth less than zero, though its terms cancel far out of the money.  A gap
@@ -238,9 +240,10 @@ namespace QuantLib
 
     Real BachelierCalculator::deltaForward() const
     {
-        if (stdDev_ <= QL_EPSILON)
+        if (stdDev_ < QL_EPSILON)
         {
-            // Away from the strike N(w d) doesn't move with the forward.
+            // Without volatility, below QL_EPSILON as in initialize() (#640), N(w d) doesn't move with the forward away
+            // from the strike.
             return discount_ * slope_ * itmCashProbability();
         }
 
@@ -290,7 +293,7 @@ namespace QuantLib
 
     Real BachelierCalculator::gammaForward() const
     {
-        if (stdDev_ <= QL_EPSILON)
+        if (stdDev_ < QL_EPSILON)
         {
             return 0.0;
         }
@@ -320,7 +323,7 @@ namespace QuantLib
     {
         QL_REQUIRE(maturity >= 0.0, "negative maturity not allowed");
 
-        if (maturity <= QL_EPSILON || stdDev_ <= QL_EPSILON)
+        if (maturity <= QL_EPSILON || stdDev_ < QL_EPSILON)
         {
             return 0.0;
         }
@@ -356,7 +359,7 @@ namespace QuantLib
 
     Real BachelierCalculator::strikeSensitivity() const
     {
-        if (stdDev_ <= QL_EPSILON)
+        if (stdDev_ < QL_EPSILON)
         {
             // Away from the strike N(w d) doesn't move with it.
             return discount_ * DinterceptDstrike_ * itmCashProbability();
@@ -370,7 +373,7 @@ namespace QuantLib
 
     Real BachelierCalculator::strikeGamma() const
     {
-        if (stdDev_ <= QL_EPSILON)
+        if (stdDev_ < QL_EPSILON)
         {
             return 0.0;
         }
@@ -383,7 +386,7 @@ namespace QuantLib
     // Sensitivity of Vega to forward (Vanna)
     Real BachelierCalculator::vanna(Time maturity) const
     {
-        if (maturity <= QL_EPSILON || stdDev_ <= QL_EPSILON)
+        if (maturity <= QL_EPSILON || stdDev_ < QL_EPSILON)
         {
             return 0.0;
         }
@@ -396,7 +399,7 @@ namespace QuantLib
     // Sensitivity of Vega to volatility (Volga)
     Real BachelierCalculator::volga(Time maturity) const
     {
-        if (maturity <= QL_EPSILON || stdDev_ <= QL_EPSILON)
+        if (maturity <= QL_EPSILON || stdDev_ < QL_EPSILON)
         {
             return 0.0;
         }

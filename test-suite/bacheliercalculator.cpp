@@ -24,6 +24,8 @@
 #include <ql/pricingengines/bacheliercalculator.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
 #include <ql/pricingengines/blackformula.hpp>
+#include <algorithm>
+#include <array>
 #include <cmath>
 
 using namespace QuantLib;
@@ -1002,6 +1004,114 @@ BOOST_AUTO_TEST_CASE(testBachelierCalculatorZeroVolatilityNearTheStrike)
                     BOOST_CHECK_EQUAL(assetOrNothing.value(), discount * (forward * probability));
                 }
             }
+        }
+}
+
+BOOST_AUTO_TEST_CASE(testBachelierCalculatorAtQlEpsilon)
+{
+    BOOST_TEST_MESSAGE("Testing BachelierCalculator at a standard deviation of exactly QL_EPSILON...");
+
+    // #640: initialize() takes the volatility from a standard deviation of QL_EPSILON on, but value() and
+    // itmAssetProbability() added the time value, and the Greeks left their limits without volatility, only above it.
+    // At exactly QL_EPSILON a call an ulp in the money priced below its intrinsic value, one at the forward at 0, and
+    // its gamma was 0 for about 1.8e15 times the discount.  There each payoff takes its value and every Greek as a
+    // rounding above QL_EPSILON, and a vanilla option is worth at least its intrinsic value; a rounding below, without
+    // volatility, a vanilla option is worth its intrinsic value.  Strikes up to 42 ulps either side of forwards of
+    // 1e-15, 0.02, 1, 100 and 10,000, and at them.  1e-15 is there for the asset probability's time value, s n(d) / F,
+    // which is 0.089 there and at most 4.4e-15 at the other forwards, below what the check tells apart.
+    const Real discount = 0.97, cash = 10.0, s = QL_EPSILON, above = std::nextafter(s, 1.0),
+               below = std::nextafter(s, 0.0);
+    const Time maturity = 2.0;
+    const NormalDistribution density;
+    const CumulativeNormalDistribution cumulative;
+    const char* const kinds[] = {"vanilla", "cash-or-nothing", "asset-or-nothing", "gap"};
+    const char* const names[] = {"value",        "forward delta", "delta", "forward gamma",    "gamma",
+                                 "vega",         "theta",         "rho",   "dividend rho",     "strike sensitivity",
+                                 "strike gamma", "vanna",         "volga", "cash probability", "asset probability"};
+    for (Real forward : {1.0e-15, 0.02, 1.0, 100.0, 1.0e4})
+        for (int j : {-42, -20, -2, -1, 0, 1, 2, 20, 42})
+        {
+            Real strike = forward;
+            for (int i = 0; i < std::abs(j); ++i)
+                strike = std::nextafter(strike, j > 0 ? 2.0 * forward : 0.0);
+            const Real spot = 0.95 * forward, secondStrike = 0.999 * strike, d = (forward - strike) / s;
+            for (Option::Type type : {Option::Call, Option::Put})
+                for (int kind = 0; kind < 4; ++kind)
+                {
+                    // The sizes of what the payoff pays at the forward on its side of the strike, of its slope there
+                    // and of its jump at the strike.
+                    Real atForward = std::fabs(forward - strike), slope = 1.0, jump = 0.0;
+                    ext::shared_ptr<StrikedTypePayoff> payoff;
+                    switch (kind)
+                    {
+                        case 0:
+                            payoff = ext::make_shared<PlainVanillaPayoff>(type, strike);
+                            break;
+                        case 1:
+                            payoff = ext::make_shared<CashOrNothingPayoff>(type, strike, cash);
+                            atForward = cash;
+                            slope = 0.0;
+                            jump = cash;
+                            break;
+                        case 2:
+                            payoff = ext::make_shared<AssetOrNothingPayoff>(type, strike);
+                            atForward = forward;
+                            jump = strike;
+                            break;
+                        default:
+                            payoff = ext::make_shared<GapPayoff>(type, strike, secondStrike);
+                            atForward = std::fabs(forward - secondStrike);
+                            jump = strike - secondStrike;
+                            break;
+                    }
+                    const auto outputs = [&](Real stdDev)
+                    {
+                        const BachelierCalculator c(payoff, forward, stdDev, discount);
+                        return std::array<Real, 15>{c.value(),
+                                                    c.deltaForward(),
+                                                    c.delta(spot),
+                                                    c.gammaForward(),
+                                                    c.gamma(spot),
+                                                    c.vega(maturity),
+                                                    c.theta(spot, maturity),
+                                                    c.rho(maturity),
+                                                    c.dividendRho(maturity),
+                                                    c.strikeSensitivity(),
+                                                    c.strikeGamma(),
+                                                    c.vanna(maturity),
+                                                    c.volga(maturity),
+                                                    c.itmCashProbability(),
+                                                    c.itmAssetProbability()};
+                    };
+                    const std::array<Real, 15> atEpsilon = outputs(s), justAbove = outputs(above);
+                    // A vanilla option's two terms cancel far out of the money, where it is worth about s n(d) / d^2,
+                    // and their roundings come to more than 1e-12 of it; vanna's cancel where d is near 1 or -1, and
+                    // volga's near sqrt(2) or -sqrt(2), where a rounding of the standard deviation moves them by more
+                    // than they are worth.  These three are compared against the size of their terms.
+                    std::array<Real, 15> size{};
+                    size[0] = discount * (atForward * cumulative(Integer(type) * d) + slope * s * density(d));
+                    size[11] = discount * std::sqrt(maturity) * density(d) / s *
+                               (jump * (d * d + 1.0) / s + slope * std::fabs(d));
+                    size[12] = discount * maturity * density(d) / s *
+                               (slope * d * d + jump * std::fabs(d) * (2.0 + d * d) / s);
+                    BOOST_TEST_CONTEXT(type << " " << kinds[kind] << ", forward " << forward << ", strike " << j
+                                            << " ulps from it")
+                    {
+                        for (Size k = 0; k < atEpsilon.size(); ++k)
+                            BOOST_CHECK_MESSAGE(
+                                std::fabs(atEpsilon[k] - justAbove[k]) <=
+                                    1.0e-12 * std::max({std::fabs(atEpsilon[k]), std::fabs(justAbove[k]), size[k]}),
+                                names[k] << " " << atEpsilon[k] << " at QL_EPSILON, " << justAbove[k]
+                                         << " a rounding above it");
+                        if (kind == 0)
+                        {
+                            const Real intrinsic = std::max(Integer(type) * (forward - strike), 0.0);
+                            BOOST_CHECK_GE(atEpsilon[0], discount * intrinsic * (1.0 - 4.0 * QL_EPSILON));
+                            BOOST_CHECK_EQUAL(BachelierCalculator(payoff, forward, below, discount).value(),
+                                              discount * intrinsic);
+                        }
+                    }
+                }
         }
 }
 
