@@ -66,7 +66,9 @@ namespace QuantLib
 
         auto sign = Integer(optionType);
 
-        if (stdDev == 0.0)
+        // Below QL_EPSILON the value is within 0.4 F s of the value at zero volatility, less than the rounding of F
+        // (#633).
+        if (stdDev < QL_EPSILON)
             return std::max((forward - strike) * sign, Real(0.0)) * discount;
 
         forward = forward + displacement;
@@ -77,12 +79,28 @@ namespace QuantLib
         if (strike == 0.0)
             return (optionType == Option::Call ? Real(forward * discount) : 0.0);
 
-        Real d1 = std::log(forward / strike) / stdDev + 0.5 * stdDev;
-        Real d2 = d1 - stdDev;
         CumulativeNormalDistribution phi;
-        Real nd1 = phi(sign * d1);
-        Real nd2 = phi(sign * d2);
-        Real result = discount * sign * (forward * nd1 - strike * nd2);
+        Real result;
+        if (stdDev < detail::blackNearForwardStdDev)
+        {
+            // As BlackCalculator takes it there: F (N(d1) - N(d2)) + sign (F - K) N(sign d2), with N(d1) - N(d2)
+            // from the density at d2 (#633).
+            const Real x = std::log1p((forward - strike) / strike);
+            const Real d1 = x / stdDev + 0.5 * stdDev;
+            const Real d2 = d1 - stdDev;
+            const Real density = phi.derivative(d2);
+            const Real between =
+                density == 0.0 ? 0.0 : stdDev * std::sqrt(strike / forward) * (1.0 + x * x / 24.0) * density;
+            result = discount * (forward * between + sign * (forward - strike) * phi(sign * d2));
+        }
+        else
+        {
+            Real d1 = std::log(forward / strike) / stdDev + 0.5 * stdDev;
+            Real d2 = d1 - stdDev;
+            Real nd1 = phi(sign * d1);
+            Real nd2 = phi(sign * d2);
+            result = discount * sign * (forward * nd1 - strike * nd2);
+        }
         QL_ENSURE(result >= 0.0, "negative value (" << result << ") for " << stdDev << " stdDev, " << optionType
                                                     << " option, " << strike << " strike , " << forward << " forward");
         return result;

@@ -84,8 +84,10 @@ namespace QuantLib
         }
         else
         {
-            // When volatility is zero
-            if (close(forward_, strike_))
+            // Without volatility an option is in or out of the money unless the forward is the strike.  Within close()
+            // of it, one a rounding away in the money took the limits at the money and priced at half its intrinsic
+            // value (#633).
+            if (forward_ == strike_)
             {
                 d_ = 0;
                 cum_d_ = 0.5;

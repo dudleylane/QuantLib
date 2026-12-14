@@ -35,9 +35,10 @@
     process / curve hierarchy is a multi-week follow-up; this file
     establishes the pattern.
 
-    Math operators on `T` must satisfy ADL with `std::log`, `std::exp`,
-    `std::sqrt`, and the standard arithmetic. CoDi-Pack's RealReverse
-    satisfies these via its ADL overloads in the codi:: namespace.
+    Math operators on `T` must satisfy ADL with `std::log`, `std::log1p`,
+    `std::exp`, `std::sqrt`, `std::erfc`, and the standard arithmetic.
+    CoDi-Pack's RealReverse satisfies these via its ADL overloads in the
+    codi:: namespace.
 */
 
 #ifndef quantlib_black_formula_template_hpp
@@ -45,7 +46,9 @@
 
 #include <ql/errors.hpp>
 #include <ql/math/distributions/normaldistribution.hpp>
+#include <ql/mathconstants.hpp>
 #include <ql/option.hpp>
+#include <ql/pricingengines/blackformula.hpp>
 #include <cmath>
 #include <type_traits>
 
@@ -57,10 +60,12 @@ namespace QuantLib
     /*! For `T = Real`, returns the same value as
         `blackFormula(optionType, strike, forward, stddev, discount, displacement)`
         from `ql/pricingengines/blackformula.hpp` (same cumulative-normal
-        approximation; same displaced-lognormal handling; same `stddev==0`
-        short-circuit). For `T = AADReal`, the returned value is
-        differentiable via the active CoDi tape. The AAD branch uses
-        `std::erfc` (CoDi provides an overload) rather than
+        approximation; same displaced-lognormal handling; same value at
+        zero volatility below `QL_EPSILON`, and the same near-forward form
+        below `detail::blackNearForwardStdDev`). For `T = AADReal`, the
+        returned value is differentiable via the active CoDi tape. The AAD
+        branch uses `std::erfc` and the density's `std::exp` (CoDi provides
+        overloads) rather than
         `CumulativeNormalDistribution`, which is not tape-aware; the
         Real branch uses `CumulativeNormalDistribution` to match
         `blackFormula()` to within a few ulps.  They run the same
@@ -83,7 +88,7 @@ namespace QuantLib
                          `f' = f + s`, `k' = k + s`.
 
         Preconditions (enforced):
-          stddev >= 0 (stddev == 0 short-circuits to discount * intrinsic)
+          stddev >= 0 (below QL_EPSILON, discount * intrinsic)
           strike + displacement >= 0
           forward + displacement > 0 (when stddev > 0)
 
@@ -98,9 +103,12 @@ namespace QuantLib
                                                  "(strike="
                                                      << strike << ", displacement=" << displacement << ")");
 
-        // stddev == 0: return discount * intrinsic. Displacements cancel in
-        // the intrinsic (f+s) - (k+s) = f-k, so we use the undisplaced diff.
-        if (stddev == T(0.0))
+        QL_REQUIRE(stddev >= T(0.0), "blackFormulaT: stddev must be non-negative");
+
+        // Below QL_EPSILON, as in blackFormula(): return discount * intrinsic (#633).
+        // Displacements cancel in the intrinsic (f+s) - (k+s) = f-k, so we use the
+        // undisplaced diff.
+        if (stddev < T(QL_EPSILON))
         {
             if (optionType == Option::Call)
             {
@@ -113,21 +121,51 @@ namespace QuantLib
                 return discount * ((diff > T(0.0)) ? diff : T(0.0));
             }
         }
-        QL_REQUIRE(stddev > T(0.0), "blackFormulaT: stddev must be non-negative");
-
         T forward_adj = forward + displacement;
         T strike_adj = strike + displacement;
         QL_REQUIRE(forward_adj > T(0.0), "blackFormulaT: forward + displacement must be positive "
                                          "(forward="
                                              << forward << ", displacement=" << displacement << ")");
 
+        using std::erfc;
+        using std::exp;
         using std::log;
+        using std::log1p;
+        using std::sqrt;
+        const Real sign = Integer(optionType);
+        const Real invSqrt2 = 0.7071067811865475;
+
+        if (stddev < T(detail::blackNearForwardStdDev))
+        {
+            // As in blackFormula(): F (N(d1) - N(d2)) + sign (F - K) N(sign d2),
+            // with N(d1) - N(d2) from the density at d2, as F N(d1) - K N(d2)
+            // cancels near the forward (#633).
+            T x = log1p((forward_adj - strike_adj) / strike_adj);
+            T d1 = x / stddev + 0.5 * stddev;
+            T d2 = d1 - stddev;
+            T density, nsd2;
+            if constexpr (std::is_same_v<T, Real>)
+            {
+                CumulativeNormalDistribution N;
+                density = N.derivative(d2);
+                nsd2 = N(sign * d2);
+            }
+            else
+            {
+                density = exp(-0.5 * d2 * d2) * (invSqrt2 * M_1_SQRTPI);
+                nsd2 = 0.5 * erfc(-sign * d2 * invSqrt2);
+            }
+            T between = T(0.0);
+            if (density != T(0.0))
+                between = stddev * sqrt(strike_adj / forward_adj) * (1.0 + x * x / 24.0) * density;
+            return discount * (forward_adj * between + sign * (forward_adj - strike_adj) * nsd2);
+        }
+
         T d1 = log(forward_adj / strike_adj) / stddev + 0.5 * stddev;
         T d2 = d1 - stddev;
 
         // As in blackFormula(): evaluate N at sign*d directly, because
         // 1 - N(d) cancels once N(d) is close to 1 (#85).
-        const Real sign = Integer(optionType);
         T nd1, nd2;
         if constexpr (std::is_same_v<T, Real>)
         {
@@ -142,8 +180,6 @@ namespace QuantLib
             // AAD path: inline N(x) = 0.5*erfc(-x/sqrt(2)) so std::erfc's CoDi
             // overload propagates derivatives through the tape.  erf would
             // cancel in 1 + erf(x) for large negative x.
-            using std::erfc;
-            const Real invSqrt2 = 0.7071067811865475;
             nd1 = 0.5 * erfc(-sign * d1 * invSqrt2);
             nd2 = 0.5 * erfc(-sign * d2 * invSqrt2);
         }

@@ -144,6 +144,50 @@ BOOST_AUTO_TEST_CASE(testZeroStddevShortCircuits)
     BOOST_CHECK_SMALL(std::fabs(callItm - callRef), 1.0e-14);
 }
 
+BOOST_AUTO_TEST_CASE(testNearTheForwardMatchesBlackFormula)
+{
+    BOOST_TEST_MESSAGE("blackFormulaT<Real> near the forward at small "
+                       "standard deviations matches blackFormula()...");
+
+    // #633: from QL_EPSILON F N(d1) - K N(d2) is the difference of two
+    // numbers near F / 2 where the option is worth about 0.4 F s D, and
+    // up to 1e-15 it priced below zero; below QL_EPSILON it took the
+    // formula's value only at 0. Strikes up to 42 ulps either side of
+    // the forward and at it, with and without a displacement.
+    const DiscountFactor df = 0.97;
+    const Real forward = 0.02;
+    const Real stdDevs[] = {0.0, 1.0e-17, QL_EPSILON, 1.0e-15, 1.0e-12, 1.0e-8, 0x1p-26, 1.0e-4};
+    for (Real displacement : {0.0, 0.01})
+        for (Real stddev : stdDevs)
+            for (int j : {-42, -1, 0, 1, 42})
+            {
+                Real strike = forward;
+                for (int i = 0; i < std::abs(j); ++i)
+                    strike = std::nextafter(strike, j > 0 ? 1.0 : 0.0);
+                for (Option::Type type : {Option::Call, Option::Put})
+                {
+                    const Real sign = Integer(type);
+                    const Real value = blackFormulaT<Real>(type, strike, forward, stddev, df, displacement);
+                    BOOST_TEST_CONTEXT(type << ", displacement " << displacement << ", stdDev " << stddev << ", strike "
+                                            << j << " ulps from the forward")
+                    {
+                        BOOST_CHECK_CLOSE_FRACTION(value, blackFormula(type, strike, forward, stddev, df, displacement),
+                                                   1.0e-12);
+                        if (stddev < QL_EPSILON)
+                        {
+                            BOOST_CHECK_EQUAL(value, df * std::max(sign * (forward - strike), 0.0));
+                        }
+                        else
+                        {
+                            const Real intrinsic =
+                                df * std::max(sign * ((forward + displacement) - (strike + displacement)), 0.0);
+                            BOOST_CHECK_GE(value, intrinsic * (1.0 - 4.0 * QL_EPSILON));
+                        }
+                    }
+                }
+            }
+}
+
 BOOST_AUTO_TEST_CASE(testPutCallParityWithDisplacement)
 {
     BOOST_TEST_MESSAGE("blackFormulaT put-call parity under a "

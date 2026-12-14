@@ -21,6 +21,8 @@
 #include <ql/math/comparison.hpp>
 #include <ql/math/distributions/normaldistribution.hpp>
 #include <ql/pricingengines/blackcalculator.hpp>
+#include <ql/pricingengines/blackformula.hpp>
+#include <ql/utilities/null.hpp>
 
 namespace QuantLib
 {
@@ -86,6 +88,7 @@ namespace QuantLib
         // call, N(-d1) and N(-d2) for a put, each taken from its own argument.  As 1 - N(d1) and 1 - N(d2) a put's
         // kept only the rounding of N(d1) and N(d2) near 1, and far out of the money it priced below zero (#561).
         const bool put = p->optionType() == Option::Put;
+        cumBetween_ = Null<Real>();
         if (stdDev_ >= QL_EPSILON)
         {
             if (zeroStrike(strike_))
@@ -99,18 +102,32 @@ namespace QuantLib
             }
             else
             {
-                d1_ = std::log(forward_ / strike_) / stdDev_ + 0.5 * stdDev_;
+                // Near the forward F / K rounds to a double near 1, so its logarithm can be off by QL_EPSILON / 2 and
+                // d1 by QL_EPSILON / (2 s); log1p of (F - K) / K keeps the log-moneyness x to its last digits (#633).
+                const bool nearForward = stdDev_ < detail::blackNearForwardStdDev;
+                const Real x = nearForward ? std::log1p((forward_ - strike_) / strike_) : std::log(forward_ / strike_);
+                d1_ = x / stdDev_ + 0.5 * stdDev_;
                 d2_ = d1_ - stdDev_;
                 CumulativeNormalDistribution f;
                 cum_d1_ = f(put ? -d1_ : d1_);
                 cum_d2_ = f(put ? -d2_ : d2_);
                 n_d1_ = f.derivative(d1_);
                 n_d2_ = f.derivative(d2_);
+                // N(d1) - N(d2) is n(x / s) times the integral of exp(-x t / s - t^2 / 2) over [-s / 2, s / 2].  Below
+                // detail::blackNearForwardStdDev exp(-t^2 / 2) is 1 to within s^2 / 8 <= QL_EPSILON / 8, which leaves
+                // s n(x / s) sinh(x / 2) / (x / 2), and n(x / s) is n(d2) sqrt(K / F) to the same order.  Where n(d2)
+                // isn't 0, |x| < 37.2 s, so sinh(x / 2) / (x / 2) is 1 + x^2 / 24 to the last digit.
+                if (nearForward)
+                    cumBetween_ =
+                        n_d2_ == 0.0 ? 0.0 : stdDev_ * std::sqrt(strike_ / forward_) * (1.0 + x * x / 24.0) * n_d2_;
             }
         }
         else
         {
-            if (close(forward_, strike_))
+            // Without volatility an option is in or out of the money unless the forward is the strike.  Within close()
+            // of it, one a rounding away took the limits at the money and priced at half its intrinsic value, or
+            // below zero (#633).
+            if (forward_ == strike_)
             {
                 d1_ = 0;
                 d2_ = 0;
@@ -185,6 +202,7 @@ namespace QuantLib
 
     void BlackCalculator::Calculator::visit(CashOrNothingPayoff& payoff)
     {
+        black_.cumBetween_ = Null<Real>();
         black_.alpha_ = black_.DalphaDd1_ = 0.0;
         black_.x_ = payoff.cashPayoff();
         black_.DxDstrike_ = 0.0;
@@ -207,6 +225,7 @@ namespace QuantLib
 
     void BlackCalculator::Calculator::visit(AssetOrNothingPayoff& payoff)
     {
+        black_.cumBetween_ = Null<Real>();
         black_.beta_ = black_.DbetaDd2_ = 0.0;
         switch (payoff.optionType())
         {
@@ -234,6 +253,12 @@ namespace QuantLib
 
     Real BlackCalculator::value() const
     {
+        // alpha is N(d1) - N(d2) - beta for a call and a put alike, so F alpha + x beta is F (N(d1) - N(d2)) +
+        // (x - F) beta.  Near the forward at a small standard deviation the first is the difference of two numbers near
+        // F / 2 where the option is worth about 0.4 F s; the second's terms cancel by a factor of about 1 + d2^2 at
+        // most (#633).
+        if (cumBetween_ != Null<Real>())
+            return discount_ * (forward_ * cumBetween_ + (x_ - forward_) * beta_);
         Real result = discount_ * (forward_ * alpha_ + x_ * beta_);
         return result;
     }
