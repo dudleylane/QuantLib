@@ -133,6 +133,7 @@
 #include <ql/time/daycounters/actual360.hpp>
 #include <ql/time/daycounters/actual365fixed.hpp>
 #include <ql/time/daycounters/actualactual.hpp>
+#include <ql/time/daycounters/business252.hpp>
 #include <ql/time/daycounters/thirty360.hpp>
 #include <ql/time/schedule.hpp>
 #include <algorithm>
@@ -4412,7 +4413,7 @@ namespace
 
     // Levy's engine's price as the market has it (#619): Black's formula on the lognormal with the average's first two
     // moments, from each structure as it is across the averaging.  From the clock's start, the earliest reference date,
-    // the fixings so far, at the given average, weigh as the engine weighs them, by the risk-free curve's time (#630).
+    // the fixings so far, at the given average, weigh against the average still to come by their days (#630).
     // An averaging that starts later is a forward start: given the spot at its start, whose mean is the forward to it
     // and whose log-variance is the variance to it, the average is the one over its own span, so its mean is that
     // forward times the mean factor and the variance to the start adds to its log-variance whole.  With the fixings so
@@ -4447,11 +4448,10 @@ namespace
             return blackFormula(type, strike, forwardToStart * meanFactor,
                                 std::sqrt(toStart + std::log1p(variance / (meanFactor * meanFactor))), riskFree);
         }
-        const DayCounter clock = process->riskFreeRate()->dayCounter();
-        const Time T = clock.yearFraction(start, expiry), T2 = clock.yearFraction(clockStart, expiry);
-        const Real X = strike - (T - T2) / T * average;
+        const Real averagingDays = daysBetween(start, expiry), daysToCome = daysBetween(clockStart, expiry);
+        const Real X = strike - (averagingDays - daysToCome) / averagingDays * average;
         const auto [meanFactor, variance] = levyMomentsAsTheMarketHasThem(process, clockStart, expiry, strike, X > 0.0);
-        const Real mean = process->x0() * T2 / T * meanFactor;
+        const Real mean = process->x0() * daysToCome / averagingDays * meanFactor;
         if (X <= 0.0)
             return std::max(eta * (mean - X), 0.0) * riskFree;
         return blackFormula(type, X, mean, std::sqrt(std::log1p(variance / (meanFactor * meanFactor))), riskFree);
@@ -4774,12 +4774,77 @@ BOOST_AUTO_TEST_CASE(testLevyEngineOnStructuresThatChangeOverTheAveraging)
         check("a volatility that ends on day 180", shortVolatility, type, -10.0, 30, 365, 100.0);
 
     // The engine weighs each day of the averaging alike, whatever the structures' day counters: with no rates, an
-    // averaging from today has one price whatever the curves' day counters, beside a volatility on 30/360.
+    // averaging from today has one price whatever the curves' day counters, beside a volatility on 30/360, and so,
+    // since the fixings so far weigh by their days too, does one from 30 days ago (#630).
     for (Option::Type type : {Option::Call, Option::Put})
     {
         checkOnEveryCurveClock(
             std::string(type == Option::Call ? "call" : "put") + " averaged from today",
             [=](const ClockProcess& process) { return levy(process, type, 100.0, 0, 365, 100.0); }, 0.20);
+        checkOnEveryCurveClock(
+            std::string(type == Option::Call ? "call" : "put") + " averaged from 30 days ago",
+            [=](const ClockProcess& process) { return levy(process, type, 100.0, -30, 365, 95.0); }, 0.20);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testLevyEngineOnDaysTheRiskFreeCurveCountsAsNoTime)
+{
+    BOOST_TEST_MESSAGE("Testing Levy's engine on days the risk-free curve's day counter counts as no time...");
+
+    // The engine read its gates, as it weighed the fixings so far, on the risk-free curve's year fractions (#630).  On
+    // 30/360 the 30th to the 31st of a month counts no time, and on Business/252 a weekend none: 30 and 31 January 2027
+    // are a Saturday and a Sunday.  An averaging over that day alone was taken as one of no length and priced as the
+    // European option, a call at the money 0.415 for 0.240; fixings so far over that day weighed nothing, and so did
+    // that day still to come; and an averaging over it that ends today paid on the spot, not on its fixings.  The
+    // engine now reads the dates and weighs each day alike, as levyPriceAsTheMarketHasIt() does.  Actual365Fixed and
+    // Actual/Actual (ISDA) count the day, and price as before up to rounding.
+    struct Averaging
+    {
+        std::string name;
+        Date today, start, expiry;
+    };
+    const Averaging averagings[] = {
+        {"a day's averaging from today", Date(30, January, 2027), Date(30, January, 2027), Date(31, January, 2027)},
+        {"a day's averaging from tomorrow", Date(29, January, 2027), Date(30, January, 2027), Date(31, January, 2027)},
+        {"a day's fixings so far", Date(31, January, 2027), Date(30, January, 2027), Date(1, March, 2027)},
+        {"a day still to come", Date(30, January, 2027), Date(1, January, 2027), Date(31, January, 2027)},
+        {"a day's averaging that ends today", Date(31, January, 2027), Date(30, January, 2027),
+         Date(31, January, 2027)}};
+    const DayCounter dc = Actual365Fixed();
+    Settings::instance().includeReferenceDateEvents() = true; // for the averaging that ends today
+    for (const Averaging& averaging : averagings)
+    {
+        Settings::instance().evaluationDate() = averaging.today;
+        for (const DayCounter& riskFree : {DayCounter(Thirty360(Thirty360::BondBasis)), DayCounter(Business252()),
+                                           DayCounter(Actual365Fixed()), DayCounter(ActualActual(ActualActual::ISDA))})
+        {
+            const ClockProcess process = ext::make_shared<GeneralizedBlackScholesProcess>(
+                Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)),
+                Handle<YieldTermStructure>(ext::make_shared<FlatForward>(averaging.today, 0.02, dc, Continuous)),
+                Handle<YieldTermStructure>(ext::make_shared<FlatForward>(averaging.today, 0.05, riskFree, Continuous)),
+                Handle<BlackVolTermStructure>(
+                    ext::make_shared<BlackConstantVol>(averaging.today, NullCalendar(), 0.20, dc)));
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                for (Real strike : {90.0, 100.0, 110.0})
+                {
+                    BOOST_TEST_CONTEXT(averaging.name << ", the risk-free curve on " << riskFree.name() << ", " << type
+                                                      << " at " << strike)
+                    {
+                        ContinuousAveragingAsianOption option(Average::Arithmetic, averaging.start,
+                                                              clockPayoff(type, strike),
+                                                              ext::make_shared<EuropeanExercise>(averaging.expiry));
+                        option.setPricingEngine(ext::make_shared<ContinuousArithmeticAsianLevyEngine>(
+                            process, Handle<Quote>(ext::make_shared<SimpleQuote>(95.0))));
+                        const Real expected = averaging.expiry == averaging.today ?
+                                                  std::max((type == Option::Call ? 1.0 : -1.0) * (95.0 - strike), 0.0) :
+                                                  levyPriceAsTheMarketHasIt(process, type, strike, averaging.start,
+                                                                            averaging.expiry, 95.0);
+                        checkClockClose(option.NPV(), expected);
+                    }
+                }
+            }
+        }
     }
 }
 

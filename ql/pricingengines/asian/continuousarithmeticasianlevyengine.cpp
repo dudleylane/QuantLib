@@ -293,9 +293,7 @@ namespace QuantLib
         ext::shared_ptr<StrikedTypePayoff> payoff = ext::dynamic_pointer_cast<StrikedTypePayoff>(arguments_.payoff);
         QL_REQUIRE(payoff, "non-plain payoff given");
 
-        // original time to maturity
         Date maturity = arguments_.exercise->lastDate();
-        Time T = rfdc.yearFraction(startDate, arguments_.exercise->lastDate());
         // Remaining time to maturity, from the clock's start, where the structures start (#557), or from the
         // averaging's start where that is later, a forward start, priced below.
         const Date clockStart = detail::clockStart(*process_);
@@ -303,14 +301,23 @@ namespace QuantLib
         QL_REQUIRE(maturity >= now, "exercise date (" << maturity
                                                       << ") before the averaging's start or the structures' (" << now
                                                       << ")");
+        // the time still to come on the risk-free curve's clock, which times the rates, the volatility and the discount
         Time T2 = rfdc.yearFraction(now, arguments_.exercise->lastDate());
+        // The average is over time as it passes, each of its days alike, as the moments across it take it (#619), so
+        // the fixings so far weigh against the average still to come as their days do, and the gates below read the
+        // dates.  The risk-free curve's year fractions, which weighed them until #630, count days otherwise: on 30/360
+        // the 30th to the 31st of a month counts no time, and on Business/252 a weekend none, so an averaging over such
+        // a day was taken as one of no length, and that day's fixings, or the day still to come, weighed nothing.
+        const Real averagingDays = daysBetween(startDate, maturity);
+        const Real daysSoFar = daysBetween(startDate, now);
+        const Real daysToCome = daysBetween(now, maturity);
 
         Real strike = payoff->strike();
 
         // An averaging of no length, which starts on the exercise date, averages the spot on that date, so the option
         // is the European option to it, each structure read as below (#558): the formula divides by the averaging's
         // length, and priced NaN there.
-        if (T == 0.0)
+        if (startDate == maturity)
         {
             const DiscountFactor riskFreeDiscount = detail::riskFreeDiscountOnClock(*process_, maturity);
             const DiscountFactor dividendDiscount = detail::discountOnClock(process_->dividendYield(), maturity);
@@ -381,11 +388,11 @@ namespace QuantLib
         const DiscountFactor discount = std::exp(-riskFreeRate * T2);
 
         Real X;
-        if (T2 < T)
+        if (now > startDate)
         {
             QL_REQUIRE(!currentAverage_.empty() && currentAverage_->isValid(),
                        "current average required for seasoned option");
-            X = strike - ((T - T2) / T) * currentAverage_->value();
+            X = strike - (daysSoFar / averagingDays) * currentAverage_->value();
         }
         else
         {
@@ -397,9 +404,9 @@ namespace QuantLib
         // Levy's formula takes the carry and the variance flat over the averaging; the engine takes the mean factor and
         // the variance from each structure as it is across it, the variance only where the payoff isn't sure (#619).
         // An averaging that ends where the clock starts has none of it left.
-        if (T2 > 0.0)
+        if (now < maturity)
             takeMomentsAcrossTheAveraging(*process_, now, maturity, strike, X > 0.0, meanFactor, variance);
-        const Real mean = spot * T2 / T * meanFactor;
+        const Real mean = spot * daysToCome / averagingDays * meanFactor;
         const Real Se = mean * discount;
         const Real stdDev = std::sqrt(std::log1p(variance / (meanFactor * meanFactor)));
         const Real eta = Real(payoff->optionType());
