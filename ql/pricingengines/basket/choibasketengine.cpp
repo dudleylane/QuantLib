@@ -187,11 +187,35 @@ namespace QuantLib
                                         [](const Size n) { return ext::make_shared<GaussHermiteIntegration>(n); });
         const Real normFactor = std::pow(M_PI, -0.5 * nIntOrder.size());
 
+        // With the control variate, each forward's integrand is divided by its integral by the rule, relative to the
+        // rule's integral of 1, so that the rule takes each forward's mean as the forward, and a call less a put is the
+        // discounted basket forward less the strike up to rounding. Without volatility each integral is the rule's
+        // integral of 1 to the bit, so the forwards are as they were. Taking sum_k Delta_k F_k (fHat_k - 1) off the
+        // rule's price instead priced puts far out of the money below 0, by about the square of the rule's error in the
+        // forward, and options at the money without volatility to either side of 0 (#626).
+        Array fwdScale(n_, 1.0);
+        if (controlVariate_)
+        {
+            const Real oneHat = ghq([](const Array& z) -> Real { return std::exp(-DotProduct(z, z)); }) * normFactor;
+            for (Size k = 0; k < n_; ++k)
+            {
+                const auto fHatPricer = [&](const Array& z) -> Real
+                {
+                    const Real vz = std::inner_product(v.row_begin(k), v.row_end(k), z.begin(), Real(0.0));
+                    const Real f = std::exp(-M_SQRT2 * vz - vq[k]);
+
+                    return std::exp(-DotProduct(z, z)) * f;
+                };
+                fwdScale[k] = ghq(fHatPricer) * normFactor / oneHat;
+            }
+        }
+        const Array scaledFwd = fwd / fwdScale;
+
         std::vector<Real> dStore;
         dStore.reserve(ghq.weights().size());
         const auto bsm1dPricer = [&](const Array& z) -> Real
         {
-            const Array f = Exp(-M_SQRT2 * (v * z) - vq) * fwd;
+            const Array f = Exp(-M_SQRT2 * (v * z) - vq) * scaledFwd;
 
             for (Size i = 0; i < f.size(); ++i)
                 quotes[i]->setValue(f[i]);
@@ -212,7 +236,6 @@ namespace QuantLib
             Size dStoreCounter;
             const CumulativeNormalDistribution N;
 
-            Array fwdDelta(n_), fHat(n_);
             for (Size k = 0; k < n_; ++k)
             {
                 dStoreCounter = 0;
@@ -221,32 +244,15 @@ namespace QuantLib
                 {
                     const Real d = dStore[dStoreCounter++];
                     const Real vz = std::inner_product(v.row_begin(k), v.row_end(k), z.begin(), Real(0.0));
-                    const Real f = std::exp(-M_SQRT2 * vz - vq[k]);
+                    const Real f = std::exp(-M_SQRT2 * vz - vq[k]) / fwdScale[k];
 
                     return std::exp(-DotProduct(z, z)) * f * N(d + vStar1[k]);
                 };
 
-                fwdDelta[k] = dr0 * weights[k] * (ghq(deltaPricer) * normFactor + putIndicator);
+                const Real fwdDelta = dr0 * weights[k] * (ghq(deltaPricer) * normFactor + putIndicator);
 
                 const std::string deltaName = "forwardDelta " + std::to_string(k);
-                results_.additionalResults[deltaName] = fwdDelta[k];
-            }
-
-            if (controlVariate_)
-            {
-                for (Size k = 0; k < n_; ++k)
-                {
-                    const auto fHatPricer = [&](const Array& z) -> Real
-                    {
-                        const Real vz = std::inner_product(v.row_begin(k), v.row_end(k), z.begin(), Real(0.0));
-                        const Real f = std::exp(-M_SQRT2 * vz - vq[k]);
-
-                        return std::exp(-DotProduct(z, z)) * f;
-                    };
-                    fHat[k] = ghq(fHatPricer) * normFactor;
-                }
-                const Array cv = fwdDelta * fwd * (fHat - 1.0);
-                results_.value -= std::accumulate(cv.begin(), cv.end(), Real(0.0));
+                results_.additionalResults[deltaName] = fwdDelta;
             }
         }
     }
