@@ -1427,6 +1427,53 @@ BOOST_AUTO_TEST_CASE(testZeroStrikeCallWithCashDividends)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testCashDividendSpotModelWithANegligibleStrike)
+{
+    BOOST_TEST_MESSAGE("Testing the spot dividend model with a strike negligible beside the dividend...");
+
+    // With one dividend before the expiry the spot model's basket is the dividend and the strike. Where the basket's
+    // first direction lies along the dividend's axis to within QL_EPSILON, as for each option below,
+    // HouseholderReflection::reflectionVector() returns the zero vector, for no reflection, and
+    // HouseholderTransformation::getMatrix() divided it by its norm: ChoiBasketEngine's rotation was NaN, and it
+    // refused the option (#627). The call is the discounted forward of the spot less the dividend, and the put is
+    // worth nothing.
+    const DayCounter dc = Actual365Fixed();
+    const Date today = Date(26, October, 2025);
+    Settings::instance().evaluationDate() = today;
+
+    const Date maturityDate = today + Period(1, Years);
+    const Date dividendDate = Date(1, January, 2026);
+    const Real spot = 100.0, dividend = 5.0;
+
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.063, dc));
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.094, dc));
+    const Real expectedCall = spot * qTS->discount(maturityDate) - dividend * rTS->discount(dividendDate) /
+                                                                       qTS->discount(dividendDate) *
+                                                                       qTS->discount(maturityDate);
+
+    for (const auto& [vol, strike] : {std::make_pair(0.0, 0.0), std::make_pair(1e-6, 1e-300),
+                                      std::make_pair(1e-3, 1e-300), std::make_pair(0.3, 1e-20)})
+    {
+        const auto process =
+            ext::make_shared<BlackScholesMertonProcess>(Handle<Quote>(ext::make_shared<SimpleQuote>(spot)), qTS, rTS,
+                                                        Handle<BlackVolTermStructure>(flatVol(today, vol, dc)));
+        const auto engine =
+            ext::make_shared<CashDividendEuropeanEngine>(process, DividendVector({dividendDate}, {dividend}));
+
+        for (const Option::Type type : {Option::Call, Option::Put})
+        {
+            BOOST_TEST_CONTEXT("volatility " << vol << ", strike " << strike << ", " << type)
+            {
+                VanillaOption option(ext::make_shared<PlainVanillaPayoff>(type, strike),
+                                     ext::make_shared<EuropeanExercise>(maturityDate));
+                option.setPricingEngine(engine);
+
+                const Real expected = (type == Option::Call) ? expectedCall : 0.0;
+                BOOST_CHECK_SMALL(option.NPV() - expected, 1e-12);
+            }
+        }
+    }
+}
 
 BOOST_AUTO_TEST_CASE(testAmericanOptionsWithEscrowedDividends)
 {

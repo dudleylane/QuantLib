@@ -18,6 +18,7 @@
 */
 
 #include <ql/math/matrixutilities/householder.hpp>
+#include <algorithm>
 
 namespace QuantLib
 {
@@ -32,7 +33,11 @@ namespace QuantLib
 
     Matrix HouseholderTransformation::getMatrix() const
     {
-        const Array y = v_ / Norm2(v_);
+        // The zero vector, which HouseholderReflection::reflectionVector returns where its argument already lies along
+        // e, stands for no reflection: operator() takes it as the identity, and so does the matrix. Divided by its
+        // norm, every entry was NaN, and ChoiBasketEngine refused such a basket (#627).
+        const bool noReflection = std::all_of(v_.begin(), v_.end(), [](Real x) { return x == 0.0; });
+        const Array y = noReflection ? v_ : Array(v_ / Norm2(v_));
         const Size n = y.size();
 
         Matrix m(n, n);

@@ -37,6 +37,7 @@
 #include <ql/pricingengines/basket/operatorsplittingspreadengine.hpp>
 #include <ql/pricingengines/basket/singlefactorbsmbasketengine.hpp>
 #include <ql/pricingengines/basket/stulzengine.hpp>
+#include <ql/pricingengines/blackformula.hpp>
 #include <ql/pricingengines/vanilla/fdblackscholesvanillaengine.hpp>
 #include <ql/processes/stochasticprocessarray.hpp>
 #include <ql/quotes/simplequote.hpp>
@@ -2424,6 +2425,76 @@ BOOST_AUTO_TEST_CASE(testChoiBasketEngineControlVariateFarFromTheMoney)
             const std::string name = "forwardDelta " + std::to_string(k);
             BOOST_CHECK_SMALL(put->result<Real>(name), 1.0e-8 * discount * weights[k]);
             BOOST_CHECK_SMALL(call->result<Real>(name) - discount * weights[k], 1.0e-8 * discount * weights[k]);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testChoiBasketEngineWithANegligibleAsset)
+{
+    BOOST_TEST_MESSAGE("Testing the Choi basket engine with an asset negligible beside the other...");
+
+    // Where the basket's first direction lies along the first axis to within QL_EPSILON, as where the second asset is
+    // negligible beside the first, HouseholderReflection::reflectionVector() returns the zero vector, for no
+    // reflection, and HouseholderTransformation::getMatrix() divided it by its norm: the engine's rotation was NaN, and
+    // it refused the option (#627). Each option is worth what it is on the first asset alone, with no rates: Black's
+    // value, or the intrinsic value without volatility.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date maturity = today + 365;
+    const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(maturity);
+    const Handle<YieldTermStructure> zeroRate(flatRate(today, 0.0, dc));
+    const Real spot1 = 5.0;
+
+    // the sum of the two assets, or the second less the first
+    const struct
+    {
+        Real weight1, correlation;
+        Volatility vol;
+        Real spot2;
+    } baskets[] = {{1.0, QL_EPSILON, 0.0, 0.0}, {1.0, 0.5, 0.0, 0.0},   {1.0, 0.5, 0.0, 1e-15},
+                   {1.0, 0.5, 1e-6, 1e-15},     {1.0, 0.5, 0.2, 1e-15}, {1.0, 0.5, 0.2, 1e-300},
+                   {-1.0, 0.5, 0.0, 0.0}};
+
+    for (const auto& b : baskets)
+    {
+        std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>> processes;
+        for (Real spot : {spot1, b.spot2})
+            processes.push_back(ext::make_shared<BlackScholesMertonProcess>(
+                Handle<Quote>(ext::make_shared<SimpleQuote>(spot)), zeroRate, zeroRate,
+                Handle<BlackVolTermStructure>(flatVol(today, b.vol, dc))));
+        const Matrix rho = {{1.0, b.correlation}, {b.correlation, 1.0}};
+        const Real stdDev = b.vol * std::sqrt(dc.yearFraction(today, maturity));
+
+        for (Real k : {100.0, 5.0, 1.0})
+        {
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                // struck at k times the first weight, the option is one on the first asset struck at k, of the
+                // opposite type where the first weight is -1
+                const Real strike = b.weight1 * k;
+                const Option::Type typeOnTheFirst =
+                    (b.weight1 > 0.0) ? type : ((type == Option::Call) ? Option::Put : Option::Call);
+                const Real expected = blackFormula(typeOnTheFirst, k, spot1 + b.weight1 * b.spot2, stdDev);
+
+                for (bool controlVariate : {false, true})
+                {
+                    BOOST_TEST_CONTEXT("weights " << b.weight1 << " and 1, correlation " << b.correlation
+                                                  << ", volatility " << b.vol << ", second spot " << b.spot2 << ", "
+                                                  << type << ", strike " << strike << ", control variate "
+                                                  << controlVariate)
+                    {
+                        BasketOption option(
+                            ext::make_shared<AverageBasketPayoff>(ext::make_shared<PlainVanillaPayoff>(type, strike),
+                                                                  Array({b.weight1, 1.0})),
+                            exercise);
+                        option.setPricingEngine(
+                            ext::make_shared<ChoiBasketEngine>(processes, rho, 10.0, 2000, false, controlVariate));
+
+                        BOOST_CHECK_SMALL(option.NPV() - expected, 1.0e-11);
+                    }
+                }
+            }
         }
     }
 }
