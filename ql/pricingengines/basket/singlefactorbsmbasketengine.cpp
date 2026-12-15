@@ -29,9 +29,24 @@
 #include <ql/math/solvers1d/ridder.hpp>
 #include <ql/pricingengines/basket/singlefactorbsmbasketengine.hpp>
 #include <ql/pricingengines/basket/vectorbsmprocessextractor.hpp>
+#include <ql/pricingengines/blackformula.hpp>
 
 namespace QuantLib
 {
+
+    namespace
+    {
+        // What SumExponentialsRootSolver::getRoot() refuses, which the engine refuses near the forward too.
+        void checkSingleFactorBasketInputs(const Array& a, const Array& sig, Real K)
+        {
+            for (Size i = 0; i < a.size(); ++i)
+                QL_REQUIRE(a[i] * sig[i] >= 0.0, "a*sig should not be negative");
+
+            const bool logProb = std::all_of(a.begin(), a.end(), [](Real x) -> bool { return x > 0; });
+
+            QL_REQUIRE(K > 0 || !logProb, "non-positive strikes only allowed for spread options");
+        }
+    }
 
     namespace detail
     {
@@ -88,15 +103,10 @@ namespace QuantLib
 
         Real SumExponentialsRootSolver::getRoot(Real xTol, Strategy strategy) const
         {
-            const Array attr = a_ * sig_;
-            QL_REQUIRE(std::all_of(attr.begin(), attr.end(), [](Real x) -> bool { return x >= 0.0; }),
-                       "a*sig should not be negative");
-
-            const bool logProb = std::all_of(a_.begin(), a_.end(), [](Real x) -> bool { return x > 0; });
-
-            QL_REQUIRE(K_ > 0 || !logProb, "non-positive strikes only allowed for spread options");
+            checkSingleFactorBasketInputs(a_, sig_, K_);
 
             // linear approximation
+            const Array attr = a_ * sig_;
             const Real denom = std::accumulate(attr.begin(), attr.end(), Real(0.0));
             const Real xInit =
                 (std::abs(denom) > 1000 * QL_EPSILON) ?
@@ -167,11 +177,67 @@ namespace QuantLib
         }
         else
         {
-            const Real d = -detail::SumExponentialsRootSolver(fwdBasket * Exp(-0.5 * v), stdDev, strike)
-                                .getRoot(xTol_, detail::SumExponentialsRootSolver::Brent);
-
             const CumulativeNormalDistribution N;
             const Real cp = (payoff->optionType() == Option::Call) ? 1.0 : -1.0;
+
+            // Near the forward the two terms of cp D (sum_i F_i N(cp (d + s_i)) - K N(cp d)), below, are each about
+            // F N(cp d), and they cancel to below their rounding: options there priced below zero, down to -6.9e-15
+            // (#634). So where sum_i F_i s_i, s_i each asset's standard deviation, is below 2^-26
+            // (detail::blackNearForwardStdDev) of sum_i |F_i|, the price is taken as
+            // D [sum_i F_i (N(d + s_i) - N(d)) + cp (F - K) N(cp d)], F the sum of the forwards: each difference from
+            // the density at its midpoint c_i = d + s_i / 2 where |s_i| max(1, |c_i|) < 2^-4, and as a difference of N
+            // on its tail's side elsewhere. d is -x, x the root of sum_i F_i expm1(s_i x - s_i^2 / 2) = K - F, which
+            // keeps the digits that sum_i a_i exp(s_i x) = K rounds away near 1; the solver takes it divided by
+            // sum_i F_i s_i, so that its test on the function's value can't stop it short of the root. The price is
+            // largest at d, so d's error moves it only at second order.
+            Real slope = 0.0, size = 0.0;
+            for (Size i = 0; i < n_; ++i)
+            {
+                slope += fwdBasket[i] * stdDev[i];
+                size += std::abs(fwdBasket[i]);
+            }
+
+            if (slope > 0.0 && slope < detail::blackNearForwardStdDev * size)
+            {
+                checkSingleFactorBasketInputs(fwdBasket * Exp(-0.5 * v), stdDev, strike);
+
+                const Real forward = std::accumulate(fwdBasket.begin(), fwdBasket.end(), Real(0.0));
+                const Real strikeLessForward = strike - forward;
+                const auto f = [&](Real x) -> Real
+                {
+                    Real sum = 0.0;
+                    for (Size i = 0; i < n_; ++i)
+                        sum += fwdBasket[i] * std::expm1(stdDev[i] * x - 0.5 * v[i]);
+                    return (sum - strikeLessForward) / slope;
+                };
+                const Real d =
+                    -QuantLib::Brent().solve(f, xTol_, std::min(10.0, std::max(-10.0, strikeLessForward / slope)), 1.0);
+
+                const Real nd = N.derivative(d);
+                Real nearSum = 0.0, farSum = 0.0;
+                for (Size i = 0; i < n_; ++i)
+                {
+                    const Real si = stdDev[i], c = d + 0.5 * si;
+                    if (std::abs(si) * std::max(1.0, std::abs(c)) < 0x1p-4)
+                    {
+                        // N(d + s) - N(d) = n(c) s (1 + s^2 He_2(c) / 24 + s^4 He_4(c) / 1920 + s^6 He_6(c) / 322560),
+                        // to about QL_EPSILON of itself here, with n(c) = n(d) exp(-s (d / 2 + s / 8))
+                        const Real cc = c * c;
+                        nearSum += fwdBasket[i] * si * std::exp(-si * (0.5 * d + 0.125 * si)) *
+                                   (1.0 + v[i] * (cc - 1.0) / 24.0 + v[i] * v[i] * ((cc - 6.0) * cc + 3.0) / 1920.0 +
+                                    v[i] * v[i] * v[i] * (((cc - 15.0) * cc + 45.0) * cc - 15.0) / 322560.0);
+                    }
+                    else
+                        farSum += fwdBasket[i] * (c <= 0.0 ? N(d + si) - N(d) : N(-d) - N(-d - si));
+                }
+
+                results_.value = dr0 * (nd * nearSum + farSum - cp * strikeLessForward * N(cp * d));
+                results_.additionalResults["d"] = d;
+                return;
+            }
+
+            const Real d = -detail::SumExponentialsRootSolver(fwdBasket * Exp(-0.5 * v), stdDev, strike)
+                                .getRoot(xTol_, detail::SumExponentialsRootSolver::Brent);
 
             results_.value =
                 cp * dr0 *
