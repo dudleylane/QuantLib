@@ -49,6 +49,32 @@ namespace QuantLib
             0.4 F s, and it priced below zero (#633).  Below QL_EPSILON they take the value at zero volatility.
         */
         constexpr Real blackNearForwardStdDev = 0x1p-26;
+
+        /*! From blackNearForwardStdDev to this standard deviation, 2^-3, where the forward and the strike are within
+            a factor 2 of each other, the three take the same form, with N(d1) - N(d2) from normalDifferenceSeries():
+            there F N(d1) - K N(d2) kept a rounding of the forward's size, about QL_EPSILON / (0.4 s) of the value near
+            the forward (#645).  Beyond the factor 2, and from this standard deviation up, they take F N(d1) - K N(d2)
+            as before.
+        */
+        constexpr Real blackSeriesStdDev = 0x1p-3;
+
+        /*! N(c + s / 2) - N(c - s / 2) over s n(c), from cc = c^2 and v = s^2: 1 + v He_2(c) / 24 +
+            v^2 He_4(c) / 1920 + v^3 He_6(c) / 322560 + v^4 He_8(c) / 92897280 + v^5 He_10(c) / 40874803200, He_k
+            the Hermite polynomials of probability.  Below blackSeriesStdDev, where |c| s is at most log 2, the
+            first term left out, v^6 He_12(c) / 25505877196800, is at most 4.8e-16 of the sum, and 1.4e-16 where
+            |c| <= 8.
+        */
+        template <class T>
+        T normalDifferenceSeries(const T& cc, const T& v)
+        {
+            return 1.0 +
+                   v * ((cc - 1.0) / 24.0 +
+                        v * (((cc - 6.0) * cc + 3.0) / 1920.0 +
+                             v * ((((cc - 15.0) * cc + 45.0) * cc - 15.0) / 322560.0 +
+                                  v * (((((cc - 28.0) * cc + 210.0) * cc - 420.0) * cc + 105.0) / 92897280.0 +
+                                       v * (((((cc - 45.0) * cc + 630.0) * cc - 3150.0) * cc + 4725.0) * cc - 945.0) /
+                                           40874803200.0))));
+        }
     }
 
     /*! Black 1976 formula

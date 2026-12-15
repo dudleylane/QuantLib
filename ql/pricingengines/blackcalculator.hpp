@@ -123,8 +123,8 @@ namespace QuantLib
         // The payoff's jump as the asset rises through the strike, so that F alpha' + x beta' = jump_ n(d2): zero for a
         // vanilla option.
         Real jump_;
-        // N(d1) - N(d2), from the density near the forward, which value() takes for plain and gap payoffs from
-        // QL_EPSILON up to detail::blackNearForwardStdDev (#633); Null<Real>() elsewhere and for the other payoffs.
+        // N(d1) - N(d2) for plain and gap payoffs, which value() takes from QL_EPSILON up to detail::blackSeriesStdDev:
+        // from the density to 2^-26 (#633) and its series within a factor 2 from there (#645); Null<Real>() elsewhere.
         Real cumBetween_;
     };
 

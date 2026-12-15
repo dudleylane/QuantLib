@@ -152,11 +152,13 @@ BOOST_AUTO_TEST_CASE(testNearTheForwardMatchesBlackFormula)
     // #633: from QL_EPSILON F N(d1) - K N(d2) is the difference of two
     // numbers near F / 2 where the option is worth about 0.4 F s D, and
     // up to 1e-15 it priced below zero; below QL_EPSILON it took the
-    // formula's value only at 0. Strikes up to 42 ulps either side of
-    // the forward and at it, with and without a displacement.
+    // formula's value only at 0. #645: from 2^-26 to 2^-3, within a
+    // factor 2 of the strike, the same was true; there N(d1) - N(d2) now
+    // comes from its series. Strikes up to 42 ulps either side of the
+    // forward and at it, with and without a displacement.
     const DiscountFactor df = 0.97;
     const Real forward = 0.02;
-    const Real stdDevs[] = {0.0, 1.0e-17, QL_EPSILON, 1.0e-15, 1.0e-12, 1.0e-8, 0x1p-26, 1.0e-4};
+    const Real stdDevs[] = {0.0, 1.0e-17, QL_EPSILON, 1.0e-15, 1.0e-12, 1.0e-8, 0x1p-26, 1.0e-4, 1.0e-2, 0.1};
     for (Real displacement : {0.0, 0.01})
         for (Real stddev : stdDevs)
             for (int j : {-42, -1, 0, 1, 42})
