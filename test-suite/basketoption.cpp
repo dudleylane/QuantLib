@@ -23,6 +23,7 @@
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
 #include <ql/instruments/basketoption.hpp>
+#include <ql/math/distributions/normaldistribution.hpp>
 #include <ql/math/randomnumbers/sobolbrownianbridgersg.hpp>
 #include <ql/math/statistics/incrementalstatistics.hpp>
 #include <ql/models/equity/hestonmodel.hpp>
@@ -37,6 +38,8 @@
 #include <ql/pricingengines/basket/operatorsplittingspreadengine.hpp>
 #include <ql/pricingengines/basket/singlefactorbsmbasketengine.hpp>
 #include <ql/pricingengines/basket/stulzengine.hpp>
+#include <ql/pricingengines/basket/vectorbsmprocessextractor.hpp>
+#include <ql/pricingengines/blackcalculator.hpp>
 #include <ql/pricingengines/blackformula.hpp>
 #include <ql/pricingengines/vanilla/fdblackscholesvanillaengine.hpp>
 #include <ql/processes/stochasticprocessarray.hpp>
@@ -2495,6 +2498,306 @@ BOOST_AUTO_TEST_CASE(testChoiBasketEngineWithANegligibleAsset)
                     }
                 }
             }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineNearTheForward)
+{
+    BOOST_TEST_MESSAGE("Testing the single factor BSM basket engine near the forward...");
+
+    // Where the basket's standard deviation is small the engine's price, cp D (sum_i F_i N(cp (d + s_i)) - K N(cp d)),
+    // was two terms of about F N(d) each, which cancelled to less than their rounding: on the rows below, options
+    // struck within 10 QL_EPSILON of the forward priced below zero, down to -6.9e-15, at standard deviations from 1e-25
+    // to 1e-15, as did options eight and twenty standard deviations from it up to 1e-12, and d was set only to about
+    // QL_EPSILON / s (#634). Each basket's forwards F_i, standard deviations s_i and discount D are taken as the engine
+    // takes them.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date maturity = today + 365;
+    const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(maturity);
+    const CumulativeNormalDistribution N;
+
+    using Processes = std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>>;
+    const auto makeProcesses =
+        [&](const std::vector<Real>& spots, const std::vector<Volatility>& vols, Rate rate, Rate yield)
+    {
+        const Handle<YieldTermStructure> riskFreeRate(flatRate(today, rate, dc));
+        Processes processes;
+        for (Size i = 0; i < spots.size(); ++i)
+            processes.push_back(ext::make_shared<BlackScholesMertonProcess>(
+                Handle<Quote>(ext::make_shared<SimpleQuote>(spots[i])),
+                Handle<YieldTermStructure>(flatRate(today, yield, dc)), riskFreeRate,
+                Handle<BlackVolTermStructure>(flatVol(today, vols[i], dc))));
+        return processes;
+    };
+
+    // the basket's forwards and standard deviations, its forward F, sum_i F_i in the engine's order, sum_i F_i s_i and
+    // the discount
+    struct Basket
+    {
+        Array forwards, stdDevs;
+        Real forward, slope;
+        DiscountFactor discount;
+    };
+    const auto basketOf = [&](const Processes& processes, const Array& weights)
+    {
+        const detail::VectorBsmProcessExtractor extractor(processes);
+        Basket b;
+        b.discount = extractor.getInterestRateDf(maturity);
+        b.forwards = weights * extractor.getSpot() * extractor.getDividendYieldDf(maturity) / b.discount;
+        b.stdDevs = extractor.getBlackStdDev(maturity);
+        b.forward = std::accumulate(b.forwards.begin(), b.forwards.end(), Real(0.0));
+        b.slope = DotProduct(b.forwards, b.stdDevs);
+        return b;
+    };
+
+    // Calls and puts struck up to 8 QL_EPSILON either side of the forward and m standard deviations from it. Where the
+    // basket less the forward `shift` of its assets without volatility is lognormal, of standard deviation s, each
+    // price is checked against Black's formula on it, or below QL_EPSILON, where BlackCalculator takes the intrinsic
+    // value, against Bachelier's, its limit, to about 1e-13 of F s near the money, 1e-9 of the time value eight
+    // standard deviations from it and 4e-8 at twenty, plus 8 QL_EPSILON of the intrinsic value, and d against
+    // Black's d2. Elsewhere each price is checked to lie between the discounted intrinsic value and that plus
+    // D n(0) sum_i F_i s_i, which bounds the time value.
+    const auto check = [&](const Processes& processes, const Array& weights, bool lognormal, Real shift)
+    {
+        const Basket b = basketOf(processes, weights);
+        const DiscountFactor D = b.discount;
+        const Real f = b.forward - shift;
+        const Real s = lognormal ? *std::max_element(b.stdDevs.begin(), b.stdDevs.end()) : b.slope / b.forward;
+        const bool intrinsicOnly =
+            std::all_of(b.stdDevs.begin(), b.stdDevs.end(), [](Real x) -> bool { return close_enough(x, 0.0); });
+        const auto engine = ext::make_shared<SingleFactorBsmBasketEngine>(processes);
+
+        std::vector<Real> strikes;
+        for (int j = -8; j <= 8; ++j)
+            strikes.push_back(shift + f * (1.0 + j * QL_EPSILON));
+        for (Real m : {-20.0, -8.0, -2.0, -0.5, 0.5, 2.0, 8.0, 20.0})
+            strikes.push_back(shift + f * std::exp(m * s));
+        std::sort(strikes.begin(), strikes.end());
+        strikes.erase(std::unique(strikes.begin(), strikes.end()), strikes.end());
+
+        for (Real strike : strikes)
+        {
+            Real value[2] = {0.0, 0.0};
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                BOOST_TEST_CONTEXT(type << " struck " << (strike - b.forward) / b.forward
+                                        << " of the forward away from it")
+                {
+                    const Real cp = (type == Option::Call) ? 1.0 : -1.0;
+                    BasketOption option(ext::make_shared<AverageBasketPayoff>(
+                                            ext::make_shared<PlainVanillaPayoff>(type, strike), weights),
+                                        exercise);
+                    option.setPricingEngine(engine);
+                    const Real p = value[(type == Option::Call) ? 0 : 1] = option.NPV();
+
+                    BOOST_CHECK_GE(p, 0.0);
+                    if (lognormal && !intrinsicOnly)
+                    {
+                        const Real k = strike - shift;
+                        const Real d2 = -(std::log1p((strike - b.forward) / f) + 0.5 * s * s) / s;
+                        const Real dB = (f - k) / (f * s);
+                        const Real expected = (s >= QL_EPSILON) ?
+                                                  BlackCalculator(type, k, f, s, D).value() :
+                                                  D * (cp * (f - k) * N(cp * dB) + f * s * N.derivative(dB));
+                        BOOST_CHECK_SMALL(p - expected,
+                                          D * (1.0e-13 * f * s * (1.0 + d2 * d2) * std::exp(-0.5 * d2 * d2) +
+                                               8 * QL_EPSILON * std::max(cp * (f - k), 0.0)));
+                        BOOST_CHECK_SMALL(option.result<Real>("d") - d2, 1.0e-11 * std::max(1.0, std::abs(d2)));
+                    }
+                    else
+                    {
+                        const Real intrinsic = D * std::max(cp * (b.forward - strike), 0.0);
+                        BOOST_CHECK_GE(p, intrinsic * (1.0 - 8 * QL_EPSILON));
+                        BOOST_CHECK_LE(p, (intrinsic + D * N.derivative(0.0) * b.slope) * (1.0 + 8 * QL_EPSILON));
+                    }
+                }
+            }
+            // a call less a put is the discounted forward less the strike
+            BOOST_TEST_CONTEXT("strike " << (strike - b.forward) / b.forward << " of the forward away from it")
+            {
+                BOOST_CHECK_SMALL(value[0] - value[1] - D * (b.forward - strike),
+                                  16 * QL_EPSILON * D * (std::abs(b.forward - strike) + b.slope));
+            }
+        }
+    };
+
+    // the issue's baskets, every asset at one volatility, so that the basket is lognormal
+    const struct
+    {
+        std::vector<Real> spots;
+        Array weights;
+    } baskets[] = {{{100.0, 80.0}, Array({1.0, 1.0})},
+                   {{100.0, 80.0}, Array({0.6, 0.4})},
+                   {{100.0, 80.0, 60.0}, Array({1.0, 1.0, 1.0})},
+                   {{100.0, 80.0, 60.0}, Array({0.6, 0.4, 0.3})}};
+    for (const auto& basket : baskets)
+    {
+        for (Volatility vol :
+             {0.0, 1e-30, 1e-25, 1e-20, 1e-18, 1e-17, 1e-16, 2.2e-16, QL_EPSILON, 1e-15, 1e-14, 1e-12, 1e-10, 1e-8})
+        {
+            BOOST_TEST_CONTEXT("weights " << basket.weights << ", volatility " << vol)
+            {
+                check(makeProcesses(basket.spots, std::vector<Volatility>(basket.spots.size(), vol), 0.03, 0.01),
+                      basket.weights, true, 0.0);
+            }
+        }
+    }
+
+    // The first asset without volatility, and no rates, so that each forward is its spot: the basket less 64 is the
+    // second asset. With a forward of 2^-30 beside 64 the engine takes the basket near its forward at standard
+    // deviations where each difference of N is taken from its series near the money (0.05) or as a difference of N on
+    // its tail's side (0.2, and 0.05 far from the money).
+    for (Volatility vol : {1e-25, 1e-20, 1e-17, 1e-16, QL_EPSILON, 1e-15, 1e-12, 1e-8})
+    {
+        BOOST_TEST_CONTEXT("a constant 64 and 36 at volatility " << vol)
+        {
+            check(makeProcesses({64.0, 36.0}, {0.0, vol}, 0.0, 0.0), Array({1.0, 1.0}), true, 64.0);
+        }
+    }
+    for (Volatility vol : {0.05, 0.2})
+    {
+        BOOST_TEST_CONTEXT("a constant 64 and 2^-30 at volatility " << vol)
+        {
+            check(makeProcesses({64.0, 0x1p-30}, {0.0, vol}, 0.0, 0.0), Array({1.0, 1.0}), true, 64.0);
+        }
+    }
+    // The same basket at 2^-40 of its size: the engine divides the function whose root gives d by sum_i F_i s_i, so
+    // that the solver, which stops where the function's value is below (42 QL_EPSILON)^2, can't stop short of the root
+    // where that sum is small
+    for (Volatility vol : {0.05, 0.2})
+    {
+        BOOST_TEST_CONTEXT("a constant 2^-34 and 2^-70 at volatility " << vol)
+        {
+            check(makeProcesses({0x1p-34, 0x1p-70}, {0.0, vol}, 0.0, 0.0), Array({1.0, 1.0}), true, 0x1p-34);
+        }
+    }
+
+    // Where sum_i F_i s_i is at least 2^-26 (detail::blackNearForwardStdDev) of sum_i |F_i| the engine takes d as
+    // before, SumExponentialsRootSolver's root of sum_i F_i exp(s_i x - s_i^2 / 2) = K, to the bit
+    for (const auto& basket : baskets)
+    {
+        for (Volatility vol : {0x1p-26, 1e-7})
+        {
+            const Processes processes =
+                makeProcesses(basket.spots, std::vector<Volatility>(basket.spots.size(), vol), 0.03, 0.01);
+            const Basket b = basketOf(processes, basket.weights);
+            const Array v = b.stdDevs * b.stdDevs;
+            const auto engine = ext::make_shared<SingleFactorBsmBasketEngine>(processes);
+            for (Real strike : {b.forward * (1.0 + 4 * QL_EPSILON), b.forward * std::exp(-2.0 * vol),
+                                b.forward * std::exp(8.0 * vol)})
+            {
+                BOOST_TEST_CONTEXT("weights " << basket.weights << ", volatility " << vol << ", strike "
+                                              << (strike - b.forward) / b.forward << " of the forward away from it")
+                {
+                    BasketOption option(ext::make_shared<AverageBasketPayoff>(
+                                            ext::make_shared<PlainVanillaPayoff>(Option::Call, strike), basket.weights),
+                                        exercise);
+                    option.setPricingEngine(engine);
+                    const Real d = -detail::SumExponentialsRootSolver(b.forwards * Exp(-0.5 * v), b.stdDevs, strike)
+                                        .getRoot(1e4 * QL_EPSILON, detail::SumExponentialsRootSolver::Brent);
+                    BOOST_CHECK_EQUAL(option.result<Real>("d"), d);
+                }
+            }
+        }
+    }
+
+    // A basket whose only asset with volatility has no weight has no slope, sum_i F_i s_i = 0, and the engine doesn't
+    // take it near the forward, where it would divide by it: struck at its forward each option is worth 0
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        BOOST_TEST_CONTEXT(type << " on a constant 64 beside an asset at 0.2 without weight")
+        {
+            BasketOption option(ext::make_shared<AverageBasketPayoff>(ext::make_shared<PlainVanillaPayoff>(type, 64.0),
+                                                                      Array({1.0, 0.0})),
+                                exercise);
+            option.setPricingEngine(
+                ext::make_shared<SingleFactorBsmBasketEngine>(makeProcesses({64.0, 36.0}, {0.0, 0.2}, 0.0, 0.0)));
+            Real p = 1.0;
+            BOOST_CHECK_NO_THROW(p = option.NPV());
+            BOOST_CHECK_EQUAL(p, 0.0);
+        }
+    }
+
+    // Baskets that aren't lognormal: a spread, its second asset's volatility of the sign of its weight, and three
+    // assets, one at 0.2 with a forward of about 6e-13 of the basket's
+    for (Volatility vol : {1e-25, 1e-17, 1e-16, QL_EPSILON, 1e-14, 1e-10})
+    {
+        BOOST_TEST_CONTEXT("a spread at volatility " << vol)
+        {
+            check(makeProcesses({130.0, 90.0}, {vol, -vol}, 0.03, 0.01), Array({1.0, -1.0}), false, 0.0);
+        }
+    }
+    BOOST_TEST_CONTEXT("three assets at 1e-17, 1e-16 and 0.2")
+    {
+        check(makeProcesses({100.0, 80.0, 1e-10}, {1e-17, 1e-16, 0.2}, 0.03, 0.01), Array({1.0, 1.0, 1.0}), false, 0.0);
+    }
+
+    // Near the forward the engine refuses what it refuses elsewhere: an asset whose volatility hasn't the sign of its
+    // weight, and a strike at or below 0 on weights that are all positive
+    const auto refused = [&](const std::vector<Real>& spots, const std::vector<Volatility>& vols, const Array& weights,
+                             Option::Type type, Real strike, const std::string& message)
+    {
+        BasketOption option(
+            ext::make_shared<AverageBasketPayoff>(ext::make_shared<PlainVanillaPayoff>(type, strike), weights),
+            exercise);
+        option.setPricingEngine(ext::make_shared<SingleFactorBsmBasketEngine>(makeProcesses(spots, vols, 0.03, 0.01)));
+        BOOST_CHECK_EXCEPTION(option.NPV(), Error, ExpectedErrorMessage(message));
+    };
+    refused({130.0, 90.0}, {1e-16, 1e-16}, Array({1.0, -1.0}), Option::Call, 40.0, "a*sig should not be negative");
+    refused({100.0, 80.0}, {1e-16, 1e-16}, Array({1.0, 1.0}), Option::Put, 0.0,
+            "non-positive strikes only allowed for spread options");
+
+    // ChoiBasketEngine prices each node's basket with this engine: on these options it had priced 140 below zero
+    // without its control variate, and 143 with it
+    for (const auto& basket : baskets)
+    {
+        Matrix rho(basket.spots.size(), basket.spots.size(), 0.5);
+        for (Size i = 0; i < rho.rows(); ++i)
+            rho[i][i] = 1.0;
+
+        for (Volatility vol : {1e-25, 1e-20, 1e-18, 1e-17, 1e-16, 2.2e-16, 1e-15})
+        {
+            const Processes processes =
+                makeProcesses(basket.spots, std::vector<Volatility>(basket.spots.size(), vol), 0.03, 0.01);
+            const Real forward = basketOf(processes, basket.weights).forward;
+            for (bool controlVariate : {false, true})
+            {
+                const auto engine = ext::make_shared<ChoiBasketEngine>(
+                    processes, rho, 10.0, std::numeric_limits<Size>::max(), false, controlVariate);
+                for (int j = -8; j <= 8; ++j)
+                {
+                    for (Option::Type type : {Option::Call, Option::Put})
+                    {
+                        BOOST_TEST_CONTEXT("Choi's engine, weights " << basket.weights << ", volatility " << vol
+                                                                     << ", control variate " << controlVariate << ", "
+                                                                     << type << " struck at the forward times 1 + " << j
+                                                                     << " QL_EPSILON")
+                        {
+                            BasketOption option(
+                                ext::make_shared<AverageBasketPayoff>(
+                                    ext::make_shared<PlainVanillaPayoff>(type, forward * (1.0 + j * QL_EPSILON)),
+                                    basket.weights),
+                                exercise);
+                            option.setPricingEngine(engine);
+                            BOOST_CHECK_GE(option.NPV(), 0.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // A spread whose two forwards differ by 1e-8 of the first: the engine had refused it at 1e-25, its root's 100
+    // evaluations spent, and priced options below zero from 1e-17 to 1e-14
+    for (Volatility vol : {1e-25, 1e-17, 1e-16, QL_EPSILON, 1e-14, 1e-10})
+    {
+        BOOST_TEST_CONTEXT("a spread between forwards 1e-8 apart at volatility " << vol)
+        {
+            check(makeProcesses({130.0, 130.0 * (1.0 - 1e-8)}, {vol, -vol}, 0.03, 0.01), Array({1.0, -1.0}), false,
+                  0.0);
         }
     }
 }
