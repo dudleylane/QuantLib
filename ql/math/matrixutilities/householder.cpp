@@ -19,11 +19,37 @@
 
 #include <ql/math/matrixutilities/householder.hpp>
 #include <algorithm>
+#include <cmath>
 
 namespace QuantLib
 {
 
-    HouseholderTransformation::HouseholderTransformation(Array v) : v_(std::move(v)) {}
+    namespace
+    {
+        // The direction of v: the zero vector as it is, and any other v with each entry scaled by the power of two
+        // that puts its largest in [1, 2), then divided by its norm. Unscaled, the norm's square underflowed below a
+        // length of about 1.5e-154 and overflowed from about 1.34e154 (#636). Each entry is scaled on its own, since
+        // the factor 2^-e overflows where the largest entry is subnormal. A vector with an entry that isn't finite
+        // has no direction.
+        Array unitDirection(Array v)
+        {
+            QL_REQUIRE(std::all_of(v.begin(), v.end(), [](Real x) { return std::isfinite(x); }),
+                       "vector with an entry that isn't finite given");
+            Real largest = 0.0;
+            for (Real x : v)
+                largest = std::max(largest, std::abs(x));
+            if (largest == 0.0)
+                return v;
+            const int e = std::ilogb(largest);
+            for (Real& x : v)
+                x = std::ldexp(x, -e);
+            const Real norm = Norm2(v);
+            v /= norm;
+            return v;
+        }
+    }
+
+    HouseholderTransformation::HouseholderTransformation(Array v) : v_(unitDirection(std::move(v))) {}
 
 
     Array HouseholderTransformation::operator()(const Array& x) const
@@ -33,17 +59,16 @@ namespace QuantLib
 
     Matrix HouseholderTransformation::getMatrix() const
     {
-        // The zero vector, which HouseholderReflection::reflectionVector returns where its argument already lies along
-        // e, stands for no reflection: operator() takes it as the identity, and so does the matrix. Divided by its
-        // norm, every entry was NaN, and ChoiBasketEngine refused such a basket (#627).
-        const bool noReflection = std::all_of(v_.begin(), v_.end(), [](Real x) { return x == 0.0; });
-        const Array y = noReflection ? v_ : Array(v_ / Norm2(v_));
-        const Size n = y.size();
+        // v_ is the direction of the vector given, or the zero vector, which HouseholderReflection::reflectionVector
+        // returns where its argument already lies along e: it stands for no reflection, and the matrix is the identity,
+        // as operator() is. Divided by its norm here, every entry was NaN, and ChoiBasketEngine refused such a basket
+        // (#627).
+        const Size n = v_.size();
 
         Matrix m(n, n);
         for (Size i = 0; i < n; ++i)
             for (Size j = 0; j < n; ++j)
-                m[i][j] = ((i == j) ? 1.0 : 0.0) - 2 * y[i] * y[j];
+                m[i][j] = ((i == j) ? 1.0 : 0.0) - 2 * v_[i] * v_[j];
 
         return m;
     }
