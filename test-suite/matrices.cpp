@@ -37,6 +37,7 @@
 #include <ql/math/randomnumbers/mt19937uniformrng.hpp>
 #include <cmath>
 #include <iterator>
+#include <limits>
 #include <numeric>
 #include <utility>
 
@@ -1031,7 +1032,10 @@ BOOST_AUTO_TEST_CASE(testHouseholderTransformation)
             x[j] = rng.nextReal() - 0.5;
         }
 
-        const Array expected = (I(i) - 2.0 * outerProduct(v, v)) * x;
+        // the reflection along v's direction: on these vectors, not of unit length, operator() took x - 2 (v . x) v,
+        // which isn't a reflection, while getMatrix() took v's direction (#636)
+        const Array y = v / Norm2(v);
+        const Array expected = (I(i) - 2.0 * outerProduct(y, y)) * x;
         const Array calculated = HouseholderTransformation(v)(x);
         QL_CHECK_CLOSE_ARRAY_TOL(calculated, expected, 1e4 * QL_EPSILON);
     }
@@ -1117,6 +1121,85 @@ BOOST_AUTO_TEST_CASE(testHouseholderMatrixWithoutReflection)
             for (Size i = 0; i < 3; ++i)
                 for (Size j = 0; j < 3; ++j)
                     QL_CHECK_SMALL(HHt[i][j] - ((i == j) ? 1.0 : 0.0), tol);
+        }
+}
+
+BOOST_AUTO_TEST_CASE(testHouseholderTransformationAtAnyLength)
+{
+    BOOST_TEST_MESSAGE("Testing the Householder transformation of vectors of any length...");
+
+    // getMatrix() took the reflection along v / Norm2(v), whose square lost digits below a length of about 1.5e-154
+    // and was 0 below about 2e-162, where the entries were infinite or NaN, and overflowed from about 1.34e154, where
+    // the matrix was the identity; operator() took x - 2 (v . x) v, a reflection only where v is of unit length
+    // (#636). Both take the reflection along v's direction now. The vectors 2^k (3, 4, 0) are exact at every k from
+    // -1074 to 1021, and their direction is (0.6, 0.8, 0) at each.
+    constexpr double tol = 8 * QL_EPSILON;
+    const Matrix expected = {{0.28, -0.96, 0.0}, {-0.96, -0.28, 0.0}, {0.0, 0.0, 1.0}};
+    const Array x = {1.0, -2.0, 3.0};
+    const Array expectedImage = expected * x;
+    for (const int k : {-1074, -1073, -1060, -1040, -1026, -1023, -1022, -1000, -600, -540, -538, -536, -530, -520,
+                        -510,  -100,  -1,    0,     1,     100,   510,   511,   512,  513,  600,  1000, 1021})
+        for (const Real sign : {1.0, -1.0})
+        {
+            BOOST_TEST_CONTEXT("v = " << sign << " 2^" << k << " (3, 4, 0)")
+            {
+                const HouseholderTransformation h(Array({sign * std::ldexp(3.0, k), sign * std::ldexp(4.0, k), 0.0}));
+                const Matrix m = h.getMatrix();
+                for (Size i = 0; i < 3; ++i)
+                    for (Size j = 0; j < 3; ++j)
+                        QL_CHECK_SMALL(m[i][j] - expected[i][j], tol);
+                QL_CHECK_CLOSE_ARRAY_TOL(h(x), expectedImage, 4 * tol);
+            }
+        }
+
+    // entries far apart in size, the smaller first, the largest double, the smallest, and the zero vector, for no
+    // reflection
+    const Real big = std::ldexp(1.0, 1000), small = std::ldexp(1.0, -1000);
+    const struct
+    {
+        Array v;
+        Matrix expected;
+    } others[] = {
+        {{small, big, 0.0}, {{1.0, 0.0, 0.0}, {0.0, -1.0, 0.0}, {0.0, 0.0, 1.0}}},
+        {{0.0, -0.0, 0.0}, {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}}},
+        {{-big, small, 0.0}, {{-1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}}},
+        {{QL_MAX_REAL, -QL_MAX_REAL, 0.0}, {{0.0, 1.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, 1.0}}},
+        {{0.0, 0.0, std::numeric_limits<Real>::denorm_min()}, {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, -1.0}}}};
+    for (const auto& other : others)
+    {
+        BOOST_TEST_CONTEXT("v = " << other.v)
+        {
+            const Matrix m = HouseholderTransformation(other.v).getMatrix();
+            for (Size i = 0; i < 3; ++i)
+                for (Size j = 0; j < 3; ++j)
+                    QL_CHECK_SMALL(m[i][j] - other.expected[i][j], tol);
+        }
+    }
+
+    // A vector with an entry that isn't finite has no direction: it is refused, where the matrix had NaN entries.
+    // Without the check std::max reads past a NaN entry, and {NaN, 0, 0} is kept as the zero vector is.
+    const Real nan = std::numeric_limits<Real>::quiet_NaN(), inf = std::numeric_limits<Real>::infinity();
+    for (const Array& v :
+         {Array({nan, 0.0, 0.0}), Array({nan, nan, nan}), Array({0.0, inf, 0.0}), Array({1.0, 0.0, -inf})})
+        BOOST_CHECK_THROW(HouseholderTransformation{v}, Error);
+
+    // the two forms agree on vectors of random directions and of lengths from subnormal to 2^1020
+    MersenneTwisterUniformRng rng(636);
+    for (Size n = 1; n < 8; ++n)
+        for (Size t = 0; t < 20; ++t)
+        {
+            const int k = int(2091 * rng.nextReal()) - 1070;
+            Array v(n), y(n);
+            for (Size j = 0; j < n; ++j)
+            {
+                v[j] = std::ldexp(rng.nextReal() - 0.5, k);
+                y[j] = rng.nextReal() - 0.5;
+            }
+            BOOST_TEST_CONTEXT("v = " << v)
+            {
+                const HouseholderTransformation h(v);
+                QL_CHECK_CLOSE_ARRAY_TOL(h.getMatrix() * y, h(y), 4 * tol);
+            }
         }
 }
 

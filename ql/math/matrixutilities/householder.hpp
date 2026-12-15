@@ -29,10 +29,14 @@
 namespace QuantLib
 {
 
-    /*! References:
+    //! the Householder reflection along the direction of a vector
+    /*! The transformation takes x to x - 2 (y . x) y, and getMatrix() is its matrix, I - 2 y y^T, where y is the
+        direction of the vector v given, v / |v|, whatever v's length. The zero vector stands for no reflection, the
+        identity, and a vector with an entry that isn't finite is refused.
+
+        References:
         https://en.wikipedia.org/wiki/Householder_transformation
     */
-
     class HouseholderTransformation
     {
       public:
