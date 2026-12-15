@@ -2802,6 +2802,159 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineNearTheForward)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineStrikesOutOfReach)
+{
+    BOOST_TEST_MESSAGE("Testing the single factor BSM basket engine on strikes the basket never reaches...");
+
+    // The engine takes d as -x, x the root of a function that rises with x and sums a term for each asset: constant
+    // where the asset has no volatility or no forward, and running over (0, +inf) or (-inf, 0) where it has both. Where
+    // every term with volatility has one sign the basket stays above C, the sum of the constant terms, or below it, and
+    // a strike at or past C leaves the function without a root: the solver threw "unable to bracket root" (#644). Each
+    // such option is worth D max(cp (F - K), 0) for sure, d +inf where the basket stays above the strike, -inf where
+    // it stays below and 0 where it is the strike.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date maturity = today + 365;
+    const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(maturity);
+    const Real infinity = std::numeric_limits<Real>::infinity();
+
+    using Processes = std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>>;
+    const auto makeProcesses =
+        [&](const std::vector<Real>& spots, const std::vector<Volatility>& vols, Rate rate, Rate yield)
+    {
+        const Handle<YieldTermStructure> riskFreeRate(flatRate(today, rate, dc));
+        Processes processes;
+        for (Size i = 0; i < spots.size(); ++i)
+            processes.push_back(ext::make_shared<BlackScholesMertonProcess>(
+                Handle<Quote>(ext::make_shared<SimpleQuote>(spots[i])),
+                Handle<YieldTermStructure>(flatRate(today, yield, dc)), riskFreeRate,
+                Handle<BlackVolTermStructure>(flatVol(today, vols[i], dc))));
+        return processes;
+    };
+
+    // the basket's forward, sum_i F_i in the engine's order, and the discount
+    const auto forwardAndDiscount = [&](const Processes& processes, const Array& weights)
+    {
+        const detail::VectorBsmProcessExtractor extractor(processes);
+        const DiscountFactor discount = extractor.getInterestRateDf(maturity);
+        const Array forwards = weights * extractor.getSpot() * extractor.getDividendYieldDf(maturity) / discount;
+        return std::make_pair(std::accumulate(forwards.begin(), forwards.end(), Real(0.0)), discount);
+    };
+
+    // a call and a put at the strike, each within 4 QL_EPSILON of D max(cp (F - K), 0), relatively, and d, unless it is
+    // Null<Real>(), where the root lies too far out to tell
+    const auto check = [&](const Processes& processes, const Array& weights, Real strike, Real d)
+    {
+        const auto [forward, discount] = forwardAndDiscount(processes, weights);
+        const auto engine = ext::make_shared<SingleFactorBsmBasketEngine>(processes);
+        for (Option::Type type : {Option::Call, Option::Put})
+        {
+            BOOST_TEST_CONTEXT(type << " on weights " << weights << " struck at " << std::setprecision(17) << strike)
+            {
+                const Real cp = (type == Option::Call) ? 1.0 : -1.0;
+                BasketOption option(
+                    ext::make_shared<AverageBasketPayoff>(ext::make_shared<PlainVanillaPayoff>(type, strike), weights),
+                    exercise);
+                option.setPricingEngine(engine);
+                Real price = Null<Real>(), engineD = Null<Real>();
+                BOOST_CHECK_NO_THROW(price = option.NPV());
+                BOOST_CHECK_NO_THROW(engineD = option.result<Real>("d"));
+                BOOST_CHECK_SMALL(price - discount * std::max(cp * (forward - strike), 0.0),
+                                  4 * QL_EPSILON * discount * (std::abs(forward) + std::abs(strike)));
+                if (d != Null<Real>())
+                    BOOST_CHECK_EQUAL(engineD, d);
+            }
+        }
+    };
+
+    // The issue's baskets: spots of 100 and 80, the second asset without volatility, so that C is its forward,
+    // 81.61610720214047 as the engine takes it, or minus it, and the first asset at 0.2 or, at a spot of -100, at
+    // -0.2. The issue's 81.616107202140483 is an ulp above C: struck there, the first basket has a root, and the
+    // other two are out of reach. At C itself the solver had found a root on each, where the first asset's term
+    // reached its limit.
+    const Real c = forwardAndDiscount(makeProcesses({100.0, 80.0}, {0.2, 0.0}, 0.03, 0.01), Array({0.0, 1.0})).first;
+    for (Volatility vol : {0.2, 1e-10})
+    {
+        BOOST_TEST_CONTEXT("the first asset at volatility " << vol)
+        {
+            const Processes rising = makeProcesses({100.0, 80.0}, {vol, 0.0}, 0.03, 0.01);
+            const Processes falling = makeProcesses({-100.0, 80.0}, {-vol, 0.0}, 0.03, 0.01);
+            for (Real gap : {50.0, 1.0, 0.0})
+            {
+                // At C itself the function the engine takes near the forward (at 1e-10) has for its limit on the first
+                // basket the rounding error of its forward, the first asset's forward plus C, -1.4e-14 here: it has a
+                // root, far out, and d is finite. The other two baskets' limits there, differences of numbers within a
+                // factor 2 of each other, are exactly 0, as is every limit at 0.2.
+                check(rising, Array({1.0, 1.0}), c - gap, (gap == 0.0 && vol < 0.1) ? Null<Real>() : infinity);
+                check(rising, Array({1.0, -1.0}), -c - gap, infinity);
+                check(falling, Array({1.0, 1.0}), c + gap, -infinity);
+            }
+            // a strike a step inside C has a root
+            check(rising, Array({1.0, 1.0}), std::nextafter(c, infinity), Null<Real>());
+            check(falling, Array({1.0, 1.0}), std::nextafter(c, -infinity), Null<Real>());
+        }
+    }
+
+    // Near the forward the engine takes d from the root of sum_i F_i expm1(s_i x - s_i^2 / 2) = K - F, whose limit as
+    // x goes to -inf, -sum_i F_i - (K - F) over the assets with volatility, rounds at the forward's size: here, with no
+    // rates, the strike an ulp above C = 1126.443962946401, it is 9.1e-13 above 0, where C - K is below it, and the
+    // function has no root.
+    {
+        const Processes processes =
+            makeProcesses({1126.443962946401, 7664.270974031728, 0.509863101227243}, {0.0, 1e-10, 1e-10}, 0.0, 0.0);
+        check(processes, Array({1.0, 1.0, 1.0}), std::nextafter(1126.443962946401, infinity), infinity);
+    }
+
+    // A basket whose only asset with volatility has no weight is the constant C
+    for (Real strike : {63.0, 64.0, 65.0})
+        check(makeProcesses({64.0, 36.0}, {0.0, 0.2}, 0.0, 0.0), Array({1.0, 0.0}), strike,
+              strike < 64.0 ? infinity : (strike > 64.0 ? -infinity : 0.0));
+
+    // ChoiBasketEngine prices each node's basket with this engine: where every weighted forward has one sign, so does
+    // each node's basket, and a strike past 0 lies out of every node's reach. The forward deltas read d.
+    Matrix rho(3, 3, 0.5);
+    for (Size i = 0; i < 3; ++i)
+        rho[i][i] = 1.0;
+    const Processes processes = makeProcesses({100.0, 80.0, 120.0}, {0.2, 0.3, 0.25}, 0.03, 0.01);
+    for (const auto& [weights, strike] :
+         {std::make_pair(Array({-1.0, -1.0, -1.0}), 1e-9), std::make_pair(Array({-1.0, -1.0, -1.0}), 50.0),
+          std::make_pair(Array({-1.0, -1.0, -1.0}), 300.0), std::make_pair(Array({-1.0, -1.0, -1.0}), 0.0),
+          std::make_pair(Array({-1.0, -0.5, -2.0}), 100.0), std::make_pair(Array({-1.0, -0.5, -2.0}), 0.0)})
+    {
+        const auto [forward, discount] = forwardAndDiscount(processes, weights);
+        for (bool controlVariate : {false, true})
+        {
+            const auto engine = ext::make_shared<ChoiBasketEngine>(
+                processes, rho, 10.0, std::numeric_limits<Size>::max(), true, controlVariate);
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                BOOST_TEST_CONTEXT("Choi's engine, " << type << " on weights " << weights << " struck at " << strike
+                                                     << ", control variate " << controlVariate)
+                {
+                    const Real cp = (type == Option::Call) ? 1.0 : -1.0;
+                    BasketOption option(ext::make_shared<AverageBasketPayoff>(
+                                            ext::make_shared<PlainVanillaPayoff>(type, strike), weights),
+                                        exercise);
+                    option.setPricingEngine(engine);
+                    Real price = Null<Real>();
+                    BOOST_CHECK_NO_THROW(price = option.NPV());
+                    // within the rule's error in the forward, which the control variate takes out: here at most
+                    // 9.0e-15 of D (|F| + |K|) without it and 1.6e-15 with it
+                    BOOST_CHECK_SMALL(price - discount * std::max(cp * (forward - strike), 0.0),
+                                      1.0e-13 * discount * (std::abs(forward) + std::abs(strike)));
+                    for (Size k = 0; k < 3; ++k)
+                    {
+                        Real delta = Null<Real>();
+                        BOOST_CHECK_NO_THROW(delta = option.result<Real>("forwardDelta " + std::to_string(k)));
+                        BOOST_CHECK_EQUAL(delta, (type == Option::Call) ? 0.0 : -discount * weights[k]);
+                    }
+                }
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testAccurateAmericanBasketOptions)
 {
     BOOST_TEST_MESSAGE("Testing high precision American Options Pricing using multi-dim FDM...");
