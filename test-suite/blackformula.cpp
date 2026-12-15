@@ -23,8 +23,10 @@
 
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
+#include <ql/pricingengines/blackcalculator.hpp>
 #include <ql/pricingengines/blackformula.hpp>
 #include <cmath>
+#include <iomanip>
 
 using namespace QuantLib;
 using namespace boost::unit_test_framework;
@@ -1104,6 +1106,84 @@ BOOST_AUTO_TEST_CASE(testImpliedStdDevAtVerySmallPrices)
         BOOST_CHECK(implied >= 0.0);
         BOOST_CHECK(implied < 24.0);
     }
+}
+
+BOOST_AUTO_TEST_CASE(testProbabilitiesAndDerivativesNearTheForward)
+{
+    BOOST_TEST_MESSAGE(
+        "Testing Black's probabilities and derivatives near the forward at small standard deviations...");
+
+    // #641: the cash and asset probabilities, the forward delta and the first and second derivatives by the standard
+    // deviation s took d1 and d2 from log(F / K), F and K the forward and the strike with their displacement. Near the
+    // forward F / K rounds by up to QL_EPSILON / 2, so d1 and d2 were off by up to QL_EPSILON / (2 s): a probability by
+    // up to 0.150 at s = QL_EPSILON. Each of the five against Black's formula in long double on the same doubles, with
+    // x from log1p((F - K) / K) where F and K lie within a factor 2 of each other, as BlackCalculator takes it since
+    // #639, and from log(F / K) further out: strikes at forwards of 1, 1.5, 1.9, 100, 150 and 1e4 and up to 42 ulps
+    // either side, at s from QL_EPSILON to 1e-7; displaced forwards and strikes, against the formula on their sums,
+    // which round for two of them; and forwards and strikes further apart, at s of 0.2 to 10, where a strike of 1e10
+    // times the forward would carry the rounding of (F - K) / K, near -1, into log1p's x. The probabilities and the
+    // forward delta also against BlackCalculator's on the same sums.
+    using LD = long double;
+    const LD invSqrt2 = std::sqrt(0.5L), invSqrt2Pi = 1.0L / std::sqrt(2.0L * std::acos(-1.0L));
+    // N on the tail's side, where erfc's argument is positive
+    const auto N = [&](LD d) { return 0.5L * std::erfc(-d * invSqrt2); };
+    const auto n = [&](LD d) { return invSqrt2Pi * std::exp(-0.5L * d * d); };
+    const Real discount = 0.97;
+    // Within 4 QL_EPSILON: the probabilities and the forward delta over the discount absolutely, the first derivative
+    // over D F n(0), its largest value, and the second over D F n(0) / s.
+    const Real tolerance = 4.0 * QL_EPSILON;
+    const auto checkRow = [&](Real forward, Real strike, Real displacement, Real s)
+    {
+        const Real f = forward + displacement, k = strike + displacement;
+        // Within a factor 2 f - k is exact, in long double as in double.
+        const LD x = 0.5L * k <= f && f <= 2.0L * k ? std::log1p((LD(f) - LD(k)) / LD(k)) : std::log(LD(f) / LD(k));
+        const LD d1 = x / s + 0.5L * s, d2 = x / s - 0.5L * s, scale = discount * LD(f) * invSqrt2Pi;
+        BOOST_TEST_CONTEXT("forward " << std::setprecision(17) << forward << ", strike " << strike << ", displacement "
+                                      << displacement << ", stdDev " << s)
+        {
+            const Real vega = blackFormulaStdDevDerivative(strike, forward, s, discount, displacement);
+            const Real volga = blackFormulaStdDevSecondDerivative(strike, forward, s, discount, displacement);
+            BOOST_CHECK_SMALL(Real((vega - discount * f * n(d1)) / scale), tolerance);
+            BOOST_CHECK_SMALL(Real((volga + discount * f * d1 * n(d1) * (0.5L - x / (LD(s) * s))) / (scale / s)),
+                              tolerance);
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                BOOST_TEST_CONTEXT(type)
+                {
+                    const Integer w = Integer(type);
+                    const Real cash = blackFormulaCashItmProbability(type, strike, forward, s, displacement);
+                    const Real asset = blackFormulaAssetItmProbability(type, strike, forward, s, displacement);
+                    const Real delta = blackFormulaForwardDerivative(type, strike, forward, s, discount, displacement);
+                    BOOST_CHECK_SMALL(Real(cash - N(w * d2)), tolerance);
+                    BOOST_CHECK_SMALL(Real(asset - N(w * d1)), tolerance);
+                    BOOST_CHECK_SMALL(Real(delta / discount - w * N(w * d1)), tolerance);
+                    const BlackCalculator calculator(type, k, f, s, discount);
+                    BOOST_CHECK_SMALL(cash - calculator.itmCashProbability(), tolerance);
+                    BOOST_CHECK_SMALL(asset - calculator.itmAssetProbability(), tolerance);
+                    BOOST_CHECK_SMALL((delta - calculator.deltaForward()) / discount, tolerance);
+                }
+            }
+        }
+    };
+    const auto ulpsAway = [](Real x, int ulps)
+    {
+        for (int i = 0; i < std::abs(ulps); ++i)
+            x = std::nextafter(x, ulps > 0 ? QL_MAX_REAL : -QL_MAX_REAL);
+        return x;
+    };
+    for (Real s : {QL_EPSILON, 1.0e-15, 1.0e-14, 1.0e-12, 1.0e-10, 1.0e-8, 0x1p-26, 1.0e-7})
+    {
+        for (Real forward : {1.0, 1.5, 1.9, 100.0, 150.0, 1.0e4})
+            for (int j : {-42, -20, -2, -1, 0, 1, 2, 20, 42})
+                checkRow(forward, ulpsAway(forward, j), 0.0, s);
+        for (auto [forward, displacement] : {std::pair{0.03, 1.0}, {0.001, 0.02}, {-0.005, 0.01}})
+            for (int j : {-42, -20, -2, -1, 0, 1, 2, 20, 42})
+                checkRow(forward, ulpsAway(forward, j), displacement, s);
+    }
+    for (Real s : {0.2, 1.0, 10.0})
+        for (auto [forward, strike] :
+             {std::pair{1.0, 1.0e10}, {1.0e10, 1.0}, {1.0, 3.0}, {3.0, 1.0}, {1.0, 0.6}, {0.6, 1.0}})
+            checkRow(forward, strike, 0.0, s);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
