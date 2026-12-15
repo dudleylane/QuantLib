@@ -103,9 +103,15 @@ namespace QuantLib
             else
             {
                 // Near the forward F / K rounds to a double near 1, so its logarithm can be off by QL_EPSILON / 2 and
-                // d1 by QL_EPSILON / (2 s); log1p of (F - K) / K keeps the log-moneyness x to its last digits (#633).
+                // d1 and d2 by QL_EPSILON / (2 s).  Where F and K are within a factor 2 of each other F - K is exact,
+                // and log1p of (F - K) / K keeps the log-moneyness x to its last digits (#633 below
+                // detail::blackNearForwardStdDev, #639 at every standard deviation).  Further out the logarithm's
+                // rounding is a small part of x, and log1p would carry that of (F - K) / K into it below K / 2, where
+                // (F - K) / K nears -1; below detail::blackNearForwardStdDev, where #633 took log1p at any strike, d1
+                // and d2 are beyond the densities' range there either way.
                 const bool nearForward = stdDev_ < detail::blackNearForwardStdDev;
-                const Real x = nearForward ? std::log1p((forward_ - strike_) / strike_) : std::log(forward_ / strike_);
+                const bool withinTwo = 0.5 * strike_ <= forward_ && forward_ <= 2.0 * strike_;
+                const Real x = withinTwo ? std::log1p((forward_ - strike_) / strike_) : std::log(forward_ / strike_);
                 d1_ = x / stdDev_ + 0.5 * stdDev_;
                 d2_ = d1_ - stdDev_;
                 CumulativeNormalDistribution f;
@@ -268,39 +274,32 @@ namespace QuantLib
 
         QL_REQUIRE(spot > 0.0, "positive spot value required: " << spot << " not allowed");
 
-        // Handle zero volatility case
-        if (stdDev_ <= QL_EPSILON)
+        // Without volatility, below QL_EPSILON as in initialize() (#639)
+        if (stdDev_ < QL_EPSILON)
         {
             // Away from the strike alpha and beta don't move with the forward.
             return discount_ * alpha_ * forward_ / spot;
         }
 
-        Real DforwardDs = forward_ / spot;
-
-        Real temp = stdDev_ * spot;
-        Real DalphaDs = DalphaDd1_ / temp;
-        Real DbetaDs = DbetaDd2_ / temp;
-        Real temp2 = DalphaDs * forward_ + alpha_ * DforwardDs + DbetaDs * x_ + beta_ * DxDs_;
-
-        return discount_ * temp2;
+        // d1 and d2 move with the spot by 1 / (S s), so the delta is D [(F alpha' + x beta') / (S s) + alpha F / S +
+        // beta x'], and F alpha' + x beta' is jump_ n(d2).  Taken as the sum, a vanilla option's two terms cancel to
+        // their rounding, about QL_EPSILON F n(d1), which divided by s outweighed the delta near the forward at small
+        // standard deviations (#639).
+        return discount_ * (jump_ * n_d2_ / (stdDev_ * spot) + alpha_ * forward_ / spot + beta_ * DxDs_);
     }
 
     Real BlackCalculator::deltaForward() const
     {
 
-        // Handle zero volatility case
-        if (stdDev_ <= QL_EPSILON)
+        // Without volatility, below QL_EPSILON as in initialize() (#639)
+        if (stdDev_ < QL_EPSILON)
         {
             // Away from the strike alpha and beta don't move with the forward.
             return discount_ * alpha_;
         }
 
-        Real temp = stdDev_ * forward_;
-        Real DalphaDforward = DalphaDd1_ / temp;
-        Real DbetaDforward = DbetaDd2_ / temp;
-        Real temp2 = DalphaDforward * forward_ + alpha_ + DbetaDforward * x_; // DXDforward = 0.0
-
-        return discount_ * temp2;
+        // D [alpha + (F alpha' + x beta') / (F s)], with F alpha' + x beta' as jump_ n(d2), as in delta() (#639).
+        return discount_ * (alpha_ + jump_ * n_d2_ / (stdDev_ * forward_));
     }
 
     Real BlackCalculator::elasticity(Real spot) const
@@ -336,47 +335,35 @@ namespace QuantLib
 
         QL_REQUIRE(spot > 0.0, "positive spot value required: " << spot << " not allowed");
 
-        // Handle zero volatility case, and a zero strike, where the densities vanish too
-        if (stdDev_ <= QL_EPSILON || zeroStrike(strike_))
+        // Without volatility, below QL_EPSILON as in initialize() (#639), or without a strike, where the densities
+        // vanish too
+        if (stdDev_ < QL_EPSILON || zeroStrike(strike_))
         {
             // With no volatility, or no strike, gamma is 0 (no convexity)
             return 0.0;
         }
 
-        Real DforwardDs = forward_ / spot;
-
-        Real temp = stdDev_ * spot;
-        Real DalphaDs = DalphaDd1_ / temp;
-        Real DbetaDs = DbetaDd2_ / temp;
-
-        Real D2alphaDs2 = -DalphaDs / spot * (1 + d1_ / stdDev_);
-        Real D2betaDs2 = -DbetaDs / spot * (1 + d2_ / stdDev_);
-
-        Real temp2 = D2alphaDs2 * forward_ + 2.0 * DalphaDs * DforwardDs + D2betaDs2 * x_ + 2.0 * DbetaDs * DxDs_;
-
-        return discount_ * temp2;
+        // The derivative of delta(): D [(F alpha' (1 - d1 / s) - x beta' (1 + d2 / s)) / (s S^2) + 2 beta' x' / (s S)],
+        // whose first two terms are each about F n(d1) d1 / s and cancel near the forward.  Since F alpha' is jump_
+        // n(d2) less x beta', and d1 = d2 + s, they come to -x beta' - jump_ n(d2) d2 / s (#639).
+        const Real j = jump_ * n_d2_;
+        return discount_ * ((-x_ * DbetaDd2_ - j * d2_ / stdDev_) / (stdDev_ * spot * spot) +
+                            2.0 * DbetaDd2_ * DxDs_ / (stdDev_ * spot));
     }
 
     Real BlackCalculator::gammaForward() const
     {
 
-        // Handle zero volatility case, and a zero strike, where the densities vanish too
-        if (stdDev_ <= QL_EPSILON || zeroStrike(strike_))
+        // Without volatility, below QL_EPSILON as in initialize() (#639), or without a strike, where the densities
+        // vanish too
+        if (stdDev_ < QL_EPSILON || zeroStrike(strike_))
         {
             // With no volatility, or no strike, gamma is 0 (no convexity)
             return 0.0;
         }
 
-        Real temp = stdDev_ * forward_;
-        Real DalphaDforward = DalphaDd1_ / temp;
-        Real DbetaDforward = DbetaDd2_ / temp;
-
-        Real D2alphaDforward2 = -DalphaDforward / forward_ * (1 + d1_ / stdDev_);
-        Real D2betaDforward2 = -DbetaDforward / forward_ * (1 + d2_ / stdDev_);
-
-        Real temp2 = D2alphaDforward2 * forward_ + 2.0 * DalphaDforward + D2betaDforward2 * x_; // DXDforward = 0.0
-
-        return discount_ * temp2;
+        // As gamma(), with the forward for the spot (#639).
+        return discount_ * (-x_ * DbetaDd2_ - jump_ * n_d2_ * d2_ / stdDev_) / (stdDev_ * forward_ * forward_);
     }
 
     Real BlackCalculator::theta(Real spot, Time maturity) const
@@ -394,61 +381,50 @@ namespace QuantLib
     {
         QL_REQUIRE(maturity >= 0.0, "negative maturity not allowed");
 
-        // Handle zero volatility case, and a zero strike, where the densities vanish too
-        if (stdDev_ <= QL_EPSILON || zeroStrike(strike_))
+        // Without volatility, below QL_EPSILON as in initialize() (#639), or without a strike, where the densities
+        // vanish too
+        if (stdDev_ < QL_EPSILON || zeroStrike(strike_))
         {
             return 0.0;
         }
 
-        Real temp = std::log(strike_ / forward_) / variance_;
-        // actually DalphaDsigma / SQRT(T)
-        Real DalphaDsigma = DalphaDd1_ * (temp + 0.5);
-        Real DbetaDsigma = DbetaDd2_ * (temp - 0.5);
-
-        Real temp2 = DalphaDsigma * forward_ + DbetaDsigma * x_;
-
-        return discount_ * std::sqrt(maturity) * temp2;
+        // d1 and d2 move with s by -d2 / s and -d1 / s, so vega is -D sqrt(T) (F alpha' d2 + x beta' d1) / s, whose
+        // terms cancel near the forward as gamma()'s do.  Since F alpha' is jump_ n(d2) less x beta', vega is D sqrt(T)
+        // (-x beta' - jump_ n(d2) d2 / s), with no logarithm of K / F: near the forward that was off by QL_EPSILON / 2
+        // (#639).
+        return discount_ * std::sqrt(maturity) * (-x_ * DbetaDd2_ - jump_ * n_d2_ * d2_ / stdDev_);
     }
 
     Real BlackCalculator::rho(Time maturity) const
     {
         QL_REQUIRE(maturity >= 0.0, "negative maturity not allowed");
 
-        // Handle zero volatility case
-        if (stdDev_ <= QL_EPSILON)
+        // Without volatility, below QL_EPSILON as in initialize() (#639)
+        if (stdDev_ < QL_EPSILON)
         {
             // For zero volatility, rho = T * (delta_forward * forward - value/discount)
             Real deltaFwd = deltaForward();
             return maturity * (deltaFwd * forward_ - value());
         }
 
-        // actually DalphaDr / T
-        Real DalphaDr = DalphaDd1_ / stdDev_;
-        Real DbetaDr = DbetaDd2_ / stdDev_;
-        Real temp = DalphaDr * forward_ + alpha_ * forward_ + DbetaDr * x_;
-
-        return maturity * (discount_ * temp - value());
+        // T (D [(F alpha' + x beta') / s + alpha F] - value()), with F alpha' + x beta' as jump_ n(d2) (#639).
+        return maturity * (discount_ * (jump_ * n_d2_ / stdDev_ + alpha_ * forward_) - value());
     }
 
     Real BlackCalculator::dividendRho(Time maturity) const
     {
         QL_REQUIRE(maturity >= 0.0, "negative maturity not allowed");
 
-        // Handle zero volatility case
-        if (stdDev_ <= QL_EPSILON)
+        // Without volatility, below QL_EPSILON as in initialize() (#639)
+        if (stdDev_ < QL_EPSILON)
         {
             // For zero volatility, dividend rho = -T * discount * delta_forward * forward
             Real deltaFwd = deltaForward() / discount_; // Remove discount to get pure delta
             return -maturity * discount_ * deltaFwd * forward_;
         }
 
-        // actually DalphaDq / T
-        Real DalphaDq = -DalphaDd1_ / stdDev_;
-        Real DbetaDq = -DbetaDd2_ / stdDev_;
-
-        Real temp = DalphaDq * forward_ - alpha_ * forward_ + DbetaDq * x_;
-
-        return maturity * discount_ * temp;
+        // -T D [(F alpha' + x beta') / s + alpha F], with F alpha' + x beta' as jump_ n(d2) (#639).
+        return -maturity * discount_ * (jump_ * n_d2_ / stdDev_ + alpha_ * forward_);
     }
 
     // initialize() takes a put's probabilities from -d2 and -d1 themselves, so these are the option's own.
@@ -465,43 +441,36 @@ namespace QuantLib
     Real BlackCalculator::strikeSensitivity() const
     {
 
-        // Handle zero volatility case, and a zero strike, where the densities vanish too
-        if (stdDev_ <= QL_EPSILON || zeroStrike(strike_))
+        // Without volatility, below QL_EPSILON as in initialize() (#639), or without a strike, where the densities
+        // vanish too
+        if (stdDev_ < QL_EPSILON || zeroStrike(strike_))
         {
             // Away from the strike alpha and beta don't move with it.
             return discount_ * beta_ * DxDstrike_;
         }
 
-        Real temp = stdDev_ * strike_;
-        Real DalphaDstrike = -DalphaDd1_ / temp;
-        Real DbetaDstrike = -DbetaDd2_ / temp;
-
-        Real temp2 = DalphaDstrike * forward_ + DbetaDstrike * x_ + beta_ * DxDstrike_;
-
-        return discount_ * temp2;
+        // d1 and d2 move with the strike by -1 / (K s): D [-(F alpha' + x beta') / (K s) + beta x'], with F alpha' + x
+        // beta' as jump_ n(d2) (#639).
+        return discount_ * (-jump_ * n_d2_ / (stdDev_ * strike_) + beta_ * DxDstrike_);
     }
 
 
     Real BlackCalculator::strikeGamma() const
     {
 
-        // Handle zero volatility case, and a zero strike, where the densities vanish too
-        if (stdDev_ <= QL_EPSILON || zeroStrike(strike_))
+        // Without volatility, below QL_EPSILON as in initialize() (#639), or without a strike, where the densities
+        // vanish too
+        if (stdDev_ < QL_EPSILON || zeroStrike(strike_))
         {
             // With no volatility, or no strike, strike gamma is 0 (no convexity)
             return 0.0;
         }
 
-        Real temp = stdDev_ * strike_;
-        Real DalphaDstrike = -DalphaDd1_ / temp;
-        Real DbetaDstrike = -DbetaDd2_ / temp;
-
-        Real D2alphaD2strike = -DalphaDstrike / strike_ * (1 - d1_ / stdDev_);
-        Real D2betaD2strike = -DbetaDstrike / strike_ * (1 - d2_ / stdDev_);
-
-        Real temp2 = D2alphaD2strike * forward_ + D2betaD2strike * x_ + 2.0 * DbetaDstrike * DxDstrike_;
-
-        return discount_ * temp2;
+        // The derivative of strikeSensitivity(): D [(F alpha' (1 - d1 / s) + x beta' (1 - d2 / s)) / (s K^2) - 2 beta'
+        // x' / (s K)], whose first two terms cancel near the forward as gamma()'s do.  Since F alpha' is jump_ n(d2)
+        // less x beta', and d1 = d2 + s, they come to x beta' - jump_ n(d2) d2 / s (#639).
+        return discount_ * ((x_ * DbetaDd2_ - jump_ * n_d2_ * d2_ / stdDev_) / (stdDev_ * strike_ * strike_) -
+                            2.0 * DbetaDd2_ * DxDstrike_ / (stdDev_ * strike_));
     }
 
     //! Sensitivity of vega to spot (Vanna)
@@ -510,8 +479,9 @@ namespace QuantLib
         QL_REQUIRE(spot > 0.0, "positive spot value required: " << spot << " not allowed");
         QL_REQUIRE(maturity >= 0.0, "negative maturity not allowed");
 
-        // Handle zero volatility case, and a zero strike, where the densities vanish too
-        if (stdDev_ <= QL_EPSILON || zeroStrike(strike_))
+        // Without volatility, below QL_EPSILON as in initialize() (#639), or without a strike, where the densities
+        // vanish too
+        if (stdDev_ < QL_EPSILON || zeroStrike(strike_))
         {
             return 0.0;
         }
@@ -527,8 +497,9 @@ namespace QuantLib
     {
         QL_REQUIRE(maturity >= 0.0, "negative maturity not allowed");
 
-        // Handle zero volatility case, and a zero strike, where the densities vanish too
-        if (stdDev_ <= QL_EPSILON || zeroStrike(strike_))
+        // Without volatility, below QL_EPSILON as in initialize() (#639), or without a strike, where the densities
+        // vanish too
+        if (stdDev_ < QL_EPSILON || zeroStrike(strike_))
         {
             return 0.0;
         }
