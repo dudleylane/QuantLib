@@ -53,6 +53,17 @@ namespace
     {
         return 42 * QL_EPSILON * std::max(std::fabs(strike), std::fabs(forward));
     }
+
+    // log(forward / strike), the forward and the strike with their displacement, to its last digits (#641). Near the
+    // forward their ratio rounds by up to QL_EPSILON / 2, which its logarithm keeps, so d1 and d2 were off by up to
+    // QL_EPSILON / (2 s). Within a factor 2 of each other forward - strike is exact, and log1p of it over the strike
+    // keeps x's digits; further out the logarithm's rounding is a small part of x, and below strike / 2 log1p would
+    // carry that of (forward - strike) / strike, which nears -1, into x. BlackCalculator takes x the same way (#639).
+    QuantLib::Real logForwardOverStrike(QuantLib::Real forward, QuantLib::Real strike)
+    {
+        return 0.5 * strike <= forward && forward <= 2.0 * strike ? std::log1p((forward - strike) / strike) :
+                                                                    std::log(forward / strike);
+    }
 }
 
 namespace QuantLib
@@ -130,7 +141,7 @@ namespace QuantLib
         if (strike == 0.0)
             return (optionType == Option::Call ? discount : 0.0);
 
-        Real d1 = std::log(forward / strike) / stdDev + 0.5 * stdDev;
+        Real d1 = logForwardOverStrike(forward, strike) / stdDev + 0.5 * stdDev;
         CumulativeNormalDistribution phi;
         return sign * phi(sign * d1) * discount;
     }
@@ -589,7 +600,7 @@ namespace QuantLib
         strike = strike + displacement;
         if (strike == 0.0)
             return (optionType == Option::Call ? 1.0 : 0.0);
-        Real d2 = std::log(forward / strike) / stdDev - 0.5 * stdDev;
+        Real d2 = logForwardOverStrike(forward, strike) / stdDev - 0.5 * stdDev;
         CumulativeNormalDistribution phi;
         return phi(sign * d2);
     }
@@ -616,7 +627,7 @@ namespace QuantLib
         strike = strike + displacement;
         if (strike == 0.0)
             return (optionType == Option::Call ? 1.0 : 0.0);
-        Real d1 = std::log(forward / strike) / stdDev + 0.5 * stdDev;
+        Real d1 = logForwardOverStrike(forward, strike) / stdDev + 0.5 * stdDev;
         CumulativeNormalDistribution phi;
         return phi(sign * d1);
     }
@@ -647,7 +658,7 @@ namespace QuantLib
         if (stdDev == 0.0 || strike == 0.0)
             return 0.0;
 
-        Real d1 = std::log(forward / strike) / stdDev + .5 * stdDev;
+        Real d1 = logForwardOverStrike(forward, strike) / stdDev + .5 * stdDev;
         return discount * forward * CumulativeNormalDistribution().derivative(d1);
     }
 
@@ -669,8 +680,9 @@ namespace QuantLib
         if (stdDev == 0.0 || strike == 0.0)
             return 0.0;
 
-        Real d1 = std::log(forward / strike) / stdDev + .5 * stdDev;
-        Real d1p = -std::log(forward / strike) / (stdDev * stdDev) + .5;
+        const Real x = logForwardOverStrike(forward, strike);
+        Real d1 = x / stdDev + .5 * stdDev;
+        Real d1p = -x / (stdDev * stdDev) + .5;
         return discount * forward * NormalDistribution().derivative(d1) * d1p;
     }
 
