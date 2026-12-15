@@ -36,7 +36,8 @@ namespace QuantLib
 
     namespace
     {
-        // What SumExponentialsRootSolver::getRoot() refuses, which the engine refuses near the forward too.
+        // What SumExponentialsRootSolver::getRoot() refuses, which the engine refuses before it looks for d in either
+        // form.
         void checkSingleFactorBasketInputs(const Array& a, const Array& sig, Real K)
         {
             for (Size i = 0; i < a.size(); ++i)
@@ -180,6 +181,48 @@ namespace QuantLib
             const CumulativeNormalDistribution N;
             const Real cp = (payoff->optionType() == Option::Call) ? 1.0 : -1.0;
 
+            Array a = fwdBasket * Exp(-0.5 * v);
+            checkSingleFactorBasketInputs(a, stdDev, strike);
+
+            // Both forms below take d as -x, x the root of a function that rises with x, a sum of a term for each
+            // asset: constant where the asset has no volatility or no forward, rising from 0 to +inf where both are
+            // positive and from -inf to 0 where both are negative (the input check refuses opposite signs). Where the
+            // function's limits as x goes to -inf and +inf have one sign it has no root, and the solver threw (#644):
+            // the basket stays on one side of the strike, and the option is worth D max(cp (F - K), 0) for sure, with
+            // d +inf where the basket stays above the strike, -inf where it stays below and 0 where it is the strike,
+            // as without volatility above. Each form takes its own function's limits, summed as the function sums
+            // them, so that its solver runs only where the function changes sign: near C, the constant terms' sum,
+            // the two forms' limits round apart.
+            bool rises = false, falls = false;
+            Real constant = 0.0, risingLimit = 0.0, fallingLimit = 0.0;
+            for (Size i = 0; i < n_; ++i)
+            {
+                if (fwdBasket[i] == 0.0 || stdDev[i] == 0.0)
+                    constant += fwdBasket[i];
+                else if (stdDev[i] > 0.0)
+                {
+                    rises = true;
+                    risingLimit -= fwdBasket[i];
+                }
+                else
+                {
+                    falls = true;
+                    fallingLimit -= fwdBasket[i];
+                }
+            }
+            const Real infinity = std::numeric_limits<Real>::infinity();
+            const auto outOfReach = [&](Real lower, Real upper) -> bool
+            {
+                lower = falls ? -infinity : lower;
+                upper = rises ? infinity : upper;
+                if (!(lower >= 0.0 || upper <= 0.0))
+                    return false;
+                results_.value =
+                    dr0 * payoff->operator()(std::accumulate(fwdBasket.begin(), fwdBasket.end(), Real(0.0)));
+                results_.additionalResults["d"] = upper <= 0.0 ? (lower >= 0.0 ? Real(0.0) : -infinity) : infinity;
+                return true;
+            };
+
             // Near the forward the two terms of cp D (sum_i F_i N(cp (d + s_i)) - K N(cp d)), below, are each about
             // F N(cp d), and they cancel to below their rounding: options there priced below zero, down to -6.9e-15
             // (#634). So where sum_i F_i s_i, s_i each asset's standard deviation, is below 2^-26
@@ -199,10 +242,11 @@ namespace QuantLib
 
             if (slope > 0.0 && slope < detail::blackNearForwardStdDev * size)
             {
-                checkSingleFactorBasketInputs(fwdBasket * Exp(-0.5 * v), stdDev, strike);
-
                 const Real forward = std::accumulate(fwdBasket.begin(), fwdBasket.end(), Real(0.0));
                 const Real strikeLessForward = strike - forward;
+                if (outOfReach(risingLimit - strikeLessForward, fallingLimit - strikeLessForward))
+                    return;
+
                 const auto f = [&](Real x) -> Real
                 {
                     Real sum = 0.0;
@@ -236,7 +280,10 @@ namespace QuantLib
                 return;
             }
 
-            const Real d = -detail::SumExponentialsRootSolver(fwdBasket * Exp(-0.5 * v), stdDev, strike)
+            if (outOfReach(constant - strike, constant - strike))
+                return;
+
+            const Real d = -detail::SumExponentialsRootSolver(std::move(a), stdDev, strike)
                                 .getRoot(xTol_, detail::SumExponentialsRootSolver::Brent);
 
             results_.value =
