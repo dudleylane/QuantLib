@@ -1093,7 +1093,8 @@ BOOST_AUTO_TEST_CASE(testHouseholderMatrixWithoutReflection)
 
     // reflectionVector returns the zero vector where its argument already lies along e to within QL_EPSILON, which
     // operator() takes as the identity; getMatrix() divided it by its norm, and every entry was NaN (#627). Of the
-    // vectors below only the first takes a reflection: for the others x / 10 is below QL_EPSILON.
+    // vectors below with a first entry of 10 only the first takes a reflection: for the others x / 10 is below
+    // QL_EPSILON. Each with a first entry of -10 takes one, to |a| e (#647).
     const Matrix identity = HouseholderTransformation(Array(3, 0.0)).getMatrix();
     for (Size i = 0; i < 3; ++i)
         for (Size j = 0; j < 3; ++j)
@@ -1200,6 +1201,123 @@ BOOST_AUTO_TEST_CASE(testHouseholderTransformationAtAnyLength)
                 const HouseholderTransformation h(v);
                 QL_CHECK_CLOSE_ARRAY_TOL(h.getMatrix() * y, h(y), 4 * tol);
             }
+        }
+}
+
+BOOST_AUTO_TEST_CASE(testHouseholderReflectionOfAnyVector)
+{
+    BOOST_TEST_MESSAGE("Testing the Householder reflection of vectors of any direction and length onto any e...");
+
+    // reflectionVector took a vector a near -e to -|a| e, by its series or as lying along e already, and by its last
+    // branch, from eps = 1e-4, to |a| e; it formed eps and the norms from squares, which left the double's range below
+    // a length of about 1e-153 to 1e-162 and from about 1e154, by direction; operator() reflected a as given, whose
+    // products lost digits in the subnormals; and it took e as given, though each branch takes e of unit length
+    // (#647). Near e, on its side, a - (a . e) e kept the rounding of its terms along e, which the series took: for an
+    // e off the axes, up to 0.14 of |a| at an angle of 1e-15, and a vector along e, such as 2^k e, to about -a for
+    // some e; and the last branch's a - |a| e cancelled along e, for every e (#662). Each vector a = 2^k b below goes
+    // to |a| u, u the direction of e, up to the rounding of the result's entries, and the matrix of
+    // reflectionVector(a) takes b to |b| u.
+    constexpr double tol = 8 * QL_EPSILON;
+    const Real tiny = std::numeric_limits<Real>::denorm_min();
+
+    const auto check = [&](const Array& e, const Array& u, const Array& b, int k)
+    {
+        Array a(b.size());
+        for (Size i = 0; i < b.size(); ++i)
+            a[i] = std::ldexp(b[i], k);
+        const Real length = std::ldexp(Norm2(b), k);
+        BOOST_TEST_CONTEXT("e = " << e << ", a = 2^" << k << " " << b)
+        {
+            const HouseholderReflection h(e);
+            const Array image = h(a);
+            BOOST_REQUIRE(image.size() == a.size());
+            for (Size i = 0; i < a.size(); ++i)
+                QL_CHECK_SMALL(image[i] - length * u[i], tol * length + 2 * tiny);
+            const Matrix m = HouseholderTransformation(h.reflectionVector(a)).getMatrix();
+            QL_CHECK_CLOSE_ARRAY_TOL(m * b, Norm2(b) * u, tol * Norm2(b));
+        }
+    };
+
+    const Array e1 = {1.0, 0.0, 0.0};
+
+    // near -e, either side of eps = 1e-4, and on the other side of the plane orthogonal to e
+    for (const Real x : {0.0, 1e-15, 1e-14, 0.05, 0.09999999, 0.1, 1.0})
+        for (const Real sign : {-1.0, 1.0})
+        {
+            check(e1, e1, {sign * 10.0, x, 0.0}, 0);
+            check(e1, e1, {sign * 10.0, x, 1e-3}, 0);
+        }
+    const Array tilted = {0.6, 0.0, 0.8};
+    for (const Real x : {0.0, 1e-15, 1e-14, 0.005, 0.0099999, 0.01, 0.1})
+        check(tilted, tilted, {-0.6, x, -0.8}, 0);
+
+    // near e off the axes, either side of eps = 1e-4, where a - (a . e) e is mostly rounding along e
+    for (const Real x : {1e-15, 1e-12, 1e-8, 1e-4, 0.005, 0.0099999, 0.01, 0.03, 0.1})
+        check(tilted, tilted, {0.6 - 0.8 * x, 0.1 * x, 0.8 + 0.6 * x}, 0);
+
+    // at every length whose entries are exact, as both signs of a . e
+    for (const Array& b :
+         {Array({3.0, 4.0, 0.0}), Array({1.0, std::ldexp(1.0, -12), 0.0}), Array({1.0, std::ldexp(1.0, -30), 0.0})})
+        for (const Real sign : {1.0, -1.0})
+            for (const int k :
+                 {-1074, -1073, -1062, -1060, -1044, -1040, -1026, -1023, -1022, -1000, -600, -541, -540, -539,
+                  -538,  -537,  -536,  -526,  -525,  -510,  -508,  -507,  -100,  -1,    0,    1,    100,  509,
+                  510,   511,   512,   513,   523,   524,   541,   542,   600,   1000,  1021, 1022, 1023})
+            {
+                bool exact = true;
+                for (const Real x : b)
+                    exact = exact && std::isfinite(std::ldexp(x, k)) && std::ldexp(std::ldexp(x, k), -k) == x;
+                if (exact)
+                    check(e1, e1, sign * b, k);
+            }
+
+    // e of any length
+    const Real big = QL_MAX_REAL, r = M_SQRT1_2;
+    const struct
+    {
+        Array e, u;
+    } targets[] = {{{2.0, 0.0, 0.0}, e1},
+                   {{0.5, 0.0, 0.0}, e1},
+                   {{1e-3, 0.0, 0.0}, e1},
+                   {{tiny, 0.0, 0.0}, e1},
+                   {{std::ldexp(1.0, 1023), 0.0, 0.0}, e1},
+                   {{1.0, 1.0, 0.0}, {r, r, 0.0}},
+                   {{big, -big, 0.0}, {r, -r, 0.0}}};
+    for (const auto& t : targets)
+        for (const Array& b : {Array({3.0, 4.0, 0.0}), Array({-3.0, -4.0, 0.0}), Array({-1.0, 1.0, 0.0})})
+            check(t.e, t.u, b, 0);
+
+    // a zero e has no direction, and neither has a vector with an entry that isn't finite; a zero a has no length
+    const Real nan = std::numeric_limits<Real>::quiet_NaN(), inf = std::numeric_limits<Real>::infinity();
+    for (const Array& v : {Array({0.0, 0.0, 0.0}), Array({nan, 0.0, 0.0}), Array({1.0, inf, 0.0})})
+        BOOST_CHECK_THROW(HouseholderReflection{v}, Error);
+    const HouseholderReflection h(e1);
+    for (const Array& v : {Array({0.0, 0.0, 0.0}), Array({nan, 1.0, 0.0}), Array({1.0, 0.0, -inf})})
+    {
+        BOOST_CHECK_THROW(h(v), Error);
+        BOOST_CHECK_THROW(h.reflectionVector(v), Error);
+    }
+
+    // random vectors onto random e, of lengths from 2^-900 to 2^900: anywhere, near -e, and near e, along it and at
+    // angles from about 1e-15 to 0.1
+    MersenneTwisterUniformRng rng(647);
+    for (Size n = 1; n < 8; ++n)
+        for (Size t = 0; t < 20; ++t)
+        {
+            const int k = int(1801 * rng.nextReal()) - 900, l = int(1801 * rng.nextReal()) - 900;
+            Array b(n), d(n);
+            for (Size j = 0; j < n; ++j)
+            {
+                b[j] = rng.nextReal() - 0.5;
+                d[j] = rng.nextReal() - 0.5;
+            }
+            Array f(n);
+            for (Size j = 0; j < n; ++j)
+                f[j] = std::ldexp(d[j], l);
+            check(f, d / Norm2(d), b, k);
+            check(f, d / Norm2(d), -1.0 * d + 0.001 * b, k);
+            for (const Real x : {0.0, 1e-15, 1e-12, 1e-8, 1e-4, 0.005, 0.03, 0.1})
+                check(f, d / Norm2(d), d + x * b, k);
         }
 }
 

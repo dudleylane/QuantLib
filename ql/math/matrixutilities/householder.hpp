@@ -50,6 +50,12 @@ namespace QuantLib
     };
 
 
+    //! the Householder reflection that takes a vector onto the direction of e
+    /*! operator()(a) takes a to |a| e / |e|, whatever the lengths of a and e and whichever side of the plane
+        orthogonal to e a lies on, and reflectionVector(a) is a vector v such that HouseholderTransformation(v) does:
+        the zero vector, for no reflection, where a already lies along e to within QL_EPSILON. A zero e or a, or a
+        vector with an entry that isn't finite, is refused.
+    */
     class HouseholderReflection
     {
       public:
