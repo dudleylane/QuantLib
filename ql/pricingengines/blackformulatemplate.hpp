@@ -62,7 +62,9 @@ namespace QuantLib
         from `ql/pricingengines/blackformula.hpp` (same cumulative-normal
         approximation; same displaced-lognormal handling; same value at
         zero volatility below `QL_EPSILON`, and the same near-forward form
-        below `detail::blackNearForwardStdDev`). For `T = AADReal`, the
+        below `detail::blackNearForwardStdDev`, and up to
+        `detail::blackSeriesStdDev` within a factor 2 of the strike). For
+        `T = AADReal`, the
         returned value is differentiable via the active CoDi tape. The AAD
         branch uses `std::erfc` and the density's `std::exp` (CoDi provides
         overloads) rather than
@@ -159,6 +161,37 @@ namespace QuantLib
             if (density != T(0.0))
                 between = stddev * sqrt(strike_adj / forward_adj) * (1.0 + x * x / 24.0) * density;
             return discount * (forward_adj * between + sign * (forward_adj - strike_adj) * nsd2);
+        }
+
+        if (stddev < T(detail::blackSeriesStdDev) && T(0.5 * strike_adj) <= forward_adj &&
+            forward_adj <= T(2.0 * strike_adj))
+        {
+            // As in blackFormula() from there to detail::blackSeriesStdDev,
+            // within a factor 2: the same form, with N(d1) - N(d2) from its
+            // series around the midpoint c = x / s, as F N(d1) - K N(d2) kept
+            // a rounding of the forward's size (#645); where n(c) is 0, the
+            // two terms below.
+            T x = log1p((forward_adj - strike_adj) / strike_adj);
+            T d1 = x / stddev + 0.5 * stddev;
+            T d2 = d1 - stddev;
+            T c = x / stddev;
+            T density, nsd2;
+            if constexpr (std::is_same_v<T, Real>)
+            {
+                CumulativeNormalDistribution N;
+                density = N.derivative(c);
+                nsd2 = N(sign * d2);
+            }
+            else
+            {
+                density = exp(-0.5 * c * c) * (invSqrt2 * M_1_SQRTPI);
+                nsd2 = 0.5 * erfc(-sign * d2 * invSqrt2);
+            }
+            if (density != T(0.0))
+            {
+                T between = stddev * density * detail::normalDifferenceSeries(T(c * c), T(stddev * stddev));
+                return discount * (forward_adj * between + sign * (forward_adj - strike_adj) * nsd2);
+            }
         }
 
         T d1 = log(forward_adj / strike_adj) / stddev + 0.5 * stddev;

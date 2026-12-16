@@ -122,10 +122,22 @@ namespace QuantLib
                 // N(d1) - N(d2) is n(x / s) times the integral of exp(-x t / s - t^2 / 2) over [-s / 2, s / 2].  Below
                 // detail::blackNearForwardStdDev exp(-t^2 / 2) is 1 to within s^2 / 8 <= QL_EPSILON / 8, which leaves
                 // s n(x / s) sinh(x / 2) / (x / 2), and n(x / s) is n(d2) sqrt(K / F) to the same order.  Where n(d2)
-                // isn't 0, |x| < 37.2 s, so sinh(x / 2) / (x / 2) is 1 + x^2 / 24 to the last digit.
+                // isn't 0, |x| < 37.2 s, so sinh(x / 2) / (x / 2) is 1 + x^2 / 24 to the last digit.  Further up, to
+                // detail::blackSeriesStdDev, the value's two terms, about F / 2 each near the forward, kept their
+                // rounding (#645), and within a factor 2 the integral is the series around the midpoint c = x / s,
+                // but where n(c) is 0: there N(d2) of a put needn't be, as d2 lies s / 2 nearer the mean, and the value
+                // would fall below zero, so it keeps the two terms, which more than 37 standard deviations out are the
+                // value without volatility or below 1e-300 of the forward.
                 if (nearForward)
                     cumBetween_ =
                         n_d2_ == 0.0 ? 0.0 : stdDev_ * std::sqrt(strike_ / forward_) * (1.0 + x * x / 24.0) * n_d2_;
+                else if (withinTwo && stdDev_ < detail::blackSeriesStdDev)
+                {
+                    const Real c = x / stdDev_;
+                    const Real density = f.derivative(c);
+                    if (density > 0.0)
+                        cumBetween_ = stdDev_ * density * detail::normalDifferenceSeries(c * c, variance_);
+                }
             }
         }
         else
@@ -262,7 +274,8 @@ namespace QuantLib
         // alpha is N(d1) - N(d2) - beta for a call and a put alike, so F alpha + x beta is F (N(d1) - N(d2)) +
         // (x - F) beta.  Near the forward at a small standard deviation the first is the difference of two numbers near
         // F / 2 where the option is worth about 0.4 F s; the second's terms cancel by a factor of about 1 + d2^2 at
-        // most (#633).
+        // most (#633).  A plain or gap payoff takes the second from QL_EPSILON to detail::blackNearForwardStdDev, and
+        // on to detail::blackSeriesStdDev where the forward and the strike are within a factor 2 of each other (#645).
         if (cumBetween_ != Null<Real>())
             return discount_ * (forward_ * cumBetween_ + (x_ - forward_) * beta_);
         Real result = discount_ * (forward_ * alpha_ + x_ * beta_);

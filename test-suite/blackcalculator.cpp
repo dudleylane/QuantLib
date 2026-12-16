@@ -1167,6 +1167,106 @@ BOOST_AUTO_TEST_CASE(testBlackCalculatorGreeksNearTheForward)
         }
 }
 
+BOOST_AUTO_TEST_CASE(testBlackCalculatorNearTheForwardBelowAnEighth)
+{
+    BOOST_TEST_MESSAGE("Testing BlackCalculator near the forward at standard deviations up to 2^-3...");
+
+    // #645: from 2^-26, where #633's form stops, BlackCalculator, blackFormula and blackFormulaT took the value as
+    // F N(d1) - K N(d2), two terms near F / 2 where the option is worth about 0.4 F s D, so it kept a rounding of the
+    // forward's size: near the money about QL_EPSILON / (0.4 s) of the value, more out of the money, and in the money
+    // it could fall below the value without volatility. Strikes F exp(m s) for m from -37.15 to 37.15 on forwards of
+    // 1, 100 and 10,000, at standard deviations from 2^-26 to 0.12: each is never below the value without volatility,
+    // beyond its rounding, a gap option paid at its strike is the plain one, and a call less a put is the discounted
+    // forward less the strike. At 37.15 standard deviations the density at the midpoint of d1 and d2 is 0, where a
+    // put's N(-d2) isn't.
+    const Real discount = 0.97;
+    const Real stdDevs[] = {0x1p-26, 1.0e-7, 1.0e-6, 1.0e-5, 1.0e-4, 1.0e-3, 1.0e-2, 0.05, 0x1p-4, 0.08, 0.1, 0.12};
+    for (Real forward : {1.0, 100.0, 1.0e4})
+        for (Real stdDev : stdDevs)
+            for (Real m : {-37.15, -20.0, -12.0, -8.0, -6.0, -4.0, -2.0, 2.0, 4.0, 6.0, 8.0, 12.0, 20.0, 37.15})
+            {
+                const Real strike = forward * std::exp(m * stdDev);
+                BOOST_TEST_CONTEXT("forward " << forward << ", stdDev " << stdDev << ", strike " << m
+                                              << " standard deviations from it")
+                {
+                    for (Option::Type type : {Option::Call, Option::Put})
+                    {
+                        const Real intrinsic = discount * std::max(Integer(type) * (forward - strike), 0.0);
+                        const BlackCalculator calculator(type, strike, forward, stdDev, discount);
+                        const BlackCalculator gap(ext::make_shared<GapPayoff>(type, strike, strike), forward, stdDev,
+                                                  discount);
+                        const Real values[] = {calculator.value(),
+                                               blackFormula(type, strike, forward, stdDev, discount),
+                                               blackFormulaT<Real>(type, strike, forward, stdDev, discount)};
+                        BOOST_TEST_CONTEXT(type)
+                        {
+                            for (Real value : values)
+                                BOOST_CHECK_GE(value, intrinsic * (1.0 - 4.0 * QL_EPSILON));
+                            BOOST_CHECK_EQUAL(gap.value(), calculator.value());
+                        }
+                    }
+                    const Real parity = BlackCalculator(Option::Call, strike, forward, stdDev, discount).value() -
+                                        BlackCalculator(Option::Put, strike, forward, stdDev, discount).value();
+                    BOOST_CHECK_SMALL(parity - discount * (forward - strike),
+                                      4.0 * QL_EPSILON * discount * std::max(forward, strike));
+                }
+            }
+
+    // Against the formula in 50 digits on these inputs, on a forward of 100 discounted at 0.97: on the parent the rows
+    // within two standard deviations were 1.5e-14 to 1.3e-7 of their value off, and those four to eight out, up to
+    // 1e-2, 5.6e-12 to 1.2e-6. Within two standard deviations the tolerance is 1e-14, where the largest error measured
+    // on these rows is 3.8e-15; further out 2e-12, where the value's two terms cancel and the rounding of N's argument
+    // weighs about (x / s)^4 QL_EPSILON (6.7e-13 measured; the rows at 0.08 eight out need the series' last term,
+    // 1.1e-11 and 6.0e-12 of their values); and 1e-11 on the two rows twelve out and beyond a factor 2, where the
+    // formula keeps its two terms (9.1e-13 measured) and the series would be 1.4e-10 off or more.
+    const Real nearTolerance = 1.0e-14, farTolerance = 2.0e-12;
+    struct Row
+    {
+        Option::Type type;
+        Real stdDev, strike, value, tolerance;
+    };
+    const Row rows[] = {{Option::Put, 0x1p-26, 99.9999970197678, 1.22725686271375477e-8, nearTolerance},
+                        {Option::Put, 1.0e-7, 99.999980000002, 8.23598070895014727e-8, nearTolerance},
+                        {Option::Call, 1.0e-6, 100.0002000002, 8.23598977522222373e-7, nearTolerance},
+                        {Option::Put, 1.0e-5, 99.99800001999986, 8.23589917878593553e-6, nearTolerance},
+                        {Option::Call, 1.0e-4, 100.02000200013335, 8.23680516955191436e-5, nearTolerance},
+                        {Option::Put, 1.0e-4, 99.99999999999983, 3.86974011819879487e-3, nearTolerance},
+                        {Option::Put, 1.0e-3, 99.9000499833375, 8.07756021580222488e-3, nearTolerance},
+                        {Option::Put, 1.0e-2, 98.01986733067552, 8.15395201149566582e-3, nearTolerance},
+                        {Option::Put, 0.03, 94.17645335842487, 2.39755936131900870e-2, nearTolerance},
+                        {Option::Put, 0.05, 90.48374180359595, 3.91619162121804378e-2, nearTolerance},
+                        {Option::Call, 0x1p-4, 113.31484530668263, 5.47736965897301389e-2, nearTolerance},
+                        {Option::Call, 0.08, 117.35108709918103, 7.13305762400201648e-2, nearTolerance},
+                        {Option::Put, 0.12, 78.66278610665535, 8.75319558862215688e-2, nearTolerance},
+                        {Option::Call, 0.124, 128.14599321940213, 1.15433873165586528e-1, nearTolerance},
+                        {Option::Put, 0x1p-26, 99.9999940395357, 1.03278462981983879e-11, farTolerance},
+                        {Option::Call, 0x1p-26, 100.00001192092967, 1.09132453443393822e-22, farTolerance},
+                        {Option::Put, 1.0e-7, 100.000060000018, 5.82000174574194143e-5, farTolerance},
+                        {Option::Put, 1.0e-7, 99.999920000032, 7.32375164558061152e-22, farTolerance},
+                        {Option::Call, 1.0e-6, 100.0004000008, 6.93091454184167084e-10, farTolerance},
+                        {Option::Put, 1.0e-5, 99.99200031999148, 7.32346159572802112e-20, farTolerance},
+                        {Option::Call, 1.0e-4, 100.08003200853504, 7.32668461847198204e-19, farTolerance},
+                        {Option::Put, 1.0e-3, 99.20319148370606, 7.29451714739242432e-18, farTolerance},
+                        {Option::Put, 1.0e-3, 99.60079893439915, 6.91705194384464120e-7, farTolerance},
+                        {Option::Call, 1.0e-2, 108.32870676749586, 7.62255004409464152e-17, farTolerance},
+                        {Option::Put, 0.08, 52.729242404304856, 4.25120376401174929e-16, farTolerance},
+                        {Option::Call, 0.08, 189.64808793049514, 8.06232665247751580e-16, farTolerance},
+                        {Option::Put, 0.12, 23.692775868212177, 8.26032489957701841e-34, 1.0e-11},
+                        {Option::Call, 0.12, 422.0695816996552, 3.48643187506776656e-33, 1.0e-11}};
+    for (const Row& row : rows)
+    {
+        BOOST_TEST_CONTEXT(row.type << ", stdDev " << row.stdDev << ", strike " << std::setprecision(17) << row.strike)
+        {
+            BOOST_CHECK_CLOSE_FRACTION(BlackCalculator(row.type, row.strike, 100.0, row.stdDev, 0.97).value(),
+                                       row.value, row.tolerance);
+            BOOST_CHECK_CLOSE_FRACTION(blackFormula(row.type, row.strike, 100.0, row.stdDev, 0.97), row.value,
+                                       row.tolerance);
+            BOOST_CHECK_CLOSE_FRACTION(blackFormulaT<Real>(row.type, row.strike, 100.0, row.stdDev, 0.97), row.value,
+                                       row.tolerance);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()

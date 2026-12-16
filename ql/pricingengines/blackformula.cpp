@@ -91,7 +91,7 @@ namespace QuantLib
             return (optionType == Option::Call ? Real(forward * discount) : 0.0);
 
         CumulativeNormalDistribution phi;
-        Real result;
+        Real result = Null<Real>();
         if (stdDev < detail::blackNearForwardStdDev)
         {
             // As BlackCalculator takes it there: F (N(d1) - N(d2)) + sign (F - K) N(sign d2), with N(d1) - N(d2)
@@ -104,7 +104,24 @@ namespace QuantLib
                 density == 0.0 ? 0.0 : stdDev * std::sqrt(strike / forward) * (1.0 + x * x / 24.0) * density;
             result = discount * (forward * between + sign * (forward - strike) * phi(sign * d2));
         }
-        else
+        else if (stdDev < detail::blackSeriesStdDev && 0.5 * strike <= forward && forward <= 2.0 * strike)
+        {
+            // From there to detail::blackSeriesStdDev, within a factor 2, the same form with N(d1) - N(d2) from its
+            // series around the midpoint c = x / s: F N(d1) - K N(d2) kept a rounding of the forward's size (#645).
+            // Where n(c) is 0, N(sign d2) of a put needn't be, as d2 lies s / 2 nearer the mean, and the form would
+            // fall below zero: there, more than 37 standard deviations out, the two terms below.
+            const Real x = std::log1p((forward - strike) / strike);
+            const Real d1 = x / stdDev + 0.5 * stdDev;
+            const Real d2 = d1 - stdDev;
+            const Real c = x / stdDev;
+            const Real density = phi.derivative(c);
+            if (density > 0.0)
+            {
+                const Real between = stdDev * density * detail::normalDifferenceSeries(c * c, stdDev * stdDev);
+                result = discount * (forward * between + sign * (forward - strike) * phi(sign * d2));
+            }
+        }
+        if (result == Null<Real>())
         {
             Real d1 = std::log(forward / strike) / stdDev + 0.5 * stdDev;
             Real d2 = d1 - stdDev;
