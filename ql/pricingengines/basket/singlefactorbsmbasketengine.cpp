@@ -161,10 +161,19 @@ namespace QuantLib
         const Array dq = pExtractor.getDividendYieldDf(maturityDate);
         const DiscountFactor dr0 = pExtractor.getInterestRateDf(maturityDate);
 
-        const Array stdDev = pExtractor.getBlackStdDev(maturityDate);
-        const Array v = stdDev * stdDev;
+        Array stdDev = pExtractor.getBlackStdDev(maturityDate);
 
         const Array fwdBasket = weights * s * dq / dr0;
+
+        // An asset whose forward is 0, as one whose weight is 0, adds 0 to the basket, but its volatility had kept a
+        // basket whose other assets have none from the value without volatility below, and in either form's function
+        // its term, 0 exp(s_i x) or 0 expm1(s_i x - s_i^2 / 2), is 0 times infinity, NaN, once the exponential
+        // overflows: there the solvers' search for a bracket saw no change of sign, and the engine threw on strikes
+        // the basket without the asset reached (#655). Its standard deviation is taken as 0, so that the basket prices
+        // as it does without the asset wherever that basket prices; where the exponential is finite its term was 0.
+        for (Size i = 0; i < n_; ++i)
+            if (fwdBasket[i] == 0.0)
+                stdDev[i] = 0.0;
 
         // first check if all vols are zero -> intrinsic case
         if (std::all_of(stdDev.begin(), stdDev.end(), [](Real x) -> bool { return close_enough(x, 0.0); }))
@@ -181,23 +190,26 @@ namespace QuantLib
             const CumulativeNormalDistribution N;
             const Real cp = (payoff->optionType() == Option::Call) ? 1.0 : -1.0;
 
+            const Array v = stdDev * stdDev;
+
             Array a = fwdBasket * Exp(-0.5 * v);
             checkSingleFactorBasketInputs(a, stdDev, strike);
 
             // Both forms below take d as -x, x the root of a function that rises with x, a sum of a term for each
-            // asset: constant where the asset has no volatility or no forward, rising from 0 to +inf where both are
-            // positive and from -inf to 0 where both are negative (the input check refuses opposite signs). Where the
+            // asset: constant where the asset has no volatility (above, an asset without a forward has none), rising
+            // from 0 to +inf where the forward and the standard deviation are positive and from -inf to 0 where both
+            // are negative (the input check refuses opposite signs). Here at least one term rises or falls. Where the
             // function's limits as x goes to -inf and +inf have one sign it has no root, and the solver threw (#644):
             // the basket stays on one side of the strike, and the option is worth D max(cp (F - K), 0) for sure, with
-            // d +inf where the basket stays above the strike, -inf where it stays below and 0 where it is the strike,
-            // as without volatility above. Each form takes its own function's limits, summed as the function sums
-            // them, so that its solver runs only where the function changes sign: near C, the constant terms' sum,
-            // the two forms' limits round apart.
+            // d +inf where the basket stays above the strike and -inf where it stays below, as without volatility
+            // above. Each form takes its own function's limits, summed as the function sums them, so that its solver
+            // runs only where the function changes sign: near C, the constant terms' sum, the two forms' limits round
+            // apart.
             bool rises = false, falls = false;
             Real constant = 0.0, risingLimit = 0.0, fallingLimit = 0.0;
             for (Size i = 0; i < n_; ++i)
             {
-                if (fwdBasket[i] == 0.0 || stdDev[i] == 0.0)
+                if (stdDev[i] == 0.0)
                     constant += fwdBasket[i];
                 else if (stdDev[i] > 0.0)
                 {
@@ -219,7 +231,7 @@ namespace QuantLib
                     return false;
                 results_.value =
                     dr0 * payoff->operator()(std::accumulate(fwdBasket.begin(), fwdBasket.end(), Real(0.0)));
-                results_.additionalResults["d"] = upper <= 0.0 ? (lower >= 0.0 ? Real(0.0) : -infinity) : infinity;
+                results_.additionalResults["d"] = upper <= 0.0 ? -infinity : infinity;
                 return true;
             };
 
