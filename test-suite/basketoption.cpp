@@ -2704,8 +2704,9 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineNearTheForward)
         }
     }
 
-    // A basket whose only asset with volatility has no weight has no slope, sum_i F_i s_i = 0, and the engine doesn't
-    // take it near the forward, where it would divide by it: struck at its forward each option is worth 0
+    // A basket whose only asset with volatility has no weight is a constant, which the engine prices without volatility
+    // since #655; before, it had no slope, sum_i F_i s_i = 0, and the engine didn't take it near the forward, where it
+    // would divide by it. Struck at its forward each option is worth 0
     for (Option::Type type : {Option::Call, Option::Put})
     {
         BOOST_TEST_CONTEXT(type << " on a constant 64 beside an asset at 0.2 without weight")
@@ -2906,7 +2907,7 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineStrikesOutOfReach)
         check(processes, Array({1.0, 1.0, 1.0}), std::nextafter(1126.443962946401, infinity), infinity);
     }
 
-    // A basket whose only asset with volatility has no weight is the constant C
+    // A basket whose only asset with volatility has no weight is the constant C, priced without volatility since #655
     for (Real strike : {63.0, 64.0, 65.0})
         check(makeProcesses({64.0, 36.0}, {0.0, 0.2}, 0.0, 0.0), Array({1.0, 0.0}), strike,
               strike < 64.0 ? infinity : (strike > 64.0 ? -infinity : 0.0));
@@ -2951,6 +2952,131 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineStrikesOutOfReach)
                     }
                 }
             }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineBesideAZeroForward)
+{
+    BOOST_TEST_MESSAGE("Testing the single factor BSM basket engine beside an asset whose forward is zero...");
+
+    // An asset whose forward in the basket is 0, as one whose weight is 0, adds 0 to the basket at every value of the
+    // factor x, but its term in either form's function, 0 exp(s x) or, near the forward, 0 expm1(s x - s^2 / 2), was 0
+    // times infinity, NaN, once s x passed about 709.78: the solver's search for a bracket saw no change of sign, and
+    // the engine threw "unable to bracket root" on strikes the basket without the asset reached; and its volatility
+    // kept a basket whose other assets have none from the value without volatility (#655). Each option here prices as
+    // the same option on the basket without that asset, its price and d to the bit.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date maturity = today + 365;
+    const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(maturity);
+
+    using Processes = std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>>;
+    const auto makeProcesses = [&](const std::vector<Real>& spots, const std::vector<Volatility>& vols)
+    {
+        const Handle<YieldTermStructure> riskFreeRate(flatRate(today, 0.03, dc));
+        Processes processes;
+        for (Size i = 0; i < spots.size(); ++i)
+            processes.push_back(ext::make_shared<BlackScholesMertonProcess>(
+                Handle<Quote>(ext::make_shared<SimpleQuote>(spots[i])),
+                Handle<YieldTermStructure>(flatRate(today, 0.01, dc)), riskFreeRate,
+                Handle<BlackVolTermStructure>(flatVol(today, vols[i], dc))));
+        return processes;
+    };
+
+    // a call and a put at the strike on the basket with the asset, against the same on the basket without it
+    const auto check = [&](const Processes& with, const Array& weightsWith, const Processes& without,
+                           const Array& weightsWithout, Real strike)
+    {
+        const auto engineWith = ext::make_shared<SingleFactorBsmBasketEngine>(with);
+        const auto engineWithout = ext::make_shared<SingleFactorBsmBasketEngine>(without);
+        for (Option::Type type : {Option::Call, Option::Put})
+        {
+            BOOST_TEST_CONTEXT(type << " on weights " << weightsWith << " struck at " << std::setprecision(17)
+                                    << strike)
+            {
+                const auto payoff = ext::make_shared<PlainVanillaPayoff>(type, strike);
+                BasketOption optionWith(ext::make_shared<AverageBasketPayoff>(payoff, weightsWith), exercise);
+                optionWith.setPricingEngine(engineWith);
+                BasketOption optionWithout(ext::make_shared<AverageBasketPayoff>(payoff, weightsWithout), exercise);
+                optionWithout.setPricingEngine(engineWithout);
+                Real price = Null<Real>(), d = Null<Real>();
+                BOOST_CHECK_NO_THROW(price = optionWith.NPV());
+                BOOST_CHECK_NO_THROW(d = optionWith.result<Real>("d"));
+                BOOST_CHECK_EQUAL(price, optionWithout.NPV());
+                BOOST_CHECK_EQUAL(d, optionWithout.result<Real>("d"));
+            }
+        }
+    };
+
+    // The issue's first table: an asset at 0.1 % beside a weightless one at 50 % or -50 %. Struck at 300 and 1,000 the
+    // root lies near x = 1,080 and 2,280, and beside an asset at 50 % the search for a bracket passed 709.78 / 0.5,
+    // where the weightless term was NaN.
+    const Processes alone = makeProcesses({100.0}, {0.001});
+    for (Volatility vol : {0.5, -0.5})
+    {
+        BOOST_TEST_CONTEXT("the weightless asset at volatility " << vol)
+        {
+            const Processes processes = makeProcesses({100.0, 120.0}, {0.001, vol});
+            for (Real strike : {60.0, 90.0, 101.0, 110.0, 150.0, 300.0, 1000.0})
+                check(processes, Array({1.0, 0.0}), alone, Array({1.0}), strike);
+        }
+    }
+
+    // An asset at a spot of 0 has a forward of 0 whatever its weight: the same, with weights of 1
+    for (Real strike : {101.0, 300.0, 1000.0})
+        check(makeProcesses({100.0, 0.0}, {0.001, 0.5}), Array({1.0, 1.0}), alone, Array({1.0}), strike);
+
+    // The issue's second table: beside an asset without volatility, whose forward C bounds the basket, a strike just
+    // past C has its root far out, near x = -920 at 1e-6 past C and -1,790 at 2 ulps past it, with the first asset at
+    // 2 %. Beside a weightless asset at -50 % the search for a bracket passed -709.78 / 0.5 on each strike from 2 ulps
+    // to 1e-6 past C, which threw.
+    for (Volatility vol : {-0.5, 0.5})
+    {
+        BOOST_TEST_CONTEXT("beside an asset without volatility, the weightless asset at volatility " << vol)
+        {
+            const Processes with = makeProcesses({100.0, 80.0, 120.0}, {0.02, 0.0, vol});
+            const Processes without = makeProcesses({100.0, 80.0}, {0.02, 0.0});
+            const detail::VectorBsmProcessExtractor extractor(without);
+            const Real c = 80.0 * extractor.getDividendYieldDf(maturity)[1] / extractor.getInterestRateDf(maturity);
+            const Real infinity = std::numeric_limits<Real>::infinity();
+            for (Real strike :
+                 {std::nextafter(std::nextafter(c, infinity), infinity), c + 1e-12, c + 1e-9, c + 1e-6, c + 1.0})
+                check(with, Array({1.0, 1.0, 0.0}), without, Array({1.0, 1.0}), strike);
+        }
+    }
+
+    // Near the forward, the first asset at 1e-10, so that sum_i F_i s_i is below 2^-26 of the basket's size: a strike
+    // 1e-5 or 1e-4 above the forward has its root near x = 980 or 9,800, and one below it near -980 or -9,800. On the
+    // side where the weightless asset's term overflows, at either sign of its volatility, the search for a bracket
+    // passed 709.78 / |s|.
+    const Processes aloneNear = makeProcesses({100.0}, {1e-10});
+    const detail::VectorBsmProcessExtractor extractor(aloneNear);
+    const Real forward = 100.0 * extractor.getDividendYieldDf(maturity)[0] / extractor.getInterestRateDf(maturity);
+    for (Volatility vol : {0.5, -0.5, 2.0})
+    {
+        BOOST_TEST_CONTEXT("near the forward, the weightless asset at volatility " << vol)
+        {
+            const Processes processes = makeProcesses({100.0, 120.0}, {1e-10, vol});
+            for (Real gap : {-1e-4, -1e-5, -1e-6, 0.0, 1e-6, 1e-5, 1e-4})
+                check(processes, Array({1.0, 0.0}), aloneNear, Array({1.0}), forward + gap);
+        }
+    }
+
+    // An asset whose standard deviation is within (42 QL_EPSILON)^2 of 0 counts as one without volatility, and alone
+    // it takes the value without volatility, d +inf or -inf. Beside a weightless asset with volatility the basket went
+    // to the forms: at 1e-30 and 1e-40 the search for a bracket threw, and at -1e-30 the input check refused the sign.
+    // Taken as 0 only after the test for a basket without volatility, the weightless asset's volatility still sends
+    // the basket to the forms: d is finite at 1e-30, -1e-30 is refused, and 1e-40's root lies past the solver's reach
+    // (#656), which throws.
+    for (Volatility vol : {1e-30, -1e-30, 1e-40})
+    {
+        BOOST_TEST_CONTEXT("an asset at volatility " << vol << " beside the weightless asset at 0.5")
+        {
+            for (Real strike : {60.0, 101.0, 150.0})
+                check(makeProcesses({100.0, 120.0}, {vol, 0.5}), Array({1.0, 0.0}), makeProcesses({100.0}, {vol}),
+                      Array({1.0}), strike);
         }
     }
 }
