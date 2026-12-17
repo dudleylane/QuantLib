@@ -181,8 +181,9 @@ BOOST_AUTO_TEST_CASE(testNearTheForwardMatchesBlackFormula)
                         }
                         else
                         {
-                            const Real intrinsic =
-                                df * std::max(sign * ((forward + displacement) - (strike + displacement)), 0.0);
+                            // The forward less the strike before the displacement, which the sums keep only to an
+                            // ulp of the larger one (#651).
+                            const Real intrinsic = df * std::max(sign * (forward - strike), 0.0);
                             BOOST_CHECK_GE(value, intrinsic * (1.0 - 4.0 * QL_EPSILON));
                         }
                     }

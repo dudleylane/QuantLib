@@ -123,6 +123,9 @@ namespace QuantLib
                 return discount * ((diff > T(0.0)) ? diff : T(0.0));
             }
         }
+        // Near the forward, as in blackFormula(), the forward less the strike is taken before the displacement: their
+        // sums keep it only to an ulp of the larger one (#651).
+        const T difference = forward - strike;
         T forward_adj = forward + displacement;
         T strike_adj = strike + displacement;
         QL_REQUIRE(forward_adj > T(0.0), "blackFormulaT: forward + displacement must be positive "
@@ -142,7 +145,7 @@ namespace QuantLib
             // As in blackFormula(): F (N(d1) - N(d2)) + sign (F - K) N(sign d2),
             // with N(d1) - N(d2) from the density at d2, as F N(d1) - K N(d2)
             // cancels near the forward (#633).
-            T x = log1p((forward_adj - strike_adj) / strike_adj);
+            T x = log1p(difference / strike_adj);
             T d1 = x / stddev + 0.5 * stddev;
             T d2 = d1 - stddev;
             T density, nsd2;
@@ -160,7 +163,7 @@ namespace QuantLib
             T between = T(0.0);
             if (density != T(0.0))
                 between = stddev * sqrt(strike_adj / forward_adj) * (1.0 + x * x / 24.0) * density;
-            return discount * (forward_adj * between + sign * (forward_adj - strike_adj) * nsd2);
+            return discount * (forward_adj * between + sign * difference * nsd2);
         }
 
         if (stddev < T(detail::blackSeriesStdDev) && T(0.5 * strike_adj) <= forward_adj &&
@@ -171,7 +174,7 @@ namespace QuantLib
             // series around the midpoint c = x / s, as F N(d1) - K N(d2) kept
             // a rounding of the forward's size (#645); where n(c) is 0, the
             // two terms below.
-            T x = log1p((forward_adj - strike_adj) / strike_adj);
+            T x = log1p(difference / strike_adj);
             T d1 = x / stddev + 0.5 * stddev;
             T d2 = d1 - stddev;
             T c = x / stddev;
@@ -190,7 +193,7 @@ namespace QuantLib
             if (density != T(0.0))
             {
                 T between = stddev * density * detail::normalDifferenceSeries(T(c * c), T(stddev * stddev));
-                return discount * (forward_adj * between + sign * (forward_adj - strike_adj) * nsd2);
+                return discount * (forward_adj * between + sign * difference * nsd2);
             }
         }
 

@@ -57,12 +57,14 @@ namespace
 
     // log(forward / strike), the forward and the strike with their displacement, to its last digits (#641). Near the
     // forward their ratio rounds by up to QL_EPSILON / 2, which its logarithm keeps, so d1 and d2 were off by up to
-    // QL_EPSILON / (2 s). Within a factor 2 of each other forward - strike is exact, and log1p of it over the strike
-    // keeps x's digits; further out the logarithm's rounding is a small part of x, and below strike / 2 log1p would
-    // carry that of (forward - strike) / strike, which nears -1, into x. BlackCalculator takes x the same way (#639).
-    QuantLib::Real logForwardOverStrike(QuantLib::Real forward, QuantLib::Real strike)
+    // QL_EPSILON / (2 s). Within a factor 2 of each other log1p of their difference over the strike keeps x's digits,
+    // with the difference taken before the displacement, one rounding of itself: the sums' own difference keeps it only
+    // to an ulp of the larger sum, many of the difference's where the displacement is large next to the forward (#651).
+    // Further out the logarithm's rounding is a small part of x, and below strike / 2 log1p would carry that of the
+    // quotient, which nears -1, into x. BlackCalculator takes x the same way on the sums it's given (#639).
+    QuantLib::Real logForwardOverStrike(QuantLib::Real forward, QuantLib::Real strike, QuantLib::Real difference)
     {
-        return 0.5 * strike <= forward && forward <= 2.0 * strike ? std::log1p((forward - strike) / strike) :
+        return 0.5 * strike <= forward && forward <= 2.0 * strike ? std::log1p(difference / strike) :
                                                                     std::log(forward / strike);
     }
 }
@@ -82,13 +84,19 @@ namespace QuantLib
         }
 
         // The undiscounted value there, as BlackCalculator takes it: F (N(d1) - N(d2)) + sign (F - K) N(sign d2),
-        // with x = log1p((F - K) / K) and a positive standard deviation. Below detail::blackNearForwardStdDev
-        // N(d1) - N(d2) is taken from the density at d2 (#633). Above it, F N(d1) - K N(d2) kept a rounding of the
-        // forward's size, and N(d1) - N(d2) is taken from its series around the midpoint c = x / s (#645); where n(c)
-        // is 0, N(sign d2) of a put needn't be, as d2 lies s / 2 nearer the mean, and the form would fall below zero:
-        // there, more than 37 standard deviations out, it returns Null<Real>(), for the two terms.
-        Real blackValueNearTheForward(
-            Integer sign, Real strike, Real forward, Real stdDev, Real x, const CumulativeNormalDistribution& phi)
+        // with x = log1p((F - K) / K) and a positive standard deviation, F - K the difference taken before the
+        // displacement (#651). Below detail::blackNearForwardStdDev N(d1) - N(d2) is taken from the density at d2
+        // (#633). Above it, F N(d1) - K N(d2) kept a rounding of the forward's size, and N(d1) - N(d2) is taken from
+        // its series around the midpoint c = x / s (#645); where n(c) is 0, N(sign d2) of a put needn't be, as d2 lies
+        // s / 2 nearer the mean, and the form would fall below zero: there, more than 37 standard deviations out, it
+        // returns Null<Real>(), for the two terms.
+        Real blackValueNearTheForward(Integer sign,
+                                      Real strike,
+                                      Real forward,
+                                      Real difference,
+                                      Real stdDev,
+                                      Real x,
+                                      const CumulativeNormalDistribution& phi)
         {
             const Real d1 = x / stdDev + 0.5 * stdDev;
             const Real d2 = d1 - stdDev;
@@ -97,14 +105,14 @@ namespace QuantLib
                 const Real density = phi.derivative(d2);
                 const Real between =
                     density == 0.0 ? 0.0 : stdDev * std::sqrt(strike / forward) * (1.0 + x * x / 24.0) * density;
-                return forward * between + sign * (forward - strike) * phi(sign * d2);
+                return forward * between + sign * difference * phi(sign * d2);
             }
             const Real c = x / stdDev;
             const Real density = phi.derivative(c);
             if (!(density > 0.0))
                 return Null<Real>();
             const Real between = stdDev * density * detail::normalDifferenceSeries(c * c, stdDev * stdDev);
-            return forward * between + sign * (forward - strike) * phi(sign * d2);
+            return forward * between + sign * difference * phi(sign * d2);
         }
     }
 
@@ -121,6 +129,8 @@ namespace QuantLib
         if (stdDev < QL_EPSILON)
             return std::max((forward - strike) * sign, Real(0.0)) * discount;
 
+        // Taken before the displacement, as its sums keep it only to an ulp of the larger one (#651).
+        const Real difference = forward - strike;
         forward = forward + displacement;
         strike = strike + displacement;
 
@@ -133,8 +143,8 @@ namespace QuantLib
         Real result = Null<Real>();
         if (blackNearTheForward(stdDev, strike, forward))
         {
-            const Real value =
-                blackValueNearTheForward(sign, strike, forward, stdDev, std::log1p((forward - strike) / strike), phi);
+            const Real value = blackValueNearTheForward(sign, strike, forward, difference, stdDev,
+                                                        std::log1p(difference / strike), phi);
             if (value != Null<Real>())
                 result = discount * value;
         }
@@ -169,13 +179,14 @@ namespace QuantLib
         if (stdDev == 0.0)
             return sign * std::max(1.0 * boost::math::sign((forward - strike) * sign), 0.0) * discount;
 
+        const Real difference = forward - strike;
         forward = forward + displacement;
         strike = strike + displacement;
 
         if (strike == 0.0)
             return (optionType == Option::Call ? discount : 0.0);
 
-        Real d1 = logForwardOverStrike(forward, strike) / stdDev + 0.5 * stdDev;
+        Real d1 = logForwardOverStrike(forward, strike, difference) / stdDev + 0.5 * stdDev;
         CumulativeNormalDistribution phi;
         return sign * phi(sign * d1) * discount;
     }
@@ -195,15 +206,17 @@ namespace QuantLib
         QL_REQUIRE(discount > 0.0, "discount (" << discount << ") must be positive");
 
         Real stdDev;
+        // Taken before the displacement, as its sums keep it only to an ulp of the larger one (#651).
+        const Real difference = forward - strike;
         forward = forward + displacement;
         strike = strike + displacement;
-        if (strike == forward)
+        if (difference == 0.0)
             // Brenner-Subrahmanyan (1988) and Feinstein (1988) ATM approx.
             stdDev = blackPrice / discount * std::sqrt(2.0 * M_PI) / forward;
         else
         {
             // Corrado and Miller extended moneyness approximation
-            Real moneynessDelta = Integer(optionType) * (forward - strike);
+            Real moneynessDelta = Integer(optionType) * difference;
             Real moneynessDelta_2 = moneynessDelta / 2.0;
             Real temp = blackPrice / discount - moneynessDelta_2;
             Real moneynessDelta_PI = moneynessDelta * moneynessDelta / M_PI;
@@ -247,13 +260,13 @@ namespace QuantLib
 
         Real stdDev;
 
-        forward = forward + displacement;
-        strike = strike + displacement;
+        // blackFormula() and its derivatives take the forward and the strike before the displacement, so that they take
+        // their difference from them, not from their sums (#651).
         blackPrice /= discount;
         blackAtmPrice /= discount;
 
-        Real s0 = M_SQRT2 * M_SQRTPI * blackAtmPrice / forward; // Brenner-Subrahmanyam formula
-        Real priceAtmVol = blackFormula(optionType, strike, forward, s0, 1.0, 0.0);
+        Real s0 = M_SQRT2 * M_SQRTPI * blackAtmPrice / (forward + displacement); // Brenner-Subrahmanyam formula
+        Real priceAtmVol = blackFormula(optionType, strike, forward, s0, 1.0, displacement);
         Real dc = blackPrice - priceAtmVol;
 
         if (close(dc, 0.0))
@@ -262,8 +275,8 @@ namespace QuantLib
         }
         else
         {
-            Real d1 = blackFormulaStdDevDerivative(strike, forward, s0, 1.0, 0.0);
-            Real d2 = blackFormulaStdDevSecondDerivative(strike, forward, s0, 1.0, 0.0);
+            Real d1 = blackFormulaStdDevDerivative(strike, forward, s0, 1.0, displacement);
+            Real d2 = blackFormulaStdDevSecondDerivative(strike, forward, s0, 1.0, displacement);
             Real ds = 0.0;
             Real tmp = d1 * d1 + 2.0 * d2 * dc;
             if (std::fabs(d2) > 1E-10 && tmp >= 0.0)
@@ -288,14 +301,6 @@ namespace QuantLib
                                                  blackAtmPrice, discount, displacement);
     }
 
-    namespace
-    {
-        Real Af(Real x)
-        {
-            return 0.5 * (1.0 + boost::math::sign(x) * std::sqrt(1.0 - std::exp(-M_2_PI * x * x)));
-        }
-    }
-
     Real blackFormulaImpliedStdDevApproximationRS(
         Option::Type type, Real K, Real F, Real marketValue, Real df, Real displacement)
     {
@@ -304,14 +309,17 @@ namespace QuantLib
         QL_REQUIRE(marketValue >= 0.0, "blackPrice (" << marketValue << ") must be non-negative");
         QL_REQUIRE(df > 0.0, "discount (" << df << ") must be positive");
 
+        // y and the other option's value take the forward less the strike before the displacement, which the sums
+        // keep only to an ulp of the larger one; y takes log1p of it within a factor 2, as the probabilities do (#651).
+        const Real difference = F - K;
         F = F + displacement;
         K = K + displacement;
 
         const Real ey = F / K;
-        const Real y = std::log(ey);
+        const Real y = logForwardOverStrike(F, K, difference);
         const Real alpha = marketValue / (K * df);
         // The other option's value by put-call parity, on the same scale.
-        const Real other = (marketValue / df - Integer(type) * (F - K)) / K;
+        const Real other = (marketValue / df - Integer(type) * difference) / K;
 
         // In the formula, R = alpha + other, and R^2 - (ey - 1)^2 is 4 alpha other. In
         // those terms none of its A, B, C or E cancels, however small or large they are.
@@ -349,11 +357,19 @@ namespace QuantLib
         const Real rootPlus = std::sqrt(gamma + std::fabs(y));
         const Real rootMinus = std::sqrt(std::max(gamma - std::fabs(y), 0.0));
 
+        // M0 is the formula's value where the two roots meet, at a standard deviation of sqrt(2 |y|), with N(x) taken
+        // as (1 + sign(x) sqrt(1 - exp(-2 x^2 / pi))) / 2. With r = sqrt(-expm1(-4 |y| / pi)), it is K df / 2 times
+        // |expm1(y)| + r in the money, with r times ey for a call, and times (r - expm1((1 - 4 / pi) |y|)) / (1 + r)
+        // out of it, times ey for a call. In those forms nothing cancels. From N's approximation less 1/2, M0 is 0
+        // below |y| of about 4e-17, which y reaches near the forward with a displacement, and the larger root would be
+        // taken for the smaller (#651); out of the money, ey r - expm1(y) and expm1(y) + r lose digits as |y| grows,
+        // with none left from |y| of about 37.
+        const Real root = std::sqrt(-std::expm1(-2.0 * M_2_PI * std::fabs(y)));
+        const Real outOfTheMoney = (root - std::expm1((1.0 - 2.0 * M_2_PI) * std::fabs(y))) / (1.0 + root);
+
         if (y >= 0.0)
         {
-            const Real M0 =
-                K * df *
-                ((type == Option::Call) ? Real(ey * Af(std::sqrt(2 * y)) - 0.5) : 0.5 - ey * Af(-std::sqrt(2 * y)));
+            const Real M0 = 0.5 * K * df * ((type == Option::Call) ? Real(std::expm1(y) + ey * root) : outOfTheMoney);
 
             if (marketValue <= M0)
                 return 2.0 * y / (rootPlus + rootMinus);
@@ -363,8 +379,7 @@ namespace QuantLib
         else
         {
             const Real M0 =
-                K * df *
-                ((type == Option::Call) ? Real(0.5 * ey - Af(-std::sqrt(-2 * y))) : Af(std::sqrt(-2 * y)) - 0.5 * ey);
+                0.5 * K * df * ((type == Option::Call) ? Real(ey * outOfTheMoney) : Real(root - std::expm1(y)));
 
             if (marketValue <= M0)
                 return -2.0 * y / (rootPlus + rootMinus);
@@ -389,7 +404,8 @@ namespace QuantLib
         : sign_(Integer(optionType)), halfOptionType_(0.5 * Integer(optionType)),
           signedStrike_(Integer(optionType) * (strike + displacement)),
           signedForward_(Integer(optionType) * (forward + displacement)), strike_(strike + displacement),
-          forward_(forward + displacement), undiscountedBlackPrice_(undiscountedBlackPrice)
+          forward_(forward + displacement), difference_(forward - strike),
+          undiscountedBlackPrice_(undiscountedBlackPrice)
         {
             checkParameters(strike, forward, displacement);
             QL_REQUIRE(undiscountedBlackPrice >= 0.0,
@@ -397,8 +413,9 @@ namespace QuantLib
             signedMoneyness_ = Integer(optionType) * std::log((forward + displacement) / (strike + displacement));
             // Near the forward, the value as blackFormula() takes it there: F N(d1) - K N(d2) keeps a rounding of the
             // forward's size, far more than the option is worth, and the root was only as close as that over vega
-            // (#650). Below QL_EPSILON, where blackFormula() takes the intrinsic value, the form from the density.
-            x_ = std::log1p((forward_ - strike_) / strike_);
+            // (#650). Below QL_EPSILON, where blackFormula() takes the intrinsic value, the form from the density. The
+            // forward less the strike is taken before the displacement, as blackFormula() takes it (#651).
+            x_ = std::log1p(difference_ / strike_);
             // A solver takes a bound whose value is close to zero for a root, so from a lower bound of 0 it would stop
             // at any price that's close to zero. A power of two moves the price away from there and leaves every step
             // of the solver as it is. It stops where the forward would overflow, and no price that small is reachable.
@@ -413,9 +430,9 @@ namespace QuantLib
             QL_REQUIRE(stdDev >= 0.0, "stdDev (" << stdDev << ") must be non-negative");
 #endif
             if (stdDev == 0.0)
-                return (std::max(signedForward_ - signedStrike_, Real(0.0)) - undiscountedBlackPrice_) * scale_;
+                return (std::max(sign_ * difference_, Real(0.0)) - undiscountedBlackPrice_) * scale_;
             Real result = blackNearTheForward(stdDev, strike_, forward_) ?
-                              blackValueNearTheForward(sign_, strike_, forward_, stdDev, x_, N_) :
+                              blackValueNearTheForward(sign_, strike_, forward_, difference_, stdDev, x_, N_) :
                               Null<Real>();
             if (result == Null<Real>())
             {
@@ -444,7 +461,7 @@ namespace QuantLib
       private:
         Integer sign_;
         Real halfOptionType_;
-        Real signedStrike_, signedForward_, strike_, forward_;
+        Real signedStrike_, signedForward_, strike_, forward_, difference_;
         Real undiscountedBlackPrice_, signedMoneyness_, x_;
         Real scale_ = 1.0;
         CumulativeNormalDistribution N_;
@@ -507,15 +524,14 @@ namespace QuantLib
             blackPrice = otherOptionPrice;
         }
 
-        strike = strike + displacement;
-        forward = forward + displacement;
-
+        // Both take the forward and the strike before the displacement: the helper so that it takes their difference
+        // from them, not from their sums (#651), and the guess so that it adds the displacement once (#674).
         if (guess == Null<Real>())
             guess =
                 blackFormulaImpliedStdDevApproximation(optionType, strike, forward, blackPrice, discount, displacement);
         else
             QL_REQUIRE(guess >= 0.0, "stdDev guess (" << guess << ") must be non-negative");
-        BlackImpliedStdDevHelper f(optionType, strike, forward, blackPrice / discount);
+        BlackImpliedStdDevHelper f(optionType, strike, forward, blackPrice / discount, displacement);
         NewtonSafe solver;
         solver.setMaxEvaluations(maxIterations);
         Real minSdtDev = 0.0, maxStdDev = 24.0; // 24 = 300% * sqrt(60)
@@ -611,10 +627,14 @@ namespace QuantLib
 
         QL_REQUIRE(blackPrice >= 0.0, "option price (" << blackPrice << ") must be non-negative");
 
+        // The time value takes the forward less the strike before the displacement, and so does Newton's method below:
+        // their sums keep it only to an ulp of the larger one (#651).
+        const Real strikeBefore = strike, forwardBefore = forward;
         strike = strike + displacement;
         forward = forward + displacement;
 
-        const Real timeValue = blackPrice / discount - std::max(Integer(optionType) * (forward - strike), 0.0);
+        const Real timeValue =
+            blackPrice / discount - std::max(Integer(optionType) * (forwardBefore - strikeBefore), 0.0);
         QL_REQUIRE(timeValue >= -roundingOfIntrinsicValue(strike, forward),
                    "option price (" << blackPrice << ") is below its intrinsic value");
         if (timeValue <= 0.0)
@@ -622,8 +642,11 @@ namespace QuantLib
 
         if (guess == Null<Real>())
         {
-            // The strike and the forward already have their displacement.
-            guess = blackFormulaImpliedStdDevApproximationRS(optionType, strike, forward, blackPrice, discount);
+            // On the forward and the strike before the displacement where it's one the approximation takes (#651).
+            guess = displacement >= 0.0 ?
+                        blackFormulaImpliedStdDevApproximationRS(optionType, strikeBefore, forwardBefore, blackPrice,
+                                                                 discount, displacement) :
+                        blackFormulaImpliedStdDevApproximationRS(optionType, strike, forward, blackPrice, discount);
             // Too low to tell from no variance, and the iteration can't start from it.
             if (guess == 0.0)
                 return 0.0;
@@ -648,11 +671,15 @@ namespace QuantLib
         // 2^-46, (1 + w) / 2 times that above 1, where the guess is below 1. From about 1 up the iteration resolves
         // the standard deviation relatively, and below the doubles' spacing there each of the two solvers stops on
         // options where the other can't.
+        // A displacement below 0, which this iteration takes and Newton's method refuses, hands over on the sums.
         if (0.5 * strike <= forward && forward <= 2.0 * strike &&
             (guess < lirsNearForwardGuess ||
              (guess < 1.0 && accuracy < lirsNearForwardAccuracy * std::max(1.0, 0.5 * (1.0 + w)))))
-            return blackFormulaImpliedStdDev(optionType, strike, forward, blackPrice, discount, 0.0, guess, accuracy,
-                                             maxIterations);
+            return displacement >= 0.0 ?
+                       blackFormulaImpliedStdDev(optionType, strikeBefore, forwardBefore, blackPrice, discount,
+                                                 displacement, guess, accuracy, maxIterations) :
+                       blackFormulaImpliedStdDev(optionType, strike, forward, blackPrice, discount, 0.0, guess,
+                                                 accuracy, maxIterations);
 
         Size nIter = 0;
         Real dv, vk, vkp1 = guess;
@@ -699,11 +726,12 @@ namespace QuantLib
         if (stdDev == 0.0)
             return (forward * sign > strike * sign ? 1.0 : 0.0);
 
+        const Real difference = forward - strike;
         forward = forward + displacement;
         strike = strike + displacement;
         if (strike == 0.0)
             return (optionType == Option::Call ? 1.0 : 0.0);
-        Real d2 = logForwardOverStrike(forward, strike) / stdDev - 0.5 * stdDev;
+        Real d2 = logForwardOverStrike(forward, strike, difference) / stdDev - 0.5 * stdDev;
         CumulativeNormalDistribution phi;
         return phi(sign * d2);
     }
@@ -726,11 +754,12 @@ namespace QuantLib
         if (stdDev == 0.0)
             return (forward * sign > strike * sign ? 1.0 : 0.0);
 
+        const Real difference = forward - strike;
         forward = forward + displacement;
         strike = strike + displacement;
         if (strike == 0.0)
             return (optionType == Option::Call ? 1.0 : 0.0);
-        Real d1 = logForwardOverStrike(forward, strike) / stdDev + 0.5 * stdDev;
+        Real d1 = logForwardOverStrike(forward, strike, difference) / stdDev + 0.5 * stdDev;
         CumulativeNormalDistribution phi;
         return phi(sign * d1);
     }
@@ -755,13 +784,14 @@ namespace QuantLib
         QL_REQUIRE(stdDev >= 0.0, "stdDev (" << stdDev << ") must be non-negative");
         QL_REQUIRE(discount > 0.0, "discount (" << discount << ") must be positive");
 
+        const Real difference = forward - strike;
         forward = forward + displacement;
         strike = strike + displacement;
 
         if (stdDev == 0.0 || strike == 0.0)
             return 0.0;
 
-        Real d1 = logForwardOverStrike(forward, strike) / stdDev + .5 * stdDev;
+        Real d1 = logForwardOverStrike(forward, strike, difference) / stdDev + .5 * stdDev;
         return discount * forward * CumulativeNormalDistribution().derivative(d1);
     }
 
@@ -777,13 +807,14 @@ namespace QuantLib
         QL_REQUIRE(stdDev >= 0.0, "stdDev (" << stdDev << ") must be non-negative");
         QL_REQUIRE(discount > 0.0, "discount (" << discount << ") must be positive");
 
+        const Real difference = forward - strike;
         forward = forward + displacement;
         strike = strike + displacement;
 
         if (stdDev == 0.0 || strike == 0.0)
             return 0.0;
 
-        const Real x = logForwardOverStrike(forward, strike);
+        const Real x = logForwardOverStrike(forward, strike, difference);
         Real d1 = x / stdDev + .5 * stdDev;
         Real d1p = -x / (stdDev * stdDev) + .5;
         return discount * forward * NormalDistribution().derivative(d1) * d1p;
