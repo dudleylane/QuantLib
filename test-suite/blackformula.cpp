@@ -1532,6 +1532,64 @@ BOOST_AUTO_TEST_CASE(testStdDevSecondDerivativeWhereTheVarianceUnderflows)
             checkRow(a * s, 0.0, 1.0, s, 1.0e-3);
 }
 
+BOOST_AUTO_TEST_CASE(testChambersSecondOrderStep)
+{
+    BOOST_TEST_MESSAGE("Testing the Chambers-Nawalkha approximation's second-order step...");
+
+    // #653: the approximation's second-order step was (-vega + sqrt(vega^2 + 2 volga dc)) / volga, vega and volga the
+    // first and second derivatives by the standard deviation at its first guess s0, and dc the price less the price at
+    // s0. Near the forward volga is about -vega s0 / 4, and where 2 volga dc was below about 1e-16 of vega^2 the square
+    // root was vega to its last digits, so the step was 0 or an ulp of vega over volga, wherever dc / vega lay: a call
+    // struck two ulps below a forward of 0.23565574091611993, at s = 2.376e-8 with the at-the-money price taken at
+    // 1.3 s, came out 0.764 of s off. #685: vega^2 overflowed from vega of about 1.3e154, from forwards of about
+    // 3.4e154 near the forward, and vega^2 + 2 volga dc was infinite or NaN: an option was refused, came back infinite
+    // or took the first-order step, up to 8.41e-2 of s off on the rows below.
+    //
+    // Strikes up to four ulps either side of three forwards, and u = -2 to 2 standard deviations from them, calls and
+    // puts, at the forwards and strikes as given and multiplied by 2^600, about 4.1e180, with the at-the-money price
+    // taken at 1.3 s, so that s0 is about 1.3 s: against s, within 1e-14 near the forward, where the approximation is
+    // within 6.7e-16, and within 1e-2 at u standard deviations, where its second-order step leaves it up to 5.24e-3
+    // off. A refusal fails its check.
+    const Real discount = 0.97;
+    const auto check = [discount](Option::Type type, Real strike, Real forward, Real s, Real tolerance)
+    {
+        const Real price = blackFormula(type, strike, forward, s, discount);
+        const Real priceAtTheForward = blackFormula(type, forward, forward, 1.3 * s, discount);
+        BOOST_TEST_CONTEXT(type << " struck at " << std::setprecision(17) << strike << " on a forward of " << forward
+                                << ", stdDev " << s)
+        {
+            try
+            {
+                const Real approximation =
+                    blackFormulaImpliedStdDevChambers(type, strike, forward, price, priceAtTheForward, discount);
+                BOOST_CHECK_LE(std::fabs(approximation / s - 1.0), tolerance);
+            }
+            catch (const std::exception& e)
+            {
+                BOOST_ERROR("the approximation refuses: " << e.what());
+            }
+        }
+    };
+    for (Real forward : {0.23565574091611993, 0.6408, 1.0})
+        for (Real factor : {1.0, std::ldexp(1.0, 600)})
+        {
+            const Real f = factor * forward;
+            for (int j = -4; j <= 4; ++j)
+            {
+                Real strike = f;
+                for (int k = 0; k < std::abs(j); ++k)
+                    strike = std::nextafter(strike, j > 0 ? 2.0 * f : 0.0);
+                for (Real s : {8.8e-9, 1.0e-8, 2.376e-8, 2.95e-8, 5.0e-8})
+                    for (Option::Type type : {Option::Call, Option::Put})
+                        check(type, strike, f, s, 1.0e-14);
+            }
+            for (Real u : {-2.0, -1.0, -0.5, 0.5, 1.0, 2.0})
+                for (Real s : {1.0e-13, 1.0e-8, 1.0e-4, 0.01, 0.2})
+                    for (Option::Type type : {Option::Call, Option::Put})
+                        check(type, f * std::exp(u * s), f, s, 1.0e-2);
+        }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()

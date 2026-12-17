@@ -279,9 +279,26 @@ namespace QuantLib
             Real d1 = blackFormulaStdDevDerivative(strike, forward, s0, 1.0, displacement);
             Real d2 = blackFormulaStdDevSecondDerivative(strike, forward, s0, 1.0, displacement);
             Real ds = 0.0;
-            Real tmp = d1 * d1 + 2.0 * d2 * dc;
+            // The second-order step is the root of d1 ds + d2 ds^2 / 2 = dc that goes to dc / d1 as d2 goes to 0, d1
+            // and d2 the first and second derivatives by the standard deviation at s0. As (-d1 + sqrt(d1^2 + 2 d2 dc))
+            // / d2 its numerator is the difference of two numbers that agree to their last digits wherever 2 d2 dc is
+            // small next to d1^2; as 2 dc / (d1 + sqrt(d1^2 + 2 d2 dc)) nothing cancels, since d1 >= 0 (#653). The
+            // root is the same for d1, d2 and dc multiplied by one factor, so where d1^2 + 2 d2 dc overflows, as from
+            // d1 of about 1.3e154 (#685), they are taken in units of the power of two that puts the larger of |d1| and
+            // |dc| in [1, 2).
+            Real a = d1, b = d2, c = dc;
+            Real tmp = a * a + 2.0 * b * c;
+            if (!std::isfinite(tmp))
+            {
+                const Real m = std::fmax(std::fabs(d1), std::fabs(dc));
+                const int e = std::isfinite(m) && m > 0.0 ? std::ilogb(m) : 0;
+                a = std::ldexp(d1, -e);
+                b = std::ldexp(d2, -e);
+                c = std::ldexp(dc, -e);
+                tmp = a * a + 2.0 * b * c;
+            }
             if (std::fabs(d2) > 1E-10 && tmp >= 0.0)
-                ds = (-d1 + std::sqrt(tmp)) / d2; // second order approximation
+                ds = 2.0 * c / (a + std::sqrt(tmp)); // second order approximation
             else if (std::fabs(d1) > 1E-10)
                 ds = dc / d1; // first order approximation
             stdDev = s0 + ds;
