@@ -1473,6 +1473,65 @@ BOOST_AUTO_TEST_CASE(testDisplacedFormulasNearTheForward)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testStdDevSecondDerivativeWhereTheVarianceUnderflows)
+{
+    BOOST_TEST_MESSAGE("Testing blackFormulaStdDevSecondDerivative where s^2 underflows or x / s^2 overflows...");
+
+    // #652: the second derivative by the standard deviation s took d1's derivative as -x / (s s) + 1/2. Below about
+    // 1.6e-162 s s is 0, and at the forward that was 0 / 0; from about 1e-155 at strikes 2 % from the forward, and
+    // from 1.6e-154 at a hundredth of it or a hundred times it, x / s^2 overflowed while the density at d1 was 0, and
+    // 0 times an infinite factor was NaN, as at an infinite s, where d1 is infinite. Where s^2 is subnormal, or 0,
+    // while d1 isn't large, as where a displacement is far larger than the forward less the strike (#651), the value
+    // lost its digits or was infinite. Against D F n(d1) d1 d2 / s in long double on the exact inputs, 0 where the
+    // library's density at d1 is 0 (from an exponent of -690 down): a forward of 1 and strikes from 1e-300 to 100 at
+    // s from 1 down to the least double and at an infinite s; and a strike of 0 beside a displacement of 1, with
+    // forwards of a s for a from -10 to 10 at s from 1e-150 to 1e-308, and from the least double to 1e-312 at s from
+    // 1e-155 to 1e-160, most of them with x / s below s; and at a discount of 1e-3, forwards of a s at standard
+    // deviations of 1e-309 and 1e-310, where the value over D F leaves a double's range but the value doesn't.
+    using LD = long double;
+    const LD invSqrt2Pi = 1.0L / std::sqrt(2.0L * std::acos(-1.0L));
+    const Real least = std::numeric_limits<Real>::denorm_min();
+    // Within 2e-14 relatively, plus 2 least doubles where the value is subnormal: at a = 10 the rounding of x / s
+    // moves the density by up to about 9e-15 of itself.
+    const LD relativeTolerance = 2.0e-14L, absoluteTolerance = 2.0L * least;
+    const auto checkRow = [&](Real forward, Real strike, Real displacement, Real s, Real discount)
+    {
+        const LD fe = LD(forward) + LD(displacement), ke = LD(strike) + LD(displacement);
+        const LD x = std::log1p((LD(forward) - LD(strike)) / ke);
+        const LD d1 = x / s + 0.5L * s, d2 = x / s - 0.5L * s;
+        const LD expected =
+            0.5L * d1 * d1 >= 690.0L ? 0.0L : discount * fe * invSqrt2Pi * std::exp(-0.5L * d1 * d1) * d1 * d2 / s;
+        BOOST_TEST_CONTEXT("forward " << std::setprecision(17) << forward << ", strike " << strike << ", displacement "
+                                      << displacement << ", stdDev " << s << ", discount " << discount)
+        {
+            const Real volga = blackFormulaStdDevSecondDerivative(strike, forward, s, discount, displacement);
+            BOOST_CHECK(std::isfinite(volga));
+            BOOST_CHECK_LE(std::fabs(LD(volga) - expected),
+                           relativeTolerance * std::fabs(expected) + absoluteTolerance);
+        }
+    };
+    // s^2 is normal from 2^-511 up, and 2^-537's square is the least double
+    const Real s511 = std::ldexp(1.0, -511), above511 = std::nextafter(s511, 1.0), below511 = std::nextafter(s511, 0.0);
+    const Real s537 = std::ldexp(1.0, -537), infinity = std::numeric_limits<Real>::infinity();
+    const Real stdDevs[] = {1.0,      1.0e-8,   1.0e-100, 1.0e-150, above511,
+                            s511,     below511, 1.0e-155, 1.0e-160, s537,
+                            1.0e-162, 1.0e-200, 1.0e-300, 3.0e-308, QL_MIN_POSITIVE_REAL,
+                            1.0e-308, 1.0e-310, least,    infinity};
+    for (Real s : stdDevs)
+        for (Real strike :
+             {1.0, std::nextafter(1.0, 0.0), std::nextafter(1.0, 2.0), 0.98, 1.02, 0.5, 2.0, 0.01, 100.0, 1.0e-300})
+            checkRow(1.0, strike, 0.0, s, 0.97);
+    for (Real s : {1.0e-150, 1.0e-155, 1.0e-160, 1.0e-200, 1.0e-300, 3.0e-308, 1.0e-308})
+        for (Real a : {0.5, 1.0, 2.0, 5.0, 10.0, -1.0, -10.0})
+            checkRow(a * s, 0.0, 1.0, s, 0.97);
+    for (Real s : {1.0e-155, 1.0e-157, 1.0e-158, 1.0e-160})
+        for (Real forward : {least, 1.0e-320, 1.0e-315, 1.0e-312})
+            checkRow(forward, 0.0, 1.0, s, 0.97);
+    for (Real s : {1.0e-309, 1.0e-310})
+        for (Real a : {1.0, 2.0, -1.0})
+            checkRow(a * s, 0.0, 1.0, s, 1.0e-3);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()

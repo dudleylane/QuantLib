@@ -36,6 +36,7 @@
 #include <boost/math/special_functions/fpclassify.hpp>
 #include <boost/math/special_functions/sign.hpp>
 #include <algorithm>
+#include <cmath>
 
 namespace
 {
@@ -816,8 +817,25 @@ namespace QuantLib
 
         const Real x = logForwardOverStrike(forward, strike, difference);
         Real d1 = x / stdDev + .5 * stdDev;
-        Real d1p = -x / (stdDev * stdDev) + .5;
-        return discount * forward * NormalDistribution().derivative(d1) * d1p;
+        const Real variance = stdDev * stdDev;
+        Real d1p = -x / variance + .5;
+        if (variance >= QL_MIN_POSITIVE_REAL && std::isfinite(d1) && std::isfinite(d1p))
+            return discount * forward * NormalDistribution().derivative(d1) * d1p;
+
+        // Below a standard deviation of 2^-511 s^2 is no longer a normal double, and below about 3e-153 x / s^2 can
+        // overflow, as d1 does at an infinite standard deviation: the form above then loses its digits, or is infinite
+        // or NaN. The value is D F (g / 2 - g b) with g = -d1 n(d1) and b = x / s^2, taken as 0 where the library's
+        // density at d1 is 0. Elsewhere b is taken as (x / s) / s, which overflows only below a standard deviation of
+        // about 2e-307, and there the value as D F g / 2 - (D F g (x / s)) / s, which leaves a double's range only
+        // where the value does. g b taken as (g (x / s)) / s throughout would lose digits where x / s is below s, as
+        // g (x / s) is then subnormal (#652).
+        const Real density = NormalDistribution()(d1);
+        if (density == 0.0)
+            return 0.0;
+        const Real g = -d1 * density, a = x / stdDev, b = a / stdDev;
+        if (std::isfinite(b))
+            return discount * forward * (.5 * g - g * b);
+        return discount * forward * (.5 * g) - discount * forward * (g * a) / stdDev;
     }
 
     Real blackFormulaStdDevSecondDerivative(
