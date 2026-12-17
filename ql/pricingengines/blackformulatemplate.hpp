@@ -36,7 +36,8 @@
     establishes the pattern.
 
     Math operators on `T` must satisfy ADL with `std::log`, `std::log1p`,
-    `std::exp`, `std::sqrt`, `std::erfc`, and the standard arithmetic.
+    `std::exp`, `std::sqrt`, `std::erfc`, `std::acos`, and the standard
+    arithmetic.
     CoDi-Pack's RealReverse satisfies these via its ADL overloads in the
     codi:: namespace.
 */
@@ -132,13 +133,17 @@ namespace QuantLib
                                          "(forward="
                                              << forward << ", displacement=" << displacement << ")");
 
+        using std::acos;
         using std::erfc;
         using std::exp;
         using std::log;
         using std::log1p;
         using std::sqrt;
         const Real sign = Integer(optionType);
-        const Real invSqrt2 = 0.7071067811865475;
+        // 1/sqrt(2) and 1/sqrt(pi) in T, so that a wider T keeps its own precision in the tails; for a T whose values
+        // are doubles they are the doubles the branches below took before, 0.7071067811865475 and M_1_SQRTPI (#658).
+        const T invSqrt2 = T(1.0) / sqrt(T(2.0));
+        const T invSqrtPi = T(1.0) / sqrt(acos(T(-1.0)));
 
         if (stddev < T(detail::blackNearForwardStdDev))
         {
@@ -157,7 +162,7 @@ namespace QuantLib
             }
             else
             {
-                density = exp(-0.5 * d2 * d2) * (invSqrt2 * M_1_SQRTPI);
+                density = exp(-0.5 * d2 * d2) * (invSqrt2 * invSqrtPi);
                 nsd2 = 0.5 * erfc(-sign * d2 * invSqrt2);
             }
             T between = T(0.0);
@@ -187,7 +192,7 @@ namespace QuantLib
             }
             else
             {
-                density = exp(-0.5 * c * c) * (invSqrt2 * M_1_SQRTPI);
+                density = exp(-0.5 * c * c) * (invSqrt2 * invSqrtPi);
                 nsd2 = 0.5 * erfc(-sign * d2 * invSqrt2);
             }
             if (density != T(0.0))

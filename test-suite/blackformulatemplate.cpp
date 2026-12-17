@@ -17,6 +17,7 @@
 #include <ql/math/aad.hpp>
 #include <ql/pricingengines/blackformula.hpp>
 #include <ql/pricingengines/blackformulatemplate.hpp>
+#include <boost/multiprecision/cpp_bin_float.hpp>
 
 using namespace QuantLib;
 using namespace boost::unit_test_framework;
@@ -189,6 +190,70 @@ BOOST_AUTO_TEST_CASE(testNearTheForwardMatchesBlackFormula)
                     }
                 }
             }
+}
+
+BOOST_AUTO_TEST_CASE(testWiderTypesKeepTheirPrecisionInTheTails)
+{
+    BOOST_TEST_MESSAGE("blackFormulaT on a wider type keeps its precision "
+                       "in the tails...");
+
+    // #658: the branch for T other than Real took 1/sqrt(2) and 1/sqrt(pi) as doubles, so a wider T was no closer
+    // than a double in the tails: up to 4.7e-13 relatively on these rows, as the terms near the forward move by about
+    // c^2 times the constants' rounding, c = x / s, and the value out of the money is about c^2 times smaller than
+    // them. Options out of the money at 4 and 8 standard deviations, in each of the template's three forms, against
+    // Black's formula in 45 digits on the same doubles: within 1e-30 where the form is exact to T's precision, and
+    // within 1e-15 near the forward, where #633's form below 2^-26 leaves out s^2 / 12 of N(d1) - N(d2), and #645's
+    // series from there its seventh term, each below a double's rounding (#687).
+    using R50 = boost::multiprecision::cpp_bin_float_50;
+    struct Row
+    {
+        Real stdDev;
+        int m;
+        Real strike;
+        const char* value;
+        Real tolerance;
+    };
+    const Row rows[] = {
+        {0x1p-27, -8, 99.9999940395357, "5.45662175554393414607791362298073775787355441e-23", 1.0e-15},
+        {0x1p-27, -4, 99.9999970197678, "5.16392328061925279781822544699013589864020309e-12", 1.0e-15},
+        {0x1p-27, 4, 100.00000298023228, "5.16392354365945157433252887815730614273260223e-12", 1.0e-15},
+        {0x1p-27, 8, 100.00000596046465, "5.45662293831408983501835852230852876563305543e-23", 1.0e-15},
+        {1e-06, -8, 99.9992000032, "7.32372525106178588600131043479650227110311643e-21", 1.0e-30},
+        {1e-06, -4, 99.9996000008, "6.9308868182796250355407062068003657864085973e-10", 1.0e-30},
+        {1e-06, 4, 100.0004000008, "6.93091454184167083589092522164940604552135629e-10", 1.0e-30},
+        {1e-06, 8, 100.00080000320001, "7.32378383220326498639881427260538762781765085e-21", 1.0e-30},
+        {0.0001, -8, 99.92003199146838, "7.32082561472871290187159025250603299888632876e-19", 1.0e-30},
+        {0.0001, -4, 99.96000799893345, "6.92951463005163615974574324790211244865137446e-8", 1.0e-30},
+        {0.0001, 4, 100.04000800106678, "6.93228699028873338156971573958319962269480521e-8", 1.0e-30},
+        {0.0001, 8, 100.08003200853504, "7.32668461847198204454315526489531338287031211e-19", 1.0e-30},
+        {0.01, -8, 92.31163463866358, "7.0365005468540500203931712374438222148393201e-17", 1.0e-15},
+        {0.01, -4, 96.07894391523232, "6.79358237520645274326958342628555742356921044e-6", 1.0e-30},
+        {0.01, 4, 104.08107741923882, "7.07083373147853884405253493684906643471705609e-6", 1.0e-30},
+        {0.01, 8, 108.32870676749586, "7.62255004409464151619114993004401407954718512e-17", 1.0e-15},
+        {0.05, -8, 67.03200460356393, "2.99718126136309910969134670837456200010606469e-16", 1.0e-15},
+        {0.05, -4, 81.87307530779819, "3.13477758074096374670215312867260138264919642e-5", 1.0e-15},
+        {0.05, 4, 122.14027581601698, "3.82882598333567208718338023486184450745125649e-5", 1.0e-15},
+        {0.05, 8, 149.18246976412703, "4.47126902900903256525216501305155507998036536e-16", 1.0e-15},
+        {0.1, -8, 44.932896411722155, "4.90330004626304476196443859951225942624904941e-16", 1.0e-30},
+        {0.1, -4, 67.03200460356393, "5.66809059169784782877540308534630638432742579e-5", 1.0e-15},
+        {0.1, 4, 149.18246976412703, "8.45579753316294326074117931173689167515469456e-5", 1.0e-15},
+        {0.1, 8, 222.55409284924679, "1.09124949376374077605824811315726835836613007e-15", 1.0e-30},
+        {0.2, -8, 20.189651799465537, "6.54965044589059933215674573280868914693329682e-16", 1.0e-30},
+        {0.2, -4, 44.932896411722155, "9.24966317026970104124015702271301916249892066e-5", 1.0e-30},
+        {0.2, 4, 222.55409284924679, "2.05855039602046093699000852557525583829999834e-4", 1.0e-30},
+        {0.2, 8, 495.3032424395115, "3.24406310269502531434628518007897256943968801e-15", 1.0e-30},
+    };
+    const Real forward = 100.0, discount = 0.97;
+    for (const Row& row : rows)
+    {
+        const Option::Type type = row.m > 0 ? Option::Call : Option::Put;
+        const R50 value = blackFormulaT<R50>(type, row.strike, R50(forward), R50(row.stdDev), R50(discount));
+        const Real error = static_cast<Real>(abs(value / R50(row.value) - 1));
+        BOOST_TEST_CONTEXT(type << ", stdDev " << row.stdDev << ", strike at " << row.m << " standard deviations")
+        {
+            BOOST_CHECK_SMALL(error, row.tolerance);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(testPutCallParityWithDisplacement)
