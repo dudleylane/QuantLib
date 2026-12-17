@@ -25,6 +25,7 @@
 #include "utilities.hpp"
 #include <ql/pricingengines/blackcalculator.hpp>
 #include <ql/pricingengines/blackformula.hpp>
+#include <ql/pricingengines/blackformulatemplate.hpp>
 #include <cmath>
 #include <iomanip>
 
@@ -694,7 +695,7 @@ BOOST_AUTO_TEST_CASE(testImpliedStdDevApproximationRSAgainstItsFormula)
         {Option::Call, 1, 1, 3.9894228040143267e-61, 1, 0, 9.9999999999999997e-61},
         {Option::Put, 1, 1, 1.9947114020071634e-61, 0.5, 0, 9.9999999999999997e-61},
         {Option::Call, 1, 1, 3.9894228040143273e-71, 1, 0, 1.0000000000000002e-70},
-        // The strike very far from the forward.
+        // The strike very far from the forward, out of the money on either side of where the two roots meet.
         {Option::Put, 2.0611536224385579e-09, 1, 7.7816898215502792e-117, 1, 0, 0.9924524989068878},
         {Option::Call, 485165195.40979028, 1, 3.7754050628908155e-108, 1, 0, 0.9924524989068878},
         {Option::Call, 10686474581524.463, 1, 2.2528111029279398e-160, 1, 0, 1.2197974543496031},
@@ -703,6 +704,9 @@ BOOST_AUTO_TEST_CASE(testImpliedStdDevApproximationRSAgainstItsFormula)
         {Option::Put, 3.7200759760208361e-44, 1, 1.2806657287815413e-161, 1, 0, 4.3944003680537742},
         {Option::Put, 1.3838965267367376e-87, 1, 7.0319292613061161e-100, 1, 0, 14.527690442609073},
         {Option::Put, 9.9295903962649796e-153, 1, 2.7757353114609385e-173, 1, 0, 19.292964757078},
+        {Option::Call, 2.3538526683702e+17, 1, 3.8617922935994517e-12, 1, 0, 4.6602018076798144},
+        {Option::Call, 2.6881171418161356e+43, 1, 5.5071508206241165e-27, 1, 0, 7.4781546572003554},
+        {Option::Put, 4.2483542552915889e-18, 1, 3.2836083170394222e-18, 1, 0, 9.7206862368874045},
     };
     // Where the two branches meet, gamma - |y| is nearly 0, so gamma's rounding shows through its square root.
     const Case atTheSwitch[] = {
@@ -1121,10 +1125,11 @@ BOOST_AUTO_TEST_CASE(testProbabilitiesAndDerivativesNearTheForward)
     // up to 0.150 at s = QL_EPSILON. Each of the five against Black's formula in long double on the same doubles, with
     // x from log1p((F - K) / K) where F and K lie within a factor 2 of each other, as BlackCalculator takes it since
     // #639, and from log(F / K) further out: strikes at forwards of 1, 1.5, 1.9, 100, 150 and 1e4 and up to 42 ulps
-    // either side, at s from QL_EPSILON to 1e-7; displaced forwards and strikes, against the formula on their sums,
-    // which round for two of them; and forwards and strikes further apart, at s of 0.2 to 10, where a strike of 1e10
-    // times the forward would carry the rounding of (F - K) / K, near -1, into log1p's x. The probabilities and the
-    // forward delta also against BlackCalculator's on the same sums.
+    // either side, at s from QL_EPSILON to 1e-7; displaced forwards and strikes, against the formula on their exact
+    // sums, with F - K the inputs' own (#651), where two of them round as doubles; and forwards and strikes further
+    // apart, at s of 0.2 to 10, where a strike of 1e10 times the forward would carry the rounding of (F - K) / K, near
+    // -1, into log1p's x. The probabilities and the forward delta also against BlackCalculator's, which takes the sums
+    // as doubles, where they're exact.
     using LD = long double;
     const LD invSqrt2 = std::sqrt(0.5L), invSqrt2Pi = 1.0L / std::sqrt(2.0L * std::acos(-1.0L));
     // N on the tail's side, where erfc's argument is positive
@@ -1137,16 +1142,18 @@ BOOST_AUTO_TEST_CASE(testProbabilitiesAndDerivativesNearTheForward)
     const auto checkRow = [&](Real forward, Real strike, Real displacement, Real s)
     {
         const Real f = forward + displacement, k = strike + displacement;
-        // Within a factor 2 f - k is exact, in long double as in double.
-        const LD x = 0.5L * k <= f && f <= 2.0L * k ? std::log1p((LD(f) - LD(k)) / LD(k)) : std::log(LD(f) / LD(k));
-        const LD d1 = x / s + 0.5L * s, d2 = x / s - 0.5L * s, scale = discount * LD(f) * invSqrt2Pi;
+        // The sums are exact in long double on these rows, and so is F - K, within the factor 2 that the doubles'
+        // sums decide.
+        const LD fe = LD(forward) + LD(displacement), ke = LD(strike) + LD(displacement);
+        const LD x = 0.5 * k <= f && f <= 2.0 * k ? std::log1p((LD(forward) - LD(strike)) / ke) : std::log(fe / ke);
+        const LD d1 = x / s + 0.5L * s, d2 = x / s - 0.5L * s, scale = discount * fe * invSqrt2Pi;
         BOOST_TEST_CONTEXT("forward " << std::setprecision(17) << forward << ", strike " << strike << ", displacement "
                                       << displacement << ", stdDev " << s)
         {
             const Real vega = blackFormulaStdDevDerivative(strike, forward, s, discount, displacement);
             const Real volga = blackFormulaStdDevSecondDerivative(strike, forward, s, discount, displacement);
-            BOOST_CHECK_SMALL(Real((vega - discount * f * n(d1)) / scale), tolerance);
-            BOOST_CHECK_SMALL(Real((volga + discount * f * d1 * n(d1) * (0.5L - x / (LD(s) * s))) / (scale / s)),
+            BOOST_CHECK_SMALL(Real((vega - discount * fe * n(d1)) / scale), tolerance);
+            BOOST_CHECK_SMALL(Real((volga + discount * fe * d1 * n(d1) * (0.5L - x / (LD(s) * s))) / (scale / s)),
                               tolerance);
             for (Option::Type type : {Option::Call, Option::Put})
             {
@@ -1159,10 +1166,13 @@ BOOST_AUTO_TEST_CASE(testProbabilitiesAndDerivativesNearTheForward)
                     BOOST_CHECK_SMALL(Real(cash - N(w * d2)), tolerance);
                     BOOST_CHECK_SMALL(Real(asset - N(w * d1)), tolerance);
                     BOOST_CHECK_SMALL(Real(delta / discount - w * N(w * d1)), tolerance);
-                    const BlackCalculator calculator(type, k, f, s, discount);
-                    BOOST_CHECK_SMALL(cash - calculator.itmCashProbability(), tolerance);
-                    BOOST_CHECK_SMALL(asset - calculator.itmAssetProbability(), tolerance);
-                    BOOST_CHECK_SMALL((delta - calculator.deltaForward()) / discount, tolerance);
+                    if (LD(f) == fe && LD(k) == ke)
+                    {
+                        const BlackCalculator calculator(type, k, f, s, discount);
+                        BOOST_CHECK_SMALL(cash - calculator.itmCashProbability(), tolerance);
+                        BOOST_CHECK_SMALL(asset - calculator.itmAssetProbability(), tolerance);
+                        BOOST_CHECK_SMALL((delta - calculator.deltaForward()) / discount, tolerance);
+                    }
                 }
             }
         }
@@ -1329,6 +1339,138 @@ BOOST_AUTO_TEST_CASE(testImpliedStdDevNearTheForward)
         }
     }
     BOOST_CHECK_EQUAL(blackFormulaImpliedStdDev(Option::Call, 1.1, 1.0, 0.0, 1.0, 0.0, Null<Real>(), 1.0e-30), 0.0);
+}
+
+BOOST_AUTO_TEST_CASE(testDisplacedFormulasNearTheForward)
+{
+    BOOST_TEST_MESSAGE("Testing Black's formulas with a displacement near the forward...");
+
+    // #651: the functions that take a displacement D added it to the forward and the strike and took F - K from the
+    // sums, which keep it only to an ulp of the larger one: where D is large next to F, many ulps of F, 64 at F = 0.03
+    // and D = 1. #641's case checks the probabilities and the derivatives by s on these rows. Here, against Black's
+    // formula in long double on the exact sums, x = log1p((F - K) / (K + D)) from the inputs' own difference:
+    // blackFormula's value and blackFormulaT's, within 1e-13 of the time value at the forward; Newton's and LiRS's
+    // implied standard deviations from that value, within twice the accuracy asked of them, 1e-9 s, out of the money or
+    // at the forward, and in the money where the time value is more than a millionth of the price; and out of the money
+    // or at the forward, where |c| = |x| / s is at most 1/32, the three approximations, within 1e-7 + s^2 / 12, 5e-5
+    // and 1e-12 + s^2 / 12 of s, above each one's own error. Forwards of 0.03 with D = 1 and 0.001 with D = 0.02, whose
+    // sums round, and -0.005 with D = 0.01, whose sums are exact; strikes at the forward and 1, 2, 20 and 42 ulps
+    // either side; s from QL_EPSILON to 0.01; a discount of 0.97.
+    using LD = long double;
+    const LD invSqrt2 = std::sqrt(0.5L), invSqrt2Pi = 1.0L / std::sqrt(2.0L * std::acos(-1.0L));
+    const auto N = [&](LD d) { return 0.5L * std::erfc(-d * invSqrt2); };
+    const auto n = [&](LD d) { return invSqrt2Pi * std::exp(-0.5L * d * d); };
+    const Real discount = 0.97;
+    const auto ulpsAway = [](Real x, int ulps)
+    {
+        for (int i = 0; i < std::abs(ulps); ++i)
+            x = std::nextafter(x, ulps > 0 ? QL_MAX_REAL : -QL_MAX_REAL);
+        return x;
+    };
+    for (Real s : {QL_EPSILON, 1.0e-15, 1.0e-14, 1.0e-12, 1.0e-10, 1.0e-8, 0x1p-26, 1.0e-4, 1.0e-2})
+    {
+        for (auto [forward, displacement] : {std::pair{0.03, 1.0}, {0.001, 0.02}, {-0.005, 0.01}})
+        {
+            for (int j : {-42, -20, -2, -1, 0, 1, 2, 20, 42})
+            {
+                const Real strike = ulpsAway(forward, j);
+                // The sums and the difference are exact in long double on these rows.
+                const LD fe = LD(forward) + LD(displacement), ke = LD(strike) + LD(displacement);
+                const LD x = std::log1p((LD(forward) - LD(strike)) / ke), c = x / s, s2 = LD(s) * s;
+                // N(d1) - N(d2) from its series around their midpoint c, to s^4: up to 0.01 on these rows the next
+                // term is below 1e-16 of it.
+                const LD between =
+                    s * n(c) *
+                    (1.0L + s2 / 24.0L * (c * c - 1.0L) + s2 * s2 / 1920.0L * (c * c * c * c - 6.0L * c * c + 3.0L));
+                // the time value at the forward, the unit of the values' errors
+                const LD unit = discount * fe * s * invSqrt2Pi;
+                for (Option::Type type : {Option::Call, Option::Put})
+                {
+                    const Integer w = Integer(type);
+                    const LD value = discount * (fe * between + w * (LD(forward) - LD(strike)) * N(w * (c - 0.5L * s)));
+                    BOOST_TEST_CONTEXT(type << ", forward " << std::setprecision(17) << forward << ", strike " << strike
+                                            << ", displacement " << displacement << ", stdDev " << s)
+                    {
+                        BOOST_CHECK_SMALL(
+                            Real((blackFormula(type, strike, forward, s, discount, displacement) - value) / unit),
+                            1.0e-13);
+                        BOOST_CHECK_SMALL(
+                            Real((blackFormulaT<Real>(type, strike, forward, s, discount, displacement) - value) /
+                                 unit),
+                            1.0e-13);
+                        // the solvers on the option out of the money or at the forward, and in the money where the
+                        // time value is more than a millionth of the price, which then fixes s to well within their
+                        // accuracy: deeper in, the price's rounding can be all of it
+                        const bool outOfTheMoney = w * (forward - strike) <= 0.0;
+                        if (outOfTheMoney || value - discount * w * (LD(forward) - LD(strike)) > 1.0e-6L * value)
+                        {
+                            const Real price = Real(value);
+                            BOOST_CHECK_SMALL(blackFormulaImpliedStdDev(type, strike, forward, price, discount,
+                                                                        displacement, Null<Real>(), 1.0e-9 * s) /
+                                                      s -
+                                                  1.0,
+                                              2.0e-9);
+                            BOOST_CHECK_SMALL(blackFormulaImpliedStdDevLiRS(type, strike, forward, price, discount,
+                                                                            displacement, Null<Real>(), 1.0,
+                                                                            1.0e-9 * s) /
+                                                      s -
+                                                  1.0,
+                                              2.0e-9);
+                            if (outOfTheMoney && std::fabs(c) <= 1.0L / 32.0L)
+                            {
+                                const Real atTheForward =
+                                    Real(discount * fe * s * invSqrt2Pi * (1.0L - s2 / 24.0L + s2 * s2 / 640.0L));
+                                BOOST_CHECK_SMALL(blackFormulaImpliedStdDevApproximation(type, strike, forward, price,
+                                                                                         discount, displacement) /
+                                                          s -
+                                                      1.0,
+                                                  1.0e-7 + s * s / 12.0);
+                                BOOST_CHECK_SMALL(blackFormulaImpliedStdDevApproximationRS(type, strike, forward, price,
+                                                                                           discount, displacement) /
+                                                          s -
+                                                      1.0,
+                                                  5.0e-5);
+                                BOOST_CHECK_SMALL(blackFormulaImpliedStdDevChambers(type, strike, forward, price,
+                                                                                    atTheForward, discount,
+                                                                                    displacement) /
+                                                          s -
+                                                      1.0,
+                                                  1.0e-12 + s * s / 12.0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The default guess is the approximation's on the same inputs and displacement, which it took a second time
+    // (#674): from it and from that guess given explicitly, the solve is the same to the bit.
+    for (Real forward : {0.001, 0.03, 1.0})
+    {
+        for (Real displacement : {0.02, 1.0, 5.0})
+        {
+            for (Real m : {0.8, 1.0, 1.25})
+            {
+                for (Real s : {0.01, 0.2, 1.0})
+                {
+                    // the strike at m times the forward's sum, and the option out of the money or at the forward
+                    const Real strike = (forward + displacement) * m - displacement;
+                    const Option::Type type = strike >= forward ? Option::Call : Option::Put;
+                    const Real price = blackFormula(type, strike, forward, s, discount, displacement);
+                    const Real guess =
+                        blackFormulaImpliedStdDevApproximation(type, strike, forward, price, discount, displacement);
+                    BOOST_TEST_CONTEXT(type << ", forward " << forward << ", strike " << std::setprecision(17) << strike
+                                            << ", displacement " << displacement << ", stdDev " << s)
+                    {
+                        BOOST_CHECK_EQUAL(
+                            blackFormulaImpliedStdDev(type, strike, forward, price, discount, displacement),
+                            blackFormulaImpliedStdDev(type, strike, forward, price, discount, displacement, guess));
+                    }
+                }
+            }
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
