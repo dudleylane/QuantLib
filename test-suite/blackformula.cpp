@@ -651,6 +651,54 @@ BOOST_AUTO_TEST_CASE(testBachelierImpliedVolFarOutOfTheMoney)
                           ExpectedErrorMessage("negative time value"));
 }
 
+BOOST_AUTO_TEST_CASE(testImpliedStdDevApproximationWhereItsSquaresOverflow)
+{
+    BOOST_TEST_MESSAGE("Testing Corrado and Miller's implied-standard-deviation approximation where its squares "
+                       "overflow...");
+
+    // The approximation is the same for the price, the forward, the strike and the displacement multiplied by one
+    // factor, and powers of two multiply exactly. It squares w (F - K) and the price less half of it, and from about
+    // 1.34e154 the squares overflowed (#696): where both did, the approximation was NaN, and refused, without a fused
+    // multiply-add, and with one took its root as 0, as where only the first did, 0.94 for 1.56 where the price is
+    // comparable to |F - K|; where only the second did, as beside a displacement far above |F - K|, it was infinite.
+    struct Case
+    {
+        Option::Type type;
+        Real strike, forward, price, discount, displacement;
+    };
+    const Case cases[] = {
+        // the root taken as 0 by the formula itself
+        {Option::Call, 3.0, 1.0, 0.1, 1.0, 0.0},
+        {Option::Call, 4.0, 1.0, 1.0e-10, 1.0, 0.0},
+        // a root above 0, out of the money, in the money, discounted and beside a displacement
+        {Option::Call, 3.0, 1.0, 0.5, 1.0, 0.0},
+        {Option::Put, 1.0, 3.0, 0.5, 1.0, 0.0},
+        {Option::Call, 1.0, 3.0, 2.5, 1.0, 0.0},
+        {Option::Call, 3.0, 1.0, 0.485, 0.97, 0.0},
+        {Option::Call, 3.0, 1.0, 0.5, 1.0, 1.0},
+        // near the forward beside a displacement, where only the second square overflows
+        {Option::Call, std::ldexp(1.0, -599), std::ldexp(1.0, -600), 0.5, 1.0, 1.0},
+    };
+    for (const Case& c : cases)
+    {
+        const Real expected =
+            blackFormulaImpliedStdDevApproximation(c.type, c.strike, c.forward, c.price, c.discount, c.displacement);
+        for (int k : {300, 511, 512, 600, 800, 1000})
+        {
+            BOOST_TEST_CONTEXT(c.type << " struck at " << c.strike << " on a forward of " << c.forward << ", worth "
+                                      << c.price << ", displacement " << c.displacement << ", times 2^" << k)
+            {
+                const Real u = std::ldexp(1.0, k);
+                Real value = Null<Real>();
+                BOOST_CHECK_NO_THROW(value = blackFormulaImpliedStdDevApproximation(c.type, u * c.strike, u * c.forward,
+                                                                                    u * c.price, c.discount,
+                                                                                    u * c.displacement));
+                BOOST_CHECK_LE(std::fabs(value / expected - 1.0), 4 * QL_EPSILON);
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testImpliedStdDevApproximationRSAgainstItsFormula)
 {
     BOOST_TEST_MESSAGE("Testing the RS implied-standard-deviation approximation against its formula...");
