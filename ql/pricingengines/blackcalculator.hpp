@@ -126,6 +126,9 @@ namespace QuantLib
         // N(d1) - N(d2) for plain and gap payoffs, which value() takes from QL_EPSILON up to detail::blackSeriesStdDev:
         // from the density to 2^-26 (#633) and its series within a factor 2 from there (#645); Null<Real>() elsewhere.
         Real cumBetween_;
+        // Out of the money, the undiscounted value of the plain option struck at strike_, for plain and gap payoffs,
+        // from detail::blackValueOutOfTheMoney() (#660, #669); Null<Real>() elsewhere.
+        Real outOfTheMoney_;
     };
 
     // inline

@@ -145,6 +145,24 @@ namespace QuantLib
         const T invSqrt2 = T(1.0) / sqrt(T(2.0));
         const T invSqrtPi = T(1.0) / sqrt(acos(T(-1.0)));
 
+        // Out of the money, for Real as in blackFormula(): from 2 standard deviations to the strike the two terms below
+        // are about z / s times the value, and where only one of them lies past the cut, the other was the value (#660,
+        // #669). Another T keeps the two terms: a wider one keeps their rounding to its own precision, finer than the
+        // series of blackFormula()'s form, which stops at a double's.
+        if constexpr (std::is_same_v<T, Real>)
+        {
+            const Real lower = forward_adj < strike_adj ? forward_adj : strike_adj;
+            if (sign * difference < 0.0 && (std::fabs(difference) >= 1.75 * stddev * lower || stddev >= 64.0))
+            {
+                const Real x = 0.5 * strike_adj <= forward_adj && forward_adj <= 2.0 * strike_adj ?
+                                   std::log1p(difference / strike_adj) :
+                                   std::log(forward_adj / strike_adj);
+                const Real value = detail::blackValueOutOfTheMoney(lower, x, stddev);
+                if (value != Null<Real>())
+                    return discount * value;
+            }
+        }
+
         if (stddev < T(detail::blackNearForwardStdDev))
         {
             // As in blackFormula(): F (N(d1) - N(d2)) + sign (F - K) N(sign d2),

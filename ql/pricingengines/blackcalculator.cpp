@@ -89,6 +89,7 @@ namespace QuantLib
         // kept only the rounding of N(d1) and N(d2) near 1, and far out of the money it priced below zero (#561).
         const bool put = p->optionType() == Option::Put;
         cumBetween_ = Null<Real>();
+        outOfTheMoney_ = Null<Real>();
         if (stdDev_ >= QL_EPSILON)
         {
             if (zeroStrike(strike_))
@@ -119,6 +120,14 @@ namespace QuantLib
                 cum_d2_ = f(put ? -d2_ : d2_);
                 n_d1_ = f.derivative(d1_);
                 n_d2_ = f.derivative(d2_);
+                // Out of the money, from 2 standard deviations to the strike, F N(d1) - K N(d2) is the difference of
+                // two terms about z / s times the value, and where only one of them lies past the cut, the other was
+                // the value (#660, #669). Below a standard deviation of 64 both of the function's forms need
+                // |x| >= 2 s: with a margin for the roundings, the test leaves the call out nearer the forward, and
+                // changes no value.
+                if ((put ? forward_ > strike_ : forward_ < strike_) &&
+                    (std::fabs(x) >= 1.75 * stdDev_ || stdDev_ >= 64.0))
+                    outOfTheMoney_ = detail::blackValueOutOfTheMoney(std::min(forward_, strike_), x, stdDev_);
                 // N(d1) - N(d2) is n(x / s) times the integral of exp(-x t / s - t^2 / 2) over [-s / 2, s / 2].  Below
                 // detail::blackNearForwardStdDev exp(-t^2 / 2) is 1 to within s^2 / 8 <= QL_EPSILON / 8, which leaves
                 // s n(x / s) sinh(x / 2) / (x / 2), and n(x / s) is n(d2) sqrt(K / F) to the same order.  Where n(d2)
@@ -137,6 +146,28 @@ namespace QuantLib
                     const Real density = f.derivative(c);
                     if (density > 0.0)
                         cumBetween_ = stdDev_ * density * detail::normalDifferenceSeries(c * c, variance_);
+                }
+                // Where the far argument lies past the cut and the near one doesn't, which happens only out of the
+                // money, the cut took the far probability and density as 0, and the outputs that read them were off;
+                // a put's rho was right only as its value was off by the same term (#669). F n(d1) = K n(d2) gives
+                // the far density, and the far probability is that times the Mills ratio at the far argument, from
+                // Laplace's continued fraction, as detail::blackValueOutOfTheMoney() takes it.
+                if (put ? (cum_d1_ == 0.0 && n_d2_ > 0.0) : (cum_d2_ == 0.0 && n_d1_ > 0.0))
+                {
+                    const Real far = put ? d1_ : -d2_;
+                    Real ratio = 0.0;
+                    for (int m = 24; m >= 1; --m)
+                        ratio = Real(m) / (far + ratio);
+                    if (put)
+                    {
+                        n_d1_ = n_d2_ * (strike_ / forward_);
+                        cum_d1_ = n_d2_ / (far + ratio) * (strike_ / forward_);
+                    }
+                    else
+                    {
+                        n_d2_ = n_d1_ * (forward_ / strike_);
+                        cum_d2_ = n_d1_ / (far + ratio) * (forward_ / strike_);
+                    }
                 }
             }
         }
@@ -220,7 +251,7 @@ namespace QuantLib
 
     void BlackCalculator::Calculator::visit(CashOrNothingPayoff& payoff)
     {
-        black_.cumBetween_ = Null<Real>();
+        black_.cumBetween_ = black_.outOfTheMoney_ = Null<Real>();
         black_.alpha_ = black_.DalphaDd1_ = 0.0;
         black_.x_ = payoff.cashPayoff();
         black_.DxDstrike_ = 0.0;
@@ -243,7 +274,7 @@ namespace QuantLib
 
     void BlackCalculator::Calculator::visit(AssetOrNothingPayoff& payoff)
     {
-        black_.cumBetween_ = Null<Real>();
+        black_.cumBetween_ = black_.outOfTheMoney_ = Null<Real>();
         black_.beta_ = black_.DbetaDd2_ = 0.0;
         switch (payoff.optionType())
         {
@@ -276,6 +307,10 @@ namespace QuantLib
         // F / 2 where the option is worth about 0.4 F s; the second's terms cancel by a factor of about 1 + d2^2 at
         // most (#633).  A plain or gap payoff takes the second from QL_EPSILON to detail::blackNearForwardStdDev, and
         // on to detail::blackSeriesStdDev where the forward and the strike are within a factor 2 of each other (#645).
+        // Out of the money F alpha + x beta is the plain option's value struck at strike_, plus (x - strike_) beta
+        // (#660).
+        if (outOfTheMoney_ != Null<Real>())
+            return discount_ * (outOfTheMoney_ + (x_ - strike_) * beta_);
         if (cumBetween_ != Null<Real>())
             return discount_ * (forward_ * cumBetween_ + (x_ - forward_) * beta_);
         Real result = discount_ * (forward_ * alpha_ + x_ * beta_);
@@ -420,7 +455,13 @@ namespace QuantLib
             return maturity * (deltaFwd * forward_ - value());
         }
 
-        // T (D [(F alpha' + x beta') / s + alpha F] - value()), with F alpha' + x beta' as jump_ n(d2) (#639).
+        // T (D [(F alpha' + x beta') / s + alpha F] - value()), with F alpha' + x beta' as jump_ n(d2) (#639).  Where
+        // value() takes the plain option's value out of the money, which is D (F alpha + x beta), rho is taken as
+        // T D (jump_ n(d2) / s - x beta), without the value: a put's alpha there is its far probability, which past the
+        // cut comes from the near density and lies below the least normal double from about -37.5, and where a call's
+        // d1 lies above the mean its alpha F and value cancel (#669).
+        if (outOfTheMoney_ != Null<Real>())
+            return maturity * discount_ * (jump_ * n_d2_ / stdDev_ - x_ * beta_);
         return maturity * (discount_ * (jump_ * n_d2_ / stdDev_ + alpha_ * forward_) - value());
     }
 

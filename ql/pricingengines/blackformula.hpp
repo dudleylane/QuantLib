@@ -75,6 +75,21 @@ namespace QuantLib
                                        v * (((((cc - 45.0) * cc + 630.0) * cc - 3150.0) * cc + 4725.0) * cc - 945.0) /
                                            40874803200.0))));
         }
+
+        /*! The undiscounted value of a call or a put out of the money by z = |x| / s standard deviations, x the
+            log of F / K and s the standard deviation, as min(F, K) n(w) [M(w) - M(z + h)], h = s / 2, w = z - h the
+            near argument and M the Mills ratio, since F n(d1) = K n(d2).  F N(d1) - K N(d2) is the difference of two
+            terms about z / s times the value, and kept their rounding (#660).  Where z >= 2 and s <= z / 4,
+            M(w) - M(z + h) is 2 sum_k h^(2k+1) / (2k+1)! I_(2k+1)(z), I_n(z) the integral of t^n exp(-z t - t^2 / 2)
+            over t >= 0: from z = 8 by the backward recurrence of their ratios, and below it, where |x| <= 6, by the
+            forward one from M(z), which keeps the value to about z^2 QL_EPSILON.  The forward recurrence's error grows
+            about as sinh(|x| / 2) / (|x| / 2): beyond |x| = 6 it passes the two terms', which keep about 6 z^2
+            QL_EPSILON there.  Elsewhere, where z + h lies past the cumulative normal's cut and w doesn't, N(-(z + h))
+            is 0 and the near term alone was the value, about z / s times it (#669): there the far term is
+            min(F, K) n(w) M(z + h), with M from Laplace's continued fraction.  0 where w lies past the cut, as the two
+            terms are, and Null<Real>() elsewhere, for the two terms.
+        */
+        Real blackValueOutOfTheMoney(Real lower, Real x, Real stdDev);
     }
 
     /*! Black 1976 formula
