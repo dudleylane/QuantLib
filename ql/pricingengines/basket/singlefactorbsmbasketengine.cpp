@@ -47,6 +47,59 @@ namespace QuantLib
 
             QL_REQUIRE(K > 0 || !logProb, "non-positive strikes only allowed for spread options");
         }
+
+        // From its guess, within [-10, 10], the solvers' search for a bracket widens it by 2.6 times at each of its
+        // evaluations of the function, which count against the solver's 100 with the solve's. Where a standard
+        // deviation s_j that isn't 0 is small, the root, about ln((K - C) / a_j) / s_j where the basket reaches the
+        // strike K through that asset alone, C the other terms' sum, can lie past what the search reaches with
+        // evaluations left for the solve: the engine threw below s_j of about 1e-38 (#656). A root within searchReach
+        // of 0 takes the search and the solve at most 29 evaluations on a line, and 94 on a step, where the search
+        // widens the bracket on alternate sides and the solve bisects.
+        constexpr Real searchReach = 1e10;
+
+        // The root's size is at most the logarithm of a ratio of sums of at most n doubles, about 1454 + ln n, over
+        // some asset's standard deviation, so it lies within [-searchReach, searchReach] wherever every standard
+        // deviation that isn't 0 is at least 1500 / searchReach.
+        bool searchReachesTheRoot(const Array& stdDev)
+        {
+            return std::all_of(stdDev.begin(), stdDev.end(),
+                               [](Real s) -> bool { return s == 0.0 || std::fabs(s) * searchReach >= 1500.0; });
+        }
+
+        // Where the root of f, which rises with x, lies: 1 where f is below 0 at searchReach, -1 where it is above 0
+        // at -searchReach, and 0 otherwise, where the root lies within the reach or f isn't a number at its ends.
+        template <class F>
+        int sideOfTheRoot(const F& f)
+        {
+            if (f(searchReach) < 0.0)
+                return 1;
+            return f(-searchReach) > 0.0 ? -1 : 0;
+        }
+
+        // The root of f, which rises with x, on the given side of [-searchReach, searchReach]: the span from the reach
+        // to the largest double, halved at the geometric mean of its ends until they lie within a factor 2, which
+        // takes 10 evaluations, then Brent's method on it; +inf or -inf where f is still on the reach's side of 0 at
+        // the largest double. Brent's method doesn't close in its 100 evaluations a bracket many orders of magnitude
+        // wider than the root: one from bounds on the terms, whose far end the smallest standard deviation sets,
+        // didn't where a larger one sets the root.
+        template <class F>
+        Real rootPastTheSearch(const F& f, int side, Real xTol)
+        {
+            // rises with y, and is below 0 at searchReach
+            const auto g = [&f, side](Real y) -> Real { return side * f(side * y); };
+            if (g(QL_MAX_REAL) < 0.0)
+                return side * std::numeric_limits<Real>::infinity();
+            Real lower = searchReach, upper = QL_MAX_REAL;
+            while (upper > 2.0 * lower)
+            {
+                const Real middle = std::sqrt(lower) * std::sqrt(upper);
+                if (g(middle) < 0.0)
+                    lower = middle;
+                else
+                    upper = middle;
+            }
+            return side * QuantLib::Brent().solve(g, xTol, 0.5 * lower + 0.5 * upper, lower, upper);
+        }
     }
 
     namespace detail
@@ -223,28 +276,41 @@ namespace QuantLib
                 }
             }
             const Real infinity = std::numeric_limits<Real>::infinity();
+            const auto takeTheCertainValue = [&](Real d)
+            {
+                results_.value =
+                    dr0 * payoff->operator()(std::accumulate(fwdBasket.begin(), fwdBasket.end(), Real(0.0)));
+                results_.additionalResults["d"] = d;
+            };
             const auto outOfReach = [&](Real lower, Real upper) -> bool
             {
                 lower = falls ? -infinity : lower;
                 upper = rises ? infinity : upper;
                 if (!(lower >= 0.0 || upper <= 0.0))
                     return false;
-                results_.value =
-                    dr0 * payoff->operator()(std::accumulate(fwdBasket.begin(), fwdBasket.end(), Real(0.0)));
-                results_.additionalResults["d"] = upper <= 0.0 ? -infinity : infinity;
+                takeTheCertainValue(upper <= 0.0 ? -infinity : infinity);
                 return true;
             };
+
+            // Where a standard deviation is small enough that the root can lie past the search's reach, each form
+            // finds on which side of the reach it lies, and past the reach takes it as rootPastTheSearch() does
+            // (#656); where it lies past every double the option is worth the certain value, as where the basket never
+            // reaches the strike, with d -inf where the root lies above every double and +inf where it lies below.
+            // Within the reach the search finds the root as before.
+            const bool searchReaches = searchReachesTheRoot(stdDev);
 
             // Near the forward the two terms of cp D (sum_i F_i N(cp (d + s_i)) - K N(cp d)), below, are each about
             // F N(cp d), and they cancel to below their rounding: options there priced below zero, down to -6.9e-15
             // (#634). So where sum_i F_i s_i, s_i each asset's standard deviation, is below 2^-26
             // (detail::blackNearForwardStdDev) of sum_i |F_i|, the price is taken as
             // D [sum_i F_i (N(d + s_i) - N(d)) + cp (F - K) N(cp d)], F the sum of the forwards: each difference from
-            // the density at its midpoint c_i = d + s_i / 2 where |s_i| max(1, |c_i|) < 2^-4, and as a difference of N
-            // on its tail's side elsewhere. d is -x, x the root of sum_i F_i expm1(s_i x - s_i^2 / 2) = K - F, which
-            // keeps the digits that sum_i a_i exp(s_i x) = K rounds away near 1; the solver takes it divided by
-            // sum_i F_i s_i, so that its test on the function's value can't stop it short of the root. The price is
-            // largest at d, so d's error moves it only at second order.
+            // the density at its midpoint c_i = d + s_i / 2 where |s_i| max(1, |c_i|) < 2^-4 and the density at d
+            // isn't 0, and as a difference of N on its tail's side elsewhere. Where the density at d is 0, from |d| of
+            // about 38.6, the series' terms are 0, but its powers of c_i overflow from |d| of about 2.4e51, which a
+            // root past the search's reach gives, and they were NaN (#656). d is -x, x the root of
+            // sum_i F_i expm1(s_i x - s_i^2 / 2) = K - F, which keeps the digits that sum_i a_i exp(s_i x) = K rounds
+            // away near 1; the solver takes it divided by sum_i F_i s_i, so that its test on the function's value
+            // can't stop it short of the root. The price is largest at d, so d's error moves it only at second order.
             Real slope = 0.0, size = 0.0;
             for (Size i = 0; i < n_; ++i)
             {
@@ -266,15 +332,24 @@ namespace QuantLib
                         sum += fwdBasket[i] * std::expm1(stdDev[i] * x - 0.5 * v[i]);
                     return (sum - strikeLessForward) / slope;
                 };
-                const Real d =
-                    -QuantLib::Brent().solve(f, xTol_, std::min(10.0, std::max(-10.0, strikeLessForward / slope)), 1.0);
+                const int side = searchReaches ? 0 : sideOfTheRoot(f);
+                const Real root = side == 0 ?
+                                      QuantLib::Brent().solve(
+                                          f, xTol_, std::min(10.0, std::max(-10.0, strikeLessForward / slope)), 1.0) :
+                                      rootPastTheSearch(f, side, xTol_);
+                if (std::isinf(root))
+                {
+                    takeTheCertainValue(-root);
+                    return;
+                }
+                const Real d = -root;
 
                 const Real nd = N.derivative(d);
                 Real nearSum = 0.0, farSum = 0.0;
                 for (Size i = 0; i < n_; ++i)
                 {
                     const Real si = stdDev[i], c = d + 0.5 * si;
-                    if (std::abs(si) * std::max(1.0, std::abs(c)) < 0x1p-4)
+                    if (nd > 0.0 && std::abs(si) * std::max(1.0, std::abs(c)) < 0x1p-4)
                     {
                         // N(d + s) - N(d) = n(c) s (1 + s^2 He_2(c) / 24 + s^4 He_4(c) / 1920 + s^6 He_6(c) / 322560),
                         // to about QL_EPSILON of itself here, with n(c) = n(d) exp(-s (d / 2 + s / 8))
@@ -295,8 +370,16 @@ namespace QuantLib
             if (outOfReach(constant - strike, constant - strike))
                 return;
 
-            const Real d = -detail::SumExponentialsRootSolver(std::move(a), stdDev, strike)
-                                .getRoot(xTol_, detail::SumExponentialsRootSolver::Brent);
+            const detail::SumExponentialsRootSolver rootSolver(std::move(a), stdDev, strike);
+            const int side = searchReaches ? 0 : sideOfTheRoot(rootSolver);
+            const Real root = side == 0 ? rootSolver.getRoot(xTol_, detail::SumExponentialsRootSolver::Brent) :
+                                          rootPastTheSearch(rootSolver, side, xTol_);
+            if (std::isinf(root))
+            {
+                takeTheCertainValue(-root);
+                return;
+            }
+            const Real d = -root;
 
             results_.value =
                 cp * dr0 *

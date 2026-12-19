@@ -3068,8 +3068,7 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineBesideAZeroForward)
     // it takes the value without volatility, d +inf or -inf. Beside a weightless asset with volatility the basket went
     // to the forms: at 1e-30 and 1e-40 the search for a bracket threw, and at -1e-30 the input check refused the sign.
     // Taken as 0 only after the test for a basket without volatility, the weightless asset's volatility still sends
-    // the basket to the forms: d is finite at 1e-30, -1e-30 is refused, and 1e-40's root lies past the solver's reach
-    // (#656), which throws.
+    // the basket to the forms: d is finite at 1e-30 and 1e-40, and -1e-30 is refused.
     for (Volatility vol : {1e-30, -1e-30, 1e-40})
     {
         BOOST_TEST_CONTEXT("an asset at volatility " << vol << " beside the weightless asset at 0.5")
@@ -3077,6 +3076,188 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineBesideAZeroForward)
             for (Real strike : {60.0, 101.0, 150.0})
                 check(makeProcesses({100.0, 120.0}, {vol, 0.5}), Array({1.0, 0.0}), makeProcesses({100.0}, {vol}),
                       Array({1.0}), strike);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineRootsPastTheSearch)
+{
+    BOOST_TEST_MESSAGE("Testing the single factor BSM basket engine where only assets at small standard deviations "
+                       "reach the strike...");
+
+    // The engine takes d as -x, x the root of a function that rises with x: sum_i a_i exp(s_i x) less the strike, or
+    // near the forward the same less a constant and divided by sum_i F_i s_i. The solvers' search for a bracket starts
+    // within [-10, 10] and widens it by 2.6 times at each of at most 100 evaluations, for the search and the solve
+    // together. Where only assets at one small standard deviation s take the basket to the strike, x is about
+    // ln((K - C) / F_s) / s, F_s the sum of their forwards and C that of the assets whose terms stay at their
+    // forwards there, and the engine threw from s of about 1e-38 (#656). Each such option is worth
+    // D max(cp (F - K), 0) to every digit, and s d is u = ln(F_s / (K - C)) up to the solver's tolerance,
+    // 4 QL_EPSILON |u|, and the rounding of the function's terms, about 2 QL_EPSILON (|F| + |K|), over its slope in
+    // s x there, K - C; where u / s leaves the doubles, d is +inf or -inf.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date maturity = today + 365;
+    const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(maturity);
+
+    using Processes = std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>>;
+    const auto makeProcesses = [&](const std::vector<Real>& spots, const std::vector<Volatility>& vols)
+    {
+        const Handle<YieldTermStructure> riskFreeRate(flatRate(today, 0.03, dc));
+        Processes processes;
+        for (Size i = 0; i < spots.size(); ++i)
+            processes.push_back(ext::make_shared<BlackScholesMertonProcess>(
+                Handle<Quote>(ext::make_shared<SimpleQuote>(spots[i])),
+                Handle<YieldTermStructure>(flatRate(today, 0.01, dc)), riskFreeRate,
+                Handle<BlackVolTermStructure>(flatVol(today, vols[i], dc))));
+        return processes;
+    };
+
+    // each asset's forward as the engine takes it, and the discount
+    const auto forwardsAndDiscount = [&](const Processes& processes)
+    {
+        const detail::VectorBsmProcessExtractor extractor(processes);
+        const DiscountFactor discount = extractor.getInterestRateDf(maturity);
+        return std::make_pair(extractor.getSpot() * extractor.getDividendYieldDf(maturity) / discount, discount);
+    };
+
+    // ln(a / b) for a / b above 0, accurate where a / b lies near 1
+    const auto logOfRatio = [](Real a, Real b) -> Real
+    { return std::abs(a - b) < 0.5 * std::abs(b) ? std::log1p((a - b) / b) : std::log(a / b); };
+
+    // a call and a put on the basket of weights 1, struck at strike, where only the assets at the standard deviation
+    // s, whose forwards sum to reaching, take the basket to it, beside assets whose forwards sum to constant and whose
+    // terms stay at them there
+    const auto check = [&](const Processes& processes, Real strike, Real s, Real reaching, Real constant)
+    {
+        const auto [forwards, discount] = forwardsAndDiscount(processes);
+        const Real forward = std::accumulate(forwards.begin(), forwards.end(), Real(0.0));
+        const Real u = logOfRatio(reaching, strike - constant), x = -u / s;
+        const Real terms = (std::abs(forward) + std::abs(strike)) / std::abs(strike - constant);
+        const Real bound = QL_EPSILON * (4.0 * std::abs(u) + 2.0 * terms);
+        const Array weights(forwards.size(), 1.0);
+        const auto engine = ext::make_shared<SingleFactorBsmBasketEngine>(processes);
+        for (Option::Type type : {Option::Call, Option::Put})
+        {
+            BOOST_TEST_CONTEXT(type << " struck at " << std::setprecision(17) << strike << ", s " << s)
+            {
+                const Real cp = (type == Option::Call) ? 1.0 : -1.0;
+                BasketOption option(
+                    ext::make_shared<AverageBasketPayoff>(ext::make_shared<PlainVanillaPayoff>(type, strike), weights),
+                    exercise);
+                option.setPricingEngine(engine);
+                Real price = Null<Real>(), d = Null<Real>();
+                BOOST_CHECK_NO_THROW(price = option.NPV());
+                BOOST_CHECK_NO_THROW(d = option.result<Real>("d"));
+                BOOST_CHECK_SMALL(price - discount * std::max(cp * (forward - strike), 0.0),
+                                  4 * QL_EPSILON * discount * (std::abs(forward) + std::abs(strike)));
+                if (std::isinf(x))
+                    BOOST_CHECK_EQUAL(d, -x);
+                else
+                    BOOST_CHECK_SMALL(s * d - u, bound);
+            }
+        }
+    };
+
+    // where an asset at a standard deviation far from 0 takes the basket to the strike, the root lies within the
+    // search's reach, whatever the other's s: the option prices as on the basket whose other asset has no volatility
+    const auto checkWithinReach = [&](const Processes& processes, const Processes& withoutVolatility, Real strike)
+    {
+        const auto [forwards, discount] = forwardsAndDiscount(processes);
+        const Real forward = std::accumulate(forwards.begin(), forwards.end(), Real(0.0));
+        const Array weights(forwards.size(), 1.0);
+        const auto engine = ext::make_shared<SingleFactorBsmBasketEngine>(processes);
+        const auto engineWithout = ext::make_shared<SingleFactorBsmBasketEngine>(withoutVolatility);
+        for (Option::Type type : {Option::Call, Option::Put})
+        {
+            BOOST_TEST_CONTEXT(type << " struck at " << std::setprecision(17) << strike)
+            {
+                const auto payoff =
+                    ext::make_shared<AverageBasketPayoff>(ext::make_shared<PlainVanillaPayoff>(type, strike), weights);
+                BasketOption option(payoff, exercise);
+                option.setPricingEngine(engine);
+                BasketOption optionWithout(payoff, exercise);
+                optionWithout.setPricingEngine(engineWithout);
+                Real price = Null<Real>();
+                BOOST_CHECK_NO_THROW(price = option.NPV());
+                BOOST_CHECK_SMALL(price - optionWithout.NPV(),
+                                  QL_EPSILON * discount * (std::abs(forward) + std::abs(strike)));
+            }
+        }
+    };
+
+    for (Volatility other : {0.2, 1e-9})
+    {
+        // at 0.2 the engine takes its main form, at 1e-9 its form near the forward
+        BOOST_TEST_CONTEXT("the first asset at volatility " << other)
+        {
+            for (Volatility s : {1e-20, 1e-38, 1e-39, 1e-41, 1e-45, 1e-100, 1e-200, 1e-300, 1e-310, 1e-320})
+            {
+                // the issue's basket: the second asset alone falls to the strike, past the first one's fall to 0
+                const Processes rising = makeProcesses({100.0, 80.0}, {other, s});
+                const Real secondRising = forwardsAndDiscount(rising).first[1];
+                for (Real strike : {0.5 * secondRising, secondRising * (1.0 - 1e-9)})
+                    check(rising, strike, s, secondRising, 0.0);
+
+                // the same at a spot of -80 and volatility -s, whose term falls: it reaches the strike from below
+                const Processes falling = makeProcesses({-100.0, -80.0}, {-other, -s});
+                const Real secondFalling = forwardsAndDiscount(falling).first[1];
+                for (Real strike : {0.5 * secondFalling, secondFalling * (1.0 - 1e-9)})
+                    check(falling, strike, -s, secondFalling, 0.0);
+
+                // strikes past the basket's forward, which the first asset takes it to
+                const auto pastTheForward = [&](const Processes& processes)
+                {
+                    const Array forwards = forwardsAndDiscount(processes).first;
+                    const Real forward = std::accumulate(forwards.begin(), forwards.end(), Real(0.0));
+                    return std::vector<Real>({1.5 * forward, forward * (1.0 + 1e-9)});
+                };
+                for (Real strike : pastTheForward(rising))
+                    checkWithinReach(rising, makeProcesses({100.0, 80.0}, {other, 0.0}), strike);
+                for (Real strike : pastTheForward(falling))
+                    checkWithinReach(falling, makeProcesses({-100.0, -80.0}, {-other, 0.0}), strike);
+            }
+        }
+    }
+
+    // A strike between the forward C of an asset at s, whose term stays at it, and the basket's forward, at C + p F',
+    // F' the forward of an asset at 1e-12: only that asset takes the basket there, at x = ln(p) / 1e-12, past the
+    // search's reach, where the smallest s lies far below 1e-12 (at -ln(p) / 1e-12 where the spots and s are negated).
+    // Beside the asset at s alone the engine takes its form near the forward, and with a third asset at 0.2, whose
+    // term is 0 there, its main form.
+    for (Volatility s : {1e-30, 1e-45, 1e-300})
+    {
+        BOOST_TEST_CONTEXT("an asset at 1e-12 beside one at " << s)
+        {
+            for (Real sign : {1.0, -1.0})
+            {
+                const Processes two = makeProcesses({sign * 100.0, sign * 80.0}, {sign * 1e-12, sign * s});
+                const Array twoForwards = forwardsAndDiscount(two).first;
+                for (Real p : {0.5, 0.25})
+                    check(two, twoForwards[1] + p * twoForwards[0], sign * 1e-12, twoForwards[0], twoForwards[1]);
+
+                const Processes three =
+                    makeProcesses({sign * 100.0, sign * 80.0, sign * 60.0}, {sign * 0.2, sign * 1e-12, sign * s});
+                const Array threeForwards = forwardsAndDiscount(three).first;
+                for (Real p : {0.5, 0.25})
+                    check(three, threeForwards[2] + p * threeForwards[1], sign * 1e-12, threeForwards[1],
+                          threeForwards[2]);
+            }
+        }
+    }
+
+    // Both assets at s: the basket reaches a strike past its forward only through both, at x = ln(K / F) / s, and so
+    // where both spots and s are negated; below (42 QL_EPSILON)^2, about 8.7e-29, the basket counts as one without
+    // volatility. At 1e100 the function is flat to its rounding over the search's brackets until they near its root.
+    for (Volatility s : {1e-12, 1e-20, 1e-28})
+    {
+        for (Real sign : {1.0, -1.0})
+        {
+            const Processes both = makeProcesses({sign * 100.0, sign * 80.0}, {sign * s, sign * s});
+            const auto forwards = forwardsAndDiscount(both).first;
+            const Real forward = forwards[0] + forwards[1];
+            for (Real strike : {1.5 * forward, forward * (1.0 + 1e-9), sign * 1e100})
+                check(both, strike, sign * s, forward, 0.0);
         }
     }
 }
