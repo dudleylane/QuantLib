@@ -321,6 +321,20 @@ namespace QuantLib
             Real temp = blackPrice / discount - moneynessDelta_2;
             Real moneynessDelta_PI = moneynessDelta * moneynessDelta / M_PI;
             Real temp2 = temp * temp - moneynessDelta_PI;
+            Real sum = forward + strike;
+            // The value is the same for the price, the forward, the strike and the displacement multiplied by one
+            // factor. From |temp| or |F - K| of about 1.34e154 a square above overflows, and temp2 was +inf, -inf,
+            // taken as 0 below, or NaN without a fused multiply-add where both squares did (#696): there they are
+            // taken in units of the power of two that puts the larger of |temp| and |F - K| in [1, 2).
+            if (!std::isfinite(temp2))
+            {
+                const Real m = std::fmax(std::fabs(temp), std::fabs(moneynessDelta));
+                const int e = std::isfinite(m) && m > 0.0 ? std::ilogb(m) : 0;
+                temp = std::ldexp(temp, -e);
+                moneynessDelta = std::ldexp(moneynessDelta, -e);
+                temp2 = temp * temp - moneynessDelta * moneynessDelta / M_PI;
+                sum = std::ldexp(forward, -e) + std::ldexp(strike, -e);
+            }
             if (temp2 < 0.0) // approximation breaks down, 2 alternatives:
                 // 1. zero it
                 temp2 = 0.0;
@@ -329,7 +343,7 @@ namespace QuantLib
             temp2 = std::sqrt(temp2);
             temp += temp2;
             temp *= std::sqrt(2.0 * M_PI);
-            stdDev = temp / (forward + strike);
+            stdDev = temp / sum;
         }
         QL_ENSURE(stdDev >= 0.0, "stdDev (" << stdDev << ") must be non-negative");
         return stdDev;
