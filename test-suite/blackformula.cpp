@@ -1337,7 +1337,7 @@ BOOST_AUTO_TEST_CASE(testImpliedStdDevNearTheForward)
 
     // From a guess of 1 up LiRS iterates as before, even at accuracies below its resolution near the forward: from a
     // guess of 30, beyond the range Newton's method searches, and on a call struck at 0.6 times the forward with s of
-    // 2.75, at an accuracy below the doubles' spacing there, where Newton's method can't stop.
+    // 2.75, at an accuracy below the doubles' spacing there, where until #672 Newton's method couldn't stop.
     BOOST_CHECK_SMALL(blackFormulaImpliedStdDevLiRS(Option::Call, 1.0, 1.0, blackFormula(Option::Call, 1.0, 1.0, 0.5),
                                                     1.0, 0.0, 30.0, 1.0, 1.0e-14) -
                           0.5,
@@ -2133,6 +2133,295 @@ BOOST_AUTO_TEST_CASE(testValueWhereItsTermsStraddleTheNormalCut)
                 BOOST_CHECK_EQUAL(templatedDrops, 0U);
                 BOOST_CHECK_EQUAL(calculatorDrops, 0U);
             }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testImpliedStdDevFarOutOfTheMoney)
+{
+    BOOST_TEST_MESSAGE("Testing implied standard deviations far out of the money...");
+
+    // #670: far out of the money, at c = |log(F / K)| / s standard deviations out, Newton's step on the price from
+    // above the root, the price at the iterate over its slope, is about s / c^2 wherever that price is many times the
+    // target, however far below the root lies. blackFormulaImpliedStdDev() stopped on the first step shorter than the
+    // accuracy, up to 0.56 of s above the root; LiRS, whose step there is Newton's on the price, took about 0.1 c^2
+    // steps from its guess, stopped short of the root or ran out of its 100 iterations from about 31 out. Calls struck
+    // at F e^(c s) and puts at F e^(-c s), forwards of 1, 100 and 5,000, discount 0.97, priced by blackFormula() and
+    // taken back by both from their default guesses at the default accuracy: within it of s.
+    const Real discount = 0.97, accuracy = 1.0e-6;
+    for (Real forward : {1.0, 100.0, 5000.0})
+    {
+        for (Real s : {1.0e-5, 1.0e-4, 3.0e-4, 1.0e-3, 3.0e-3, 1.0e-2, 3.0e-2, 0.1, 0.3})
+        {
+            for (Real c : {5.0, 6.0, 10.0, 15.0, 20.0, 25.0, 30.0, 33.0, 35.0, 37.0})
+            {
+                for (Option::Type type : {Option::Call, Option::Put})
+                {
+                    const Real strike = forward * std::exp(Integer(type) * c * s);
+                    BOOST_TEST_CONTEXT(type << ", forward " << forward << ", stdDev " << s << ", " << c
+                                            << " standard deviations out")
+                    {
+                        const Real price = blackFormula(type, strike, forward, s, discount);
+                        Real newton = Null<Real>(), lirs = Null<Real>();
+                        BOOST_CHECK_NO_THROW(newton =
+                                                 blackFormulaImpliedStdDev(type, strike, forward, price, discount));
+                        BOOST_CHECK_NO_THROW(lirs =
+                                                 blackFormulaImpliedStdDevLiRS(type, strike, forward, price, discount));
+                        BOOST_CHECK_LE(std::fabs(newton - s), accuracy);
+                        BOOST_CHECK_LE(std::fabs(lirs - s), accuracy);
+                    }
+                }
+            }
+        }
+    }
+
+    // Newton's method searches standard deviations up to 24 only, so LiRS hands an option over only where the root
+    // lies below that. From s of 24.05 to 25, at c from 5 to 10 on limits (the strike for a put, the forward for a
+    // call) of 1e-10, 1 and 100, RS's guess can lie below 24 where the root doesn't: LiRS takes them back itself,
+    // within the accuracy of s where the price fixes s to a tenth of it.
+    for (Real limit : {1.0e-10, 1.0, 100.0})
+    {
+        for (Real s : {24.05, 24.2, 24.5, 25.0})
+        {
+            for (Real c : {5.0, 5.5, 6.0, 7.0, 8.0, 10.0})
+            {
+                for (Option::Type type : {Option::Call, Option::Put})
+                {
+                    const Real far = limit * std::exp(c * s);
+                    const Real strike = type == Option::Put ? limit : far, forward = type == Option::Put ? far : limit;
+                    const Real price = blackFormula(type, strike, forward, s, discount);
+                    if (!(4.0 * QL_EPSILON * price <
+                          0.1 * accuracy * blackFormulaStdDevDerivative(strike, forward, s, discount)))
+                        continue;
+                    BOOST_TEST_CONTEXT(type << " struck at " << strike << ", forward " << forward << ", stdDev " << s)
+                    {
+                        Real lirs = Null<Real>();
+                        BOOST_CHECK_NO_THROW(lirs =
+                                                 blackFormulaImpliedStdDevLiRS(type, strike, forward, price, discount));
+                        BOOST_CHECK_LE(std::fabs(lirs - s), accuracy);
+                    }
+                }
+            }
+        }
+    }
+
+    // Nor where RS's guess lies above 24 though the root lies below it, as at s = 23.9 and c = 20: Newton's method
+    // refuses a guess outside its search, and LiRS takes those back itself.
+    for (Real limit : {1.0e-10, 1.0, 100.0})
+    {
+        for (Option::Type type : {Option::Call, Option::Put})
+        {
+            const Real s = 23.9, far = limit * std::exp(20.0 * s);
+            const Real strike = type == Option::Put ? limit : far, forward = type == Option::Put ? far : limit;
+            const Real price = blackFormula(type, strike, forward, s, discount);
+            BOOST_TEST_CONTEXT(type << " struck at " << strike << ", forward " << forward << ", stdDev " << s)
+            {
+                BOOST_CHECK_GT(blackFormulaImpliedStdDevApproximationRS(type, strike, forward, price, discount), 24.0);
+                Real lirs = Null<Real>();
+                BOOST_CHECK_NO_THROW(lirs = blackFormulaImpliedStdDevLiRS(type, strike, forward, price, discount));
+                BOOST_CHECK_LE(std::fabs(lirs - s), accuracy);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testImpliedStdDevLiRSFarFromTheForwardAtTightAccuracies)
+{
+    BOOST_TEST_MESSAGE("Testing LiRS more than a factor 2 from the forward at tight accuracies...");
+
+    // #671: LiRS's step is its relaxation (1 + w)(s^2 + 2 |x|) / (2 s^2) times G - s, which is known only to about an
+    // ulp of s plus G's own rounding, so the step can't fall far below the relaxation times that, which more than a
+    // factor 2 from the forward is many ulps of s. Below it the iteration stopped only on a step that happened to round
+    // small, or ran out of its 100 iterations: of #650's 24,000 random options it refused 104 at 1e-14 s and 301 at
+    // 1e-30 that Newton's method takes back within 3e-13 of s. Forwards of 1 and 100, strikes F / 8, F / 3, 3 F and
+    // 8 F, the option out of the money, s from 0.02 to 4, discount 0.97, priced by blackFormula() and taken back from
+    // the default guess at weights of 1 and 64 and accuracies of 1e-14 s and 1e-30: within 1.0e-12 of s, where the
+    // price fixes s to a tenth of that.
+    const Real discount = 0.97;
+    for (Real w : {1.0, 64.0})
+    {
+        for (Real forward : {1.0, 100.0})
+        {
+            for (Real ratio : {1.0 / 8.0, 1.0 / 3.0, 3.0, 8.0})
+            {
+                for (Real s : {0.02, 0.03, 0.05, 0.07, 0.1, 0.15, 0.2, 0.3, 0.5, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0})
+                {
+                    const Real strike = forward * ratio;
+                    const Option::Type type = strike > forward ? Option::Call : Option::Put;
+                    const Real price = blackFormula(type, strike, forward, s, discount);
+                    // the price's rounding over vega, relatively; where both are 0 the price fixes nothing
+                    if (!(4.0 * QL_EPSILON * price <
+                          0.1 * 1.0e-12 * s * blackFormulaStdDevDerivative(strike, forward, s, discount)))
+                        continue;
+                    for (Real accuracy : {1.0e-14 * s, 1.0e-30})
+                    {
+                        BOOST_TEST_CONTEXT(type << " struck at " << strike << ", forward " << forward << ", stdDev "
+                                                << s << ", weight " << w << ", accuracy " << accuracy)
+                        {
+                            Real lirs = Null<Real>();
+                            BOOST_CHECK_NO_THROW(lirs = blackFormulaImpliedStdDevLiRS(type, strike, forward, price,
+                                                                                      discount, 0.0, Null<Real>(), w,
+                                                                                      accuracy));
+                            BOOST_CHECK_LE(std::fabs(lirs / s - 1.0), 1.0e-12);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Six of #650's random options, two beside a displacement, which LiRS takes back only as it stops at twice its
+    // floor, alpha times an ulp of the standard deviation and G's rounding: at the floor itself it runs out of its 100
+    // iterations on each at 1e-30, and on three at 1e-14 of s too.
+    struct Row
+    {
+        Option::Type type;
+        Real s, forward, strike, displacement, w;
+    };
+    const Row rows[] = {
+        {Option::Call, 0x1.0961718e3fedbp-2, 0x1.771bc5b8c20c4p-4, 0x1.c5a6b962f21edp-3, 0.0, 1.0},
+        {Option::Call, 0x1.c036ff838d5b7p+0, 0x1.bb3904a8d2fd8p+1, 0x1.5cae7b7fcb2ebp+5, 0.0, 1.0},
+        {Option::Call, 0x1.165248a3082d2p-2, 0x1.95521075b639bp+0, 0x1.74ead92ec25a8p+2, 0x1.e6627a26daabap-2, 1.0},
+        {Option::Put, 0x1.254f3eefdbae3p-1, 0x1.d235480fbcf72p+9, 0x1.f94896b57c704p+5, 0.0, 1.0},
+        {Option::Call, 0x1.2d56743d14bd2p-1, 0x1.466706db292aap+0, 0x1.5f5824f4a159ep+2, 0.0, 1.0},
+        {Option::Call, 0x1.661d60b561ac6p+1, 0x1.09b10d3424439p-10, 0x1.612502da8f76bp+7, 0x1.3ed4763e91eabp-12, 64.0}};
+    for (const Row& row : rows)
+    {
+        const Real price = blackFormula(row.type, row.strike, row.forward, row.s, discount, row.displacement);
+        for (Real accuracy : {1.0e-14 * row.s, 1.0e-30})
+        {
+            BOOST_TEST_CONTEXT(row.type << " struck at " << row.strike << ", forward " << row.forward << ", stdDev "
+                                        << row.s << ", displacement " << row.displacement << ", weight " << row.w
+                                        << ", accuracy " << accuracy)
+            {
+                Real lirs = Null<Real>();
+                BOOST_CHECK_NO_THROW(lirs = blackFormulaImpliedStdDevLiRS(row.type, row.strike, row.forward, price,
+                                                                          discount, row.displacement, Null<Real>(),
+                                                                          row.w, accuracy));
+                BOOST_CHECK_LE(std::fabs(lirs / row.s - 1.0), 1.0e-12);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testImpliedStdDevBelowAnUlpOfTheRoot)
+{
+    BOOST_TEST_MESSAGE("Testing implied standard deviations at accuracies below an ulp of the root...");
+
+    // #672: from a standard deviation s of about 1 up, an ulp of s is QL_EPSILON or more, and the solvers' steps can't
+    // fall below about an ulp. At an accuracy below it Newton's method, whose solver takes such an accuracy as
+    // QL_EPSILON, and LiRS, which stopped only on a step no longer than the accuracy, each ran out of its 100
+    // iterations on options the other took back: of the 256 below, LiRS refused 14 and Newton's method 26. Calls and
+    // puts on a forward of 1, struck from 0.5 to 2, at s from 1.5 to 6, discount 0.97, priced by blackFormula() and
+    // taken back by both from RS's guess at accuracies of 1e-16 and 1e-30: within 1.0e-13 of s, relatively; and by LiRS
+    // at a weight of 64 too, where its steps' floor is about 32 times higher (#671): within 1.0e-12.
+    const Real forward = 1.0, discount = 0.97;
+    for (Real accuracy : {1.0e-16, 1.0e-30})
+    {
+        for (Real strike : {0.5, 0.6, 0.75, 0.9, 1.0, 1.25, 1.5, 2.0})
+        {
+            for (Real s : {1.5, 2.0, 2.25, 2.5, 2.75, 3.0, 4.0, 6.0})
+            {
+                for (Option::Type type : {Option::Call, Option::Put})
+                {
+                    BOOST_TEST_CONTEXT(type << " struck at " << strike << ", stdDev " << s << ", accuracy " << accuracy)
+                    {
+                        const Real price = blackFormula(type, strike, forward, s, discount);
+                        const Real guess =
+                            blackFormulaImpliedStdDevApproximationRS(type, strike, forward, price, discount);
+                        Real newton = Null<Real>();
+                        BOOST_CHECK_NO_THROW(newton = blackFormulaImpliedStdDev(type, strike, forward, price, discount,
+                                                                                0.0, guess, accuracy));
+                        BOOST_CHECK_LE(std::fabs(newton / s - 1.0), 1.0e-13);
+                        for (Real w : {1.0, 64.0})
+                        {
+                            Real lirs = Null<Real>();
+                            BOOST_CHECK_NO_THROW(lirs = blackFormulaImpliedStdDevLiRS(
+                                                     type, strike, forward, price, discount, 0.0, guess, w, accuracy));
+                            BOOST_CHECK_LE(std::fabs(lirs / s - 1.0), w == 1.0 ? 1.0e-13 : 1.0e-12);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testImpliedStdDevAtSmallPricesNearTheirLimit)
+{
+    BOOST_TEST_MESSAGE("Testing implied standard deviations at small prices near the most the option is worth...");
+
+    // #702: blackFormulaImpliedStdDev() searches standard deviations up to 24, and its solver takes a bound for the
+    // root where the function is within (42 QL_EPSILON)^2, about 8.7e-29, of zero. Far out of the money, at prices
+    // from about 8.7e-29 to 1e-20 near the most the option can be worth, the value can rise by less than that from the
+    // root to 24, however far below 24 the root lies, and the solver returned 24, up to 0.85 of s off; LiRS hands such
+    // options to it (#670). Puts struck at limits of 1e-28 to 1e-20 on forwards e^(c s) times that and calls the
+    // other way round, at c from 5.05 to 10 and s from 13 to 23.5, discount 0.97, priced by blackFormula() and taken
+    // back by both from their default guesses at the default accuracy: within it of s, where the price fixes s to a
+    // tenth of it.
+    const Real discount = 0.97, accuracy = 1.0e-6;
+    for (Real limit : {1.0e-28, 1.0e-26, 1.0e-24, 1.0e-22, 1.0e-20})
+    {
+        for (Real s : {13.0, 16.0, 20.0, 23.5})
+        {
+            for (Real c : {5.05, 5.5, 6.0, 7.0, 8.0, 10.0})
+            {
+                for (Option::Type type : {Option::Call, Option::Put})
+                {
+                    const Real far = limit * std::exp(c * s);
+                    const Real strike = type == Option::Put ? limit : far, forward = type == Option::Put ? far : limit;
+                    const Real price = blackFormula(type, strike, forward, s, discount);
+                    if (!(4.0 * QL_EPSILON * price <
+                          0.1 * accuracy * blackFormulaStdDevDerivative(strike, forward, s, discount)))
+                        continue;
+                    BOOST_TEST_CONTEXT(type << " struck at " << strike << ", forward " << forward << ", stdDev " << s)
+                    {
+                        Real newton = Null<Real>(), lirs = Null<Real>();
+                        BOOST_CHECK_NO_THROW(newton =
+                                                 blackFormulaImpliedStdDev(type, strike, forward, price, discount));
+                        BOOST_CHECK_NO_THROW(lirs =
+                                                 blackFormulaImpliedStdDevLiRS(type, strike, forward, price, discount));
+                        BOOST_CHECK_LE(std::fabs(newton - s), accuracy);
+                        BOOST_CHECK_LE(std::fabs(lirs - s), accuracy);
+                    }
+                }
+            }
+        }
+    }
+
+    // From a forward of about 2^1001 the power of two that puts the price in [1, 2) stops at 1, where the value could
+    // overflow: below 1 it would shrink the value with the price, and the solver would stop at 0 on puts priced from
+    // 8.7e-29 up whose root lies above 24, the top of its search, which it refuses.
+    for (Real limit : {1.0, 100.0})
+    {
+        const Real s = 28.0, strike = limit, forward = limit * std::exp(25.0 * s);
+        const Real price = blackFormula(Option::Put, strike, forward, s, discount);
+        BOOST_TEST_CONTEXT("put struck at " << strike << ", forward " << forward << ", price " << price)
+        {
+            BOOST_CHECK_THROW(blackFormulaImpliedStdDev(Option::Put, strike, forward, price, discount), Error);
+        }
+    }
+
+    // Where the price times that power of two stays below 8.7e-29, as for puts priced below about 8e-330 of the
+    // forward (#705), Newton's method takes 0, the bottom of its search, for the root, and LiRS doesn't hand such
+    // options over to it: it refuses them, or takes them back within the accuracy.
+    for (const auto& [s, d1] : {std::make_pair(5.0, 39.5), std::make_pair(10.0, 39.5), std::make_pair(10.0, 41.0),
+                                std::make_pair(15.0, 39.5), std::make_pair(15.0, 41.0)})
+    {
+        const Real strike = 1.0, forward = strike * std::exp((d1 - 0.5 * s) * s);
+        const Real price = blackFormula(Option::Put, strike, forward, s, discount);
+        BOOST_TEST_CONTEXT("put struck at " << strike << ", forward " << forward << ", price " << price)
+        {
+            Real lirs = Null<Real>();
+            try
+            {
+                lirs = blackFormulaImpliedStdDevLiRS(Option::Put, strike, forward, price, discount);
+            }
+            catch (Error&)
+            {
+            }
+            BOOST_CHECK_MESSAGE(lirs == Null<Real>() || std::fabs(lirs - s) <= accuracy,
+                                "LiRS took " << lirs << " for a standard deviation of " << s);
         }
     }
 }
