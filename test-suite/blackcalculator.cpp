@@ -1267,6 +1267,217 @@ BOOST_AUTO_TEST_CASE(testBlackCalculatorNearTheForwardBelowAnEighth)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testBlackCalculatorWhereItsTermsStraddleTheNormalCut)
+{
+    BOOST_TEST_MESSAGE("Testing BlackCalculator where its two terms lie either side of the cumulative normal's cut...");
+
+    // #669: the cumulative normal is 0 below about -37.15, as the density is. Out of the money, where one of Black's
+    // two arguments lay below that and the other above it, BlackCalculator took the far argument's probability and
+    // density as 0, and every output that reads them was off: a call's gamma, vega, strike gamma and theta, a put's
+    // delta, dividend rho, vanna, volga and theta, a cash-or-nothing call's value and rho, an asset-or-nothing put's
+    // value, and a gap call's, whose second strike multiplies the far probability. A put's rho was right only as its
+    // value was off by the same term as its far probability, which the value out of the money (#660) no longer is.
+    // Against Black's formulas in 60 digits, at a spot of 0.95 times the forward and a time of 2, on options whose
+    // arguments straddle the cut, leaving out those where a reference or the far probability or density lies below
+    // 2^-1016, where an output or a step to it could be subnormal; the digital options pay 1 and the asset, and the gap
+    // call's second strike is a tenth of its strike. Each output is within 1e-12 of its value, relatively: the
+    // densities keep about d^2 QL_EPSILON of the arguments' rounding, 3.1e-13 at the cut. The references lie near
+    // the least normal double, where BOOST_CHECK_CLOSE_FRACTION takes a difference below it as none.
+    struct Case
+    {
+        Option::Type type;
+        Real strike, forward, stdDev, discount;
+        Real value, delta, gamma, vega, theta, rho, dividendRho, vanna, volga, strikeGamma, digital, digitalRho;
+    };
+    const Option::Type call = Option::Call, put = Option::Put;
+    const Real spotOverForward = 0.95;
+    const Time maturity = 2.0;
+    const Case cases[] = {
+        // the two arguments' midpoint at the cut, at s from 1e-3 to 0.3 and forwards of 1 and 100
+        {put, 0.0014454491335938009, 100, 0.3, 0.97, 6.853499080241071e-305, -8.9100475108731119e-305,
+         1.1669074570767477e-304, 4.4680690725857808e-301, -2.3477383586770716e-302, -1.7066160252263733e-302,
+         1.6929090270658912e-302, -5.8003925937230134e-301, 2.9066023938033699e-297, 5.040550840181751e-295,
+         8.4645451353294559e-303, -2.1062679600235294e-300},
+        {call, 41.05181807509368, 1, 0.1, 0.97, 3.8885937847388128e-304, 1.5248229457103987e-301,
+         5.9588905141255267e-299, 7.605497263049866e-300, -1.3815667168226428e-301, 2.8893864092802798e-301,
+         -2.8971635968497574e-301, 2.9780206164326383e-297, 1.4842973492141827e-295, 3.1911544574187053e-302,
+         3.5191942096144135e-303, 2.6130154562903104e-300},
+        {put, 0.024359457068886908, 1, 0.1, 0.97, 9.472403335768614e-306, -3.704414957488879e-303,
+         1.4515533765703908e-300, 1.8526578406680121e-301, -3.1846675126372945e-303, -7.057333225900407e-303,
+         7.0383884192288697e-303, -7.2347948741444256e-299, 3.6156677555645741e-297, 2.2077251860704382e-297,
+         3.5191942096144349e-303, -2.6200538447095551e-300},
+        {call, 4105.181807509368, 100, 0.1, 0.97, 3.8885937847387728e-302, 1.524822945710383e-301,
+         5.9588905141254655e-301, 7.6054972630497879e-298, -1.3815667168226286e-299, 2.8893864092802501e-299,
+         -2.8971635968497277e-299, 2.9780206164326077e-297, 1.4842973492141675e-293, 3.1911544574186723e-304,
+         3.5191942096143773e-303, 2.6130154562902835e-300},
+        {put, 2.4359457068886905, 100, 0.1, 0.97, 9.472403335768232e-304, -3.7044149574887297e-303,
+         1.4515533765703323e-302, 1.8526578406679375e-299, -3.1846675126371662e-301, -7.0573332259001226e-301,
+         7.0383884192285861e-301, -7.2347948741441345e-299, 3.6156677555644287e-295, 2.2077251860703498e-299,
+         3.5191942096142931e-301, -2.6200538447094496e-298},
+        {call, 3.0478930153585577, 1, 0.03, 0.97, 3.1822976021365331e-305, 4.1556421802558739e-302,
+         5.418409484034701e-299, 2.0746998994135866e-300, -1.2014766851378894e-302, 7.889355547281887e-302,
+         -7.8957201424861601e-302, 2.7053614415325274e-297, 1.3496713983230482e-295, 5.264045033348118e-300,
+         1.2942310487157591e-302, 3.2062607558374955e-299},
+        {put, 0.32809550563649253, 1, 0.03, 0.97, 1.0440975408586584e-305, -1.3623484723322147e-302,
+         1.777755799409719e-299, 6.8069971254199938e-301, -3.2778694873218147e-303, -2.5905502925129252e-302,
+         2.5884620974312079e-302, -8.8690040407577662e-298, 4.4282111987585949e-296, 1.4904546009717809e-298,
+         1.2942310487156039e-302, -3.2088492179345425e-299},
+        {call, 304.78930153585577, 100, 0.03, 0.97, 3.1822976021365561e-303, 4.1556421802559039e-302,
+         5.4184094840347401e-301, 2.0746998994136015e-298, -1.201476685137898e-300, 7.889355547281944e-300,
+         -7.8957201424862171e-300, 2.7053614415325469e-297, 1.349671398323058e-293, 5.2640450333481561e-302,
+         1.2942310487157685e-302, 3.2062607558375186e-299},
+        {put, 32.80955056364925, 100, 0.03, 0.97, 1.0440975408586496e-303, -1.3623484723322033e-302,
+         1.7777557994097041e-301, 6.8069971254199368e-299, -3.2778694873217872e-301, -2.5905502925129034e-300,
+         2.5884620974311861e-300, -8.8690040407576919e-298, 4.4282111987585579e-294, 1.4904546009717684e-300,
+         1.2942310487155931e-300, -3.2088492179345156e-297},
+        {call, 1.4498839408270772, 1, 0.01, 0.97, 7.3169428698477888e-306, 2.8657055512812534e-302,
+         1.1212520946297802e-298, 1.4310851519558701e-300, -3.2279231270999877e-303, 5.4433771588604117e-302,
+         -5.4448405474343813e-302, 5.5968009797733262e-297, 2.7929267919168192e-295, 4.8137551783511378e-299,
+         1.8771768572577166e-302, 1.3955018302614479e-298},
+        {put, 0.6897103773903147, 1, 0.01, 0.97, 5.0465714281082534e-306, -1.9759756392194955e-302,
+         7.733392053371175e-299, 9.8703428023358142e-301, -1.2633367989744721e-303, -3.755363028802663e-302,
+         3.7543537145170413e-302, -3.8591327324867171e-297, 1.9263105916772934e-295, 1.4671810785748801e-298,
+         1.8771768572585207e-302, -1.395877265633497e-298},
+        {call, 144.9883940827077, 100, 0.01, 0.97, 7.316942869848289e-304, 2.8657055512814492e-302,
+         1.1212520946298568e-300, 1.4310851519559678e-298, -3.2279231271002081e-301, 5.4433771588607836e-300,
+         -5.4448405474347532e-300, 5.596800979773708e-297, 2.7929267919170095e-293, 4.8137551783514666e-301,
+         1.8771768572578449e-302, 1.3955018302615432e-298},
+        {put, 68.97103773903147, 100, 0.01, 0.97, 5.0465714281088579e-304, -1.975975639219732e-302,
+         7.7333920533721e-301, 9.8703428023369948e-299, -1.2633367989746232e-301, -3.7553630288031125e-300,
+         3.7543537145174907e-300, -3.8591327324871784e-297, 1.9263105916775235e-293, 1.4671810785750555e-300,
+         1.8771768572587454e-300, -1.3958772656336639e-296},
+        {call, 103.78469753060129, 100, 0.001, 0.97, 6.1906332067298984e-305, 2.424289301885836e-302,
+         9.4865583857400614e-300, 1.2107957625245423e-298, -8.0469252348973824e-302, 4.6060258609189536e-300,
+         -4.6061496735830882e-300, 4.7347022806825646e-296, 2.3630068278759038e-292, 7.9485744542550105e-300,
+         2.2190293802999475e-302, 1.649836410481035e-297},
+        {put, 96.35331834012874, 100, 0.001, 0.97, 5.9648805209318582e-305, -2.335820400308565e-302,
+         9.1406138009062649e-300, 1.1666418955104833e-298, 3.6288062168372177e-302, -4.4381780581966919e-300,
+         4.4380587605862733e-300, -4.5619199565393716e-296, 2.2768354912552745e-292, 8.8856503238233018e-300,
+         2.2190293802931366e-300, -1.6498807910635807e-295},
+        // the far argument at -37.2 and the near one s above it, on a forward or a strike of 1
+        {put, 9.471296813501725e-09, 1, 0.5, 1, 4.6417441534779697e-305, -3.5916361510216738e-303,
+         2.8148478976857119e-301, 1.7963342279071931e-301, -1.5789993668930488e-302, -6.9169435700107394e-303,
+         6.82410868694118e-303, -1.3879045508251366e-299, 6.9365120136247759e-298, 2.8319347934602427e-285,
+         3.41205434347059e-303, -5.0808004553227095e-301},
+        {call, 1, 3.606446634465679e-32, 2.0, 0.97, 1.8775647511357691e-304, 1.0208179503238036e-271,
+         5.2481671066472807e-239, 1.7424442010699842e-301, -6.169154390948203e-302, 6.6193854263329708e-303,
+         -6.9948983765601246e-303, 9.4595114701355082e-269, 1.6133533119428153e-298, 6.1604705520788097e-302,
+         3.3096927131664854e-303, 1.1659002561524322e-301},
+        {call, 1, 4.465883502021855e-76, 5.0, 0.97, 5.130067144730088e-304, 9.0102980351717784e-228,
+         1.3690266019083117e-151, 1.7424442010699821e-301, -1.5410199033653998e-301, 6.6193854263329628e-303,
+         -7.6453988552789804e-303, 3.0556303844213173e-225, 5.903406436881658e-299, 2.4641882208315209e-302,
+         3.3096927131664814e-303, 4.2664378990297455e-302},
+        {call, 1, 1.4360740256119015e-140, 10.0, 0.97, 1.2139670882131057e-303, 3.315808986460838e-163,
+         6.6197717728526508e-23, 1.7424442010699823e-301, -3.0812105607318105e-301, 6.6193854263329637e-303,
+         -9.0473196027591751e-303, 4.7511789360055292e-161, 2.4933642093661664e-299, 1.2320941104157606e-302,
+         3.3096927131664818e-303, 1.8022496781982248e-302},
+    };
+    for (const Case& c : cases)
+    {
+        BOOST_TEST_CONTEXT(c.type << " struck at " << std::setprecision(17) << c.strike << " on a forward of "
+                                  << c.forward << ", stdDev " << c.stdDev)
+        {
+            const Real spot = spotOverForward * c.forward;
+            const BlackCalculator plain(c.type, c.strike, c.forward, c.stdDev, c.discount);
+            BOOST_CHECK_LE(std::fabs(plain.value() / c.value - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(plain.delta(spot) / c.delta - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(plain.gamma(spot) / c.gamma - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(plain.vega(maturity) / c.vega - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(plain.theta(spot, maturity) / c.theta - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(plain.rho(maturity) / c.rho - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(plain.dividendRho(maturity) / c.dividendRho - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(plain.vanna(spot, maturity) / c.vanna - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(plain.volga(maturity) / c.volga - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(plain.strikeGamma() / c.strikeGamma - 1.0), 1e-12);
+
+            // the digital option that pays on the far side
+            ext::shared_ptr<StrikedTypePayoff> payoff;
+            if (c.type == Option::Call)
+                payoff = ext::make_shared<CashOrNothingPayoff>(Option::Call, c.strike, 1.0);
+            else
+                payoff = ext::make_shared<AssetOrNothingPayoff>(Option::Put, c.strike);
+            const BlackCalculator digital(payoff, c.forward, c.stdDev, c.discount);
+            BOOST_CHECK_LE(std::fabs(digital.value() / c.digital - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(digital.rho(maturity) / c.digitalRho - 1.0), 1e-12);
+
+            if (c.type == Option::Call)
+            {
+                // D [F N(d1) - X N(d2)]: the plain call less X - K times the cash-or-nothing call
+                const Real second = 0.1 * c.strike;
+                const BlackCalculator gap(ext::make_shared<GapPayoff>(Option::Call, c.strike, second), c.forward,
+                                          c.stdDev, c.discount);
+                const Real expected = c.value - (second - c.strike) * c.digital;
+                BOOST_CHECK_LE(std::fabs(gap.value() / expected - 1.0), 1e-12);
+            }
+        }
+    }
+
+    // Then calls struck at 1 whose far argument is -37.3 and whose near argument lies 2 to 8 above the mean, at s from
+    // 39.3 to 45.3, where the far term is down to about 1e-16 of the near one: the plain call's value, vega, strike
+    // gamma and rho, whose alpha F and value cancel there, and the cash-or-nothing call's value and rho, which stay
+    // normal doubles there.
+    struct Above
+    {
+        Real stdDev, forward, value, vega, strikeGamma, rho, digital, digitalRho;
+    };
+    const Above above[] = {
+        {39.3, 5.672886574363053e-302, 5.3695534965815786e-302, 4.2015732008527393e-303, 7.5596969515894153e-305,
+         1.5918659999164856e-304, 7.9593299995824281e-305, -7.9926609598602548e-306},
+        {41.3, 2.2886057863164148e-299, 2.2198693448992232e-299, 4.2015732008527389e-303, 7.1936099321419854e-305,
+         1.5918659999164855e-304, 7.9593299995824274e-305, -1.531440134880884e-305},
+        {43.3, 5.04098970700951e-295, 4.8897600101791149e-295, 4.2015732008527393e-303, 6.8613415749991691e-305,
+         1.5918659999164856e-304, 7.9593299995824281e-305, -2.195976849166518e-305},
+        {45.3, 6.062315818080162e-289, 5.8804463435377529e-289, 4.2015732008527392e-303, 6.5584125871404859e-305,
+         1.5918659999164856e-304, 7.9593299995824279e-305, -2.8018348248838839e-305},
+    };
+    for (const Above& c : above)
+    {
+        BOOST_TEST_CONTEXT("call struck at 1 on a forward of " << std::setprecision(17) << c.forward << ", stdDev "
+                                                               << c.stdDev)
+        {
+            const BlackCalculator plain(Option::Call, 1.0, c.forward, c.stdDev, 0.97);
+            BOOST_CHECK_LE(std::fabs(plain.value() / c.value - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(plain.vega(maturity) / c.vega - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(plain.strikeGamma() / c.strikeGamma - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(plain.rho(maturity) / c.rho - 1.0), 1e-12);
+            const BlackCalculator digital(ext::make_shared<CashOrNothingPayoff>(Option::Call, 1.0, 1.0), c.forward,
+                                          c.stdDev, 0.97);
+            BOOST_CHECK_LE(std::fabs(digital.value() / c.digital - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(digital.rho(maturity) / c.digitalRho - 1.0), 1e-12);
+        }
+    }
+
+    // Then puts struck at 1 whose far argument lies from -37.6 to -38.7 and whose near one lies above the cut, at s
+    // from 1 to 2, where the far probability is a subnormal double or 0: the value, and rho, which reads the near
+    // probability.
+    struct Subnormal
+    {
+        Real forward, stdDev, value, rho;
+    };
+    const Subnormal subnormal[] = {
+        {1.2951655335209504e+16, 1, 3.6839200539126677e-295, -2.7742718629593588e-293},
+        {1.7195250863620896e+20, 1.25, 7.3094178801255366e-296, -4.4386942885881823e-294},
+        {2.491681461066804e+24, 1.5, 1.3888928423954199e-296, -7.0839668474386418e-295},
+        {3.610576287990612e+28, 1.75, 1.6098610448784525e-296, -7.0839668474386308e-295},
+        {5.5693426130963944e+32, 2, 1.8279800899476846e-296, -7.0839668474386328e-295},
+    };
+    for (const Subnormal& c : subnormal)
+    {
+        BOOST_TEST_CONTEXT("put struck at 1 on a forward of " << std::setprecision(17) << c.forward << ", stdDev "
+                                                              << c.stdDev)
+        {
+            const BlackCalculator plain(Option::Put, 1.0, c.forward, c.stdDev, 0.97);
+            BOOST_CHECK_LE(std::fabs(plain.value() / c.value - 1.0), 1e-12);
+            BOOST_CHECK_LE(std::fabs(plain.rho(maturity) / c.rho - 1.0), 1e-12);
+        }
+    }
+
+    // And a put deep in the money at s = 100, whose two arguments both lie past the cut and where K / F overflows
+    // while F / K, a subnormal double, keeps the arguments finite: D K.
+    BOOST_CHECK_LE(std::fabs(BlackCalculator(Option::Put, 1.0e10, 1.0e-300, 100.0, 0.97).value() / 0.97e10 - 1.0),
+                   1e-12);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()

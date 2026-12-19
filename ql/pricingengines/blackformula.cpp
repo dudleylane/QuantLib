@@ -36,6 +36,7 @@
 #include <boost/math/special_functions/fpclassify.hpp>
 #include <boost/math/special_functions/sign.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace
@@ -72,6 +73,91 @@ namespace
 
 namespace QuantLib
 {
+
+    namespace detail
+    {
+        Real blackValueOutOfTheMoney(Real lower, Real x, Real stdDev)
+        {
+            const Real invSqrt2 = M_SQRT_2, invSqrt2Pi = 0.398942280401432677940, sqrtHalfPi = 1.25331413731550025121;
+            const Real z = std::fabs(x) / stdDev, h = 0.5 * stdDev, w = z - h, far = z + h;
+            const Real q = 0.5 * w * w;
+            // Past the density's cut, where the library takes n(w) as 0 (w^2 / 2 >= 690), the two terms are taken:
+            // where w lies past it both are 0, and the value is below e^-690 of min(F, K); where w lies at or below
+            // -37.15 N(-w) is 1 and the far term below e^-690 of the value, so they're exact. From |w| of about
+            // 1.34e154 w^2 overflows, and n(w) below would be NaN.
+            if (q >= 690.0)
+                return w > 0.0 ? 0.0 : Null<Real>();
+            const bool series = z >= 2.0 && stdDev <= 0.25 * z && (z >= 8.0 || std::fabs(x) <= 6.0);
+            // Elsewhere the far term is taken from a little before the cut, at 689, so that no rounding of the far
+            // argument as the two terms take it puts an option past the cut with this form not taken: on both sides of
+            // the cut the form is exact.
+            if (!series && !(0.5 * far * far >= 689.0))
+                return Null<Real>();
+            // n(w), with w^2 / 2 taken as q + qe so that its rounding, about w^2 QL_EPSILON / 2 of n(w), stays out
+            // of it.
+            const Real qe = 0.5 * std::fma(w, w, -2.0 * q);
+            const Real density = std::exp(-q) * (1.0 - qe) * invSqrt2Pi;
+            if (!series)
+            {
+                // Laplace's continued fraction, M(u) = 1 / (u + 1 / (u + 2 / (u + 3 / ...))), from a depth of 24: from
+                // u = 37 its terms fall so fast that a depth of 8 takes it to an ulp.
+                Real ratio = 0.0;
+                for (int m = 24; m >= 1; --m)
+                    ratio = Real(m) / (far + ratio);
+                return lower * (0.5 * std::erfc(w * invSqrt2) - density / (far + ratio));
+            }
+
+            // The terms fall by about (h / z)^2 each, so 2^-54 of the sum takes K of them, about 18.7 / log(z / h): at
+            // most 9 where s = z / 4, h = z / 8.
+            constexpr int maxTerms = 12;
+            std::array<Real, 2 * maxTerms + 1> integral{}; // I_0 .. I_(2 maxTerms)
+            const int terms = std::min(maxTerms, 1 + int(std::ceil(18.7 / std::log(z / h))));
+            const int needed = 2 * terms; // I_0 .. I_(2 terms - 1)
+            if (z >= 8.0)
+            {
+                // r_m = I_m / I_(m-1) = m / (z + r_(m+1)), backward from the fixed point at a depth of 24 more than the
+                // ratios needed, which takes each to within an ulp from z = 8; I_0 = M = 1 / (z + r_1).
+                std::array<Real, 2 * maxTerms + 1> r{};
+                const int depth = 24 + needed;
+                Real ratio = 0.5 * (std::sqrt(z * z + 4.0 * depth) - z);
+                for (int m = depth - 1; m >= 1; --m)
+                {
+                    ratio = Real(m) / (z + ratio);
+                    if (m < needed)
+                        r[m] = ratio;
+                }
+                integral[0] = 1.0 / (z + r[1]);
+                for (int n = 1; n < needed; ++n)
+                    integral[n] = integral[n - 1] * r[n];
+            }
+            else
+            {
+                // M = sqrt(pi / 2) erfc(u) exp(u^2), u = z / sqrt(2) rounded (erfc(u) exp(u^2) is smooth, so u's
+                // rounding moves M by about QL_EPSILON), u^2 as p + e; I_1 = 1 - z M; then forward,
+                // I_(n+1) = n I_(n-1) - z I_n, whose error reaches the value as about QL_EPSILON (x / 2)^(2k) z^2 /
+                // (2k + 1)! in its k-th term.
+                const Real u = z * invSqrt2;
+                const Real p = u * u;
+                const Real e = std::fma(u, u, -p);
+                integral[0] = sqrtHalfPi * std::erfc(u) * std::exp(p) * (1.0 + e);
+                integral[1] = 1.0 - z * integral[0];
+                for (int n = 1; n + 1 < needed; ++n)
+                    integral[n + 1] = Real(n) * integral[n - 1] - z * integral[n];
+            }
+            Real sum = 0.0, coefficient = h; // h^(2k+1) / (2k+1)!
+            for (int k = 0; k < terms; ++k)
+            {
+                const int n = 2 * k + 1;
+                if (k > 0)
+                    coefficient *= h * h / Real((n - 1) * n);
+                const Real term = coefficient * integral[n];
+                sum += term;
+                if (term < 0x1p-54 * sum)
+                    break;
+            }
+            return lower * density * 2.0 * sum;
+        }
+    }
 
     namespace
     {
@@ -142,7 +228,20 @@ namespace QuantLib
 
         CumulativeNormalDistribution phi;
         Real result = Null<Real>();
-        if (blackNearTheForward(stdDev, strike, forward))
+        // Out of the money, from 2 standard deviations to the strike, F N(d1) - K N(d2) is the difference of two terms
+        // about z / s times the value, and where only one of them lies past the cumulative normal's cut, the other was
+        // the value (#660, #669). Below a standard deviation of 64 both forms need |x| >= 2 s (the far term's from
+        // z + s / 2 >= 37.1), and |x| is at most |F - K| / min(F, K): where that is below 1.75 s, which leaves a margin
+        // for the roundings, neither is taken, and the logarithm is left out.
+        if (sign * difference < 0.0 &&
+            (std::fabs(difference) >= 1.75 * stdDev * std::min(forward, strike) || stdDev >= 64.0))
+        {
+            const Real value = detail::blackValueOutOfTheMoney(
+                std::min(forward, strike), logForwardOverStrike(forward, strike, difference), stdDev);
+            if (value != Null<Real>())
+                result = discount * value;
+        }
+        if (result == Null<Real>() && blackNearTheForward(stdDev, strike, forward))
         {
             const Real value = blackValueNearTheForward(sign, strike, forward, difference, stdDev,
                                                         std::log1p(difference / strike), phi);
@@ -422,8 +521,9 @@ namespace QuantLib
         : sign_(Integer(optionType)), halfOptionType_(0.5 * Integer(optionType)),
           signedStrike_(Integer(optionType) * (strike + displacement)),
           signedForward_(Integer(optionType) * (forward + displacement)), strike_(strike + displacement),
-          forward_(forward + displacement), difference_(forward - strike),
-          undiscountedBlackPrice_(undiscountedBlackPrice)
+          forward_(forward + displacement), lower_(std::min(strike_, forward_)), difference_(forward - strike),
+          undiscountedBlackPrice_(undiscountedBlackPrice),
+          outOfTheMoney_(Integer(optionType) * (forward - strike) < 0.0)
         {
             checkParameters(strike, forward, displacement);
             QL_REQUIRE(undiscountedBlackPrice >= 0.0,
@@ -434,6 +534,9 @@ namespace QuantLib
             // (#650). Below QL_EPSILON, where blackFormula() takes the intrinsic value, the form from the density. The
             // forward less the strike is taken before the displacement, as blackFormula() takes it (#651).
             x_ = std::log1p(difference_ / strike_);
+            // Out of the money, the value as blackFormula() takes it there (#660, #669), on x as
+            // logForwardOverStrike() takes it: x_ within a factor 2, log(F / K) further out.
+            xOutOfTheMoney_ = 0.5 * strike_ <= forward_ && forward_ <= 2.0 * strike_ ? x_ : sign_ * signedMoneyness_;
             // A solver takes a bound whose value is close to zero for a root, so from a lower bound of 0 it would stop
             // at any price that's close to zero. A power of two moves the price away from there and leaves every step
             // of the solver as it is. It stops where the forward would overflow, and no price that small is reachable.
@@ -449,9 +552,13 @@ namespace QuantLib
 #endif
             if (stdDev == 0.0)
                 return (std::max(sign_ * difference_, Real(0.0)) - undiscountedBlackPrice_) * scale_;
-            Real result = blackNearTheForward(stdDev, strike_, forward_) ?
-                              blackValueNearTheForward(sign_, strike_, forward_, difference_, stdDev, x_, N_) :
+            // Below a standard deviation of 64 both of the function's forms need |x| >= 2 s: with a margin for the
+            // roundings, the test leaves the call out nearer the forward, and changes no value.
+            Real result = outOfTheMoney_ && (std::fabs(xOutOfTheMoney_) >= 1.75 * stdDev || stdDev >= 64.0) ?
+                              detail::blackValueOutOfTheMoney(lower_, xOutOfTheMoney_, stdDev) :
                               Null<Real>();
+            if (result == Null<Real>() && blackNearTheForward(stdDev, strike_, forward_))
+                result = blackValueNearTheForward(sign_, strike_, forward_, difference_, stdDev, x_, N_);
             if (result == Null<Real>())
             {
                 Real temp = halfOptionType_ * stdDev;
@@ -473,14 +580,20 @@ namespace QuantLib
             Real signedD1 = blackNearTheForward(stdDev, strike_, forward_) ?
                                 x_ / stdDev + 0.5 * stdDev :
                                 signedMoneyness_ / stdDev + halfOptionType_ * stdDev;
-            return std::fabs(signedForward_) * N_.derivative(signedD1) * scale_;
+            Real slope = std::fabs(signedForward_) * N_.derivative(signedD1);
+            // A put's d1 lies past the cut before its d2 does, and F n(d1) = K n(d2) (#669).
+            if (slope == 0.0 && outOfTheMoney_)
+                slope = lower_ * N_.derivative(std::fabs(xOutOfTheMoney_) / stdDev - 0.5 * stdDev);
+            return slope * scale_;
         }
 
       private:
         Integer sign_;
         Real halfOptionType_;
-        Real signedStrike_, signedForward_, strike_, forward_, difference_;
+        Real signedStrike_, signedForward_, strike_, forward_, lower_, difference_;
         Real undiscountedBlackPrice_, signedMoneyness_, x_;
+        Real xOutOfTheMoney_;
+        bool outOfTheMoney_;
         Real scale_ = 1.0;
         CumulativeNormalDistribution N_;
     };
