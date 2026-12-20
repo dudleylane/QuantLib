@@ -29,6 +29,7 @@
 
 #include <ql/math/distributions/normaldistribution.hpp>
 #include <ql/math/functional.hpp>
+#include <ql/math/solvers1d/brent.hpp>
 #include <ql/math/solvers1d/newtonsafe.hpp>
 #include <ql/pricingengines/blackformula.hpp>
 #include <boost/math/distributions/normal.hpp>
@@ -551,12 +552,18 @@ namespace QuantLib
             // Out of the money, the value as blackFormula() takes it there (#660, #669), on x as
             // logForwardOverStrike() takes it: x_ within a factor 2, log(F / K) further out.
             xOutOfTheMoney_ = 0.5 * strike_ <= forward_ && forward_ <= 2.0 * strike_ ? x_ : sign_ * signedMoneyness_;
-            // A solver takes a bound whose value is close to zero for a root, so from a lower bound of 0 it would stop
-            // at any price that's close to zero. A power of two moves the price away from there and leaves every step
-            // of the solver as it is. It stops where the forward would overflow, and no price that small is reachable.
-            if (undiscountedBlackPrice > 0.0 && close(undiscountedBlackPrice, 0.0))
-                scale_ = std::ldexp(
-                    1.0, std::min(-std::ilogb(undiscountedBlackPrice), 1000 - std::ilogb(forward + displacement)));
+            // A solver takes a bound whose value is close to zero for a root, and next to zero close is absolute:
+            // within (42 QL_EPSILON)^2, about 8.7e-29. From a lower bound of 0 it would stop at any price that small,
+            // and at the upper one wherever the value there is that near the price, however far below it the root
+            // lies, as far out of the money at prices up to about 1e-20 (#702). A power of two that puts the price in
+            // [1, 2) makes both tests relative to it and leaves every step of the solver as it is. From a price of
+            // 2^-40 up they pass only where the value is the price already: a double other than the price lies at
+            // least 2^-93, about 1.0e-28, from it. The power stops where the value could overflow, and from a forward
+            // of about 2^1001 at 1: below 1 it would shrink the value with the price, and the tests would pass where
+            // they don't without it, as at 0 for a put whose root lies above 24.
+            if (undiscountedBlackPrice > 0.0 && undiscountedBlackPrice < 0x1p-40)
+                scale_ = std::ldexp(1.0, std::max(0, std::min(-std::ilogb(undiscountedBlackPrice),
+                                                              1000 - std::ilogb(forward + displacement))));
         }
 
         Real operator()(Real stdDev) const
@@ -600,6 +607,8 @@ namespace QuantLib
                 slope = lower_ * N_.derivative(std::fabs(xOutOfTheMoney_) / stdDev - 0.5 * stdDev);
             return slope * scale_;
         }
+        // |log(F / K)| on the sums, as the value takes it out of the money.
+        Real absoluteLogRatio() const { return std::fabs(xOutOfTheMoney_); }
 
       private:
         Integer sign_;
@@ -626,6 +635,10 @@ namespace QuantLib
             const BlackImpliedStdDevHelper& f_;
             Real unit_;
         };
+
+        // Where blackFormulaImpliedStdDev() checks its answer against the price a whole accuracy below it: where
+        // V / vega, about s^3 / log(F / K)^2 far out of the money, can lie below this many accuracies (#670).
+        constexpr Real newtonShortStepCheck = 4.0;
     }
 
 
@@ -680,21 +693,43 @@ namespace QuantLib
         NewtonSafe solver;
         solver.setMaxEvaluations(maxIterations);
         Real minSdtDev = 0.0, maxStdDev = 24.0; // 24 = 300% * sqrt(60)
-        Real stdDev = solver.solve(f, accuracy, guess, minSdtDev, maxStdDev);
-        if (accuracy > 0.0 && accuracy < QL_EPSILON && stdDev > 0.0)
+        // The solver's steps don't shrink below an ulp of the root, so at an accuracy of less than a few of its ulps
+        // it can run out of evaluations: from a root of about 1 up, below an ulp of it (#672). The first solve takes
+        // at least 16 QL_EPSILON times the bracket's end, 16 ulps of any root in it or more; an accuracy that isn't
+        // positive is refused, as before.
+        const Real firstAccuracy = accuracy > 0.0 ? std::max(accuracy, 16.0 * QL_EPSILON * maxStdDev) : accuracy;
+        Real stdDev = solver.solve(f, firstAccuracy, guess, minSdtDev, maxStdDev);
+        // The last solve's unit, and its accuracy in that unit.
+        Real unit = 1.0, accuracyInUnits = firstAccuracy;
+        if (accuracy < firstAccuracy && stdDev > 0.0)
         {
-            // The solver takes an accuracy below QL_EPSILON as QL_EPSILON, which near the forward can be more than the
-            // standard deviation itself (#650). There the root found is the guess of a second solve, on stdDev / unit:
-            // unit is a power of two, so each of its steps and tests is the one on stdDev divided exactly, at the
-            // accuracy asked or at 16 ulps of the root found, whichever is more, since the solver's steps don't shrink
-            // below an ulp. From a root of 1/16 up 16 ulps are QL_EPSILON or more, and the root found stands. unit is
+            // Below that the root found is the guess of a second solve, on stdDev / unit: unit is a power of two, so
+            // each of its steps and tests is the one on stdDev divided exactly, at the accuracy asked or at 16 ulps of
+            // the root found, whichever is more, as the solver takes an accuracy below QL_EPSILON as QL_EPSILON. Near
+            // the forward the first solve's accuracy can be more than the standard deviation itself (#650). unit is
             // at least 2^-1000, so that 24 / unit is finite.
-            const Real unit = std::ldexp(
-                1.0, std::max({std::ilogb(accuracy) - std::ilogb(QL_EPSILON), std::ilogb(stdDev) + 4, -1000}));
-            if (unit < 1.0)
+            unit = std::ldexp(1.0,
+                              std::max({std::ilogb(accuracy) - std::ilogb(QL_EPSILON), std::ilogb(stdDev) + 4, -1000}));
+            accuracyInUnits = std::max(accuracy / unit, QL_EPSILON);
+            const BlackImpliedStdDevHelperInUnits g(f, unit);
+            stdDev = unit * solver.solve(g, accuracy / unit, stdDev / unit, minSdtDev / unit, maxStdDev / unit);
+        }
+        // Far out of the money the solver's step, (V - P) / vega = Delta (1 - P / V), is about Delta = V / vega, about
+        // s^3 / x^2, wherever the price at the iterate is many times the target, however far below it the root lies,
+        // and the solve stops on the first step shorter than the accuracy: where Delta is below it, up to 0.56 of s
+        // above the root (#670). The value is convex there, so only a step from above stops short, and the answer is
+        // more than the accuracy off only where the price a whole accuracy below it is still above the target. There
+        // Brent's method takes the root between 0 and that point: it stops on the bracket's width, within the accuracy.
+        const Real stepAccuracy = unit * accuracyInUnits, x = f.absoluteLogRatio();
+        if (stdDev > stepAccuracy && stdDev * stdDev * stdDev < newtonShortStepCheck * stepAccuracy * x * x)
+        {
+            const BlackImpliedStdDevHelperInUnits g(f, unit);
+            const Real below = stdDev / unit - accuracyInUnits;
+            if (g(below) > 0.0)
             {
-                const BlackImpliedStdDevHelperInUnits g(f, unit);
-                stdDev = unit * solver.solve(g, accuracy / unit, stdDev / unit, minSdtDev / unit, maxStdDev / unit);
+                Brent brent;
+                brent.setMaxEvaluations(maxIterations);
+                stdDev = unit * brent.solve(g, accuracyInUnits, 0.5 * below, 0.0, below);
             }
         }
         QL_ENSURE(stdDev >= 0.0, "stdDev (" << stdDev << ") must be non-negative");
@@ -735,7 +770,11 @@ namespace QuantLib
         {
             return cs + Nm(x, v) + w * Np(x, v);
         }
-        Real G(Real v, Real x, Real cs, Real w)
+        // Also sets rounding to about how far q's rounding moves G, over QL_EPSILON: q is known to about QL_EPSILON q,
+        // which moves its quantile k by that over the normal density n(k), and G by its slope in k, G / root on either
+        // branch, times that. q / n(k) is the Mills ratio M(-k), at most sqrt(pi / 2), where k <= 0, and
+        // q M(k) / (1 - q), M(k) at most sqrt(pi / 2) and 1 / k, where k > 0, growing as q nears 1 (#671, #672).
+        Real G(Real v, Real x, Real cs, Real w, Real& rounding)
         {
             const Real q = F(v, x, cs, w) / (1 + w);
 
@@ -746,14 +785,36 @@ namespace QuantLib
             const Real root = std::sqrt(k * k + 2 * std::fabs(x));
 
             // k + root cancels for k well below 0.
-            return k >= 0.0 ? Real(k + root) : Real(2 * std::fabs(x) / (root - k));
+            const Real g = k >= 0.0 ? Real(k + root) : Real(2 * std::fabs(x) / (root - k));
+            const Real sqrtHalfPi = 1.25331413731550025121;
+            rounding =
+                (root > 0.0 ? g / root : 1.0) * (k > 0.0 ? q * std::min(sqrtHalfPi, 1.0 / k) / (1.0 - q) : sqrtHalfPi);
+            return g;
         }
     }
 
     namespace
     {
-        // Where blackFormulaImpliedStdDevLiRS() hands over to Newton's method within a factor 2 of the forward.
-        constexpr Real lirsNearForwardGuess = 0x1p-20, lirsNearForwardAccuracy = 0x1p-46;
+        // Where blackFormulaImpliedStdDevLiRS() hands over to Newton's method within a factor 2 of the forward, and
+        // from how many standard deviations out by its guess (#670).
+        constexpr Real lirsNearForwardGuess = 0x1p-20, lirsNearForwardAccuracy = 0x1p-46, lirsFarOutOfTheMoney = 5.0;
+
+        // Whether the root lies within blackFormulaImpliedStdDev()'s search: it takes the option out of the money, at
+        // the price it takes for it, and searches standard deviations up to 24, so where that option's value there
+        // reaches the price, and where its first test doesn't take 0 for the root: where the price times the power
+        // of two BlackImpliedStdDevHelper takes stays below about 8.7e-29, as for a put priced below about 8e-330 of
+        // the forward (#705), the value at 0 is close to zero.
+        bool newtonBracketsTheRoot(
+            Option::Type optionType, Real strike, Real forward, Real blackPrice, Real discount, Real displacement)
+        {
+            if ((optionType == Option::Put && strike > forward) || (optionType == Option::Call && strike < forward))
+            {
+                blackPrice = std::max(blackPrice - Integer(optionType) * (forward - strike) * discount, Real(0.0));
+                optionType = optionType == Option::Put ? Option::Call : Option::Put;
+            }
+            const BlackImpliedStdDevHelper f(optionType, strike, forward, blackPrice / discount, displacement);
+            return !close(f(0.0), 0.0) && f(24.0) >= 0.0;
+        }
     }
 
     Real blackFormulaImpliedStdDevLiRS(Option::Type optionType,
@@ -814,20 +875,35 @@ namespace QuantLib
         // out of iterations or stops further off than asked (#650). There Newton's method on blackFormula()'s own
         // value near the forward takes it, from the same guess: below a guess of 2^-20, and below an accuracy of
         // 2^-46, (1 + w) / 2 times that above 1, where the guess is below 1. From about 1 up the iteration resolves
-        // the standard deviation relatively, and below the doubles' spacing there each of the two solvers stops on
-        // options where the other can't.
+        // the standard deviation relatively, to the floor of its steps below.
+        // Far out of the money its step is Newton's on the price, about s / c^2 at c = |x| / s standard deviations out
+        // wherever the price at the iterate is many times the target, however far the root lies: from RS's guess, up
+        // to 12 % above the root, it took about 0.1 c^2 steps, stopped short where s / c^2 is below the accuracy, and
+        // from about 31 out ran out of its 100 iterations (#670). From 5 out by the guess Newton's method takes it,
+        // which checks its own answer there, where the root lies within its search, up to a standard deviation of 24:
+        // RS's guess can lie below 24 where the root doesn't.
         // A displacement below 0, which this iteration takes and Newton's method refuses, hands over on the sums.
-        if (0.5 * strike <= forward && forward <= 2.0 * strike &&
-            (guess < lirsNearForwardGuess ||
-             (guess < 1.0 && accuracy < lirsNearForwardAccuracy * std::max(1.0, 0.5 * (1.0 + w)))))
-            return displacement >= 0.0 ?
-                       blackFormulaImpliedStdDev(optionType, strikeBefore, forwardBefore, blackPrice, discount,
-                                                 displacement, guess, accuracy, maxIterations) :
-                       blackFormulaImpliedStdDev(optionType, strike, forward, blackPrice, discount, 0.0, guess,
-                                                 accuracy, maxIterations);
+        const Real newtonStrike = displacement >= 0.0 ? strikeBefore : strike,
+                   newtonForward = displacement >= 0.0 ? forwardBefore : forward,
+                   newtonDisplacement = displacement >= 0.0 ? displacement : 0.0;
+        const bool nearTheForward = 0.5 * strike <= forward && forward <= 2.0 * strike;
+        if ((nearTheForward &&
+             (guess < lirsNearForwardGuess ||
+              (guess < 1.0 && accuracy < lirsNearForwardAccuracy * std::max(1.0, 0.5 * (1.0 + w))))) ||
+            (guess < 24.0 && -x >= lirsFarOutOfTheMoney * guess &&
+             newtonBracketsTheRoot(optionType, newtonStrike, newtonForward, blackPrice, discount, newtonDisplacement)))
+            return blackFormulaImpliedStdDev(optionType, newtonStrike, newtonForward, blackPrice, discount,
+                                             newtonDisplacement, guess, accuracy, maxIterations);
 
+        // Its step is alphaK times G - vk, known no closer than alphaK times an ulp of vk and G's rounding, so it can't
+        // fall far below that floor, which can be many ulps of the standard deviation where q nears 1. Where twice the
+        // floor is more than the accuracy, as outside the factor 2 at accuracies below about 1e-13 of the standard
+        // deviation and below an ulp of it from about 1 up, the iteration stops on a step below it once its steps have
+        // changed sign: until then the iterates approach the root from one side, and a step below the floor can be
+        // less than what's left. It ran out of iterations (#671, #672).
         Size nIter = 0;
-        Real dv, vk, vkp1 = guess;
+        Real dv, vk, vkp1 = guess, step = 0.0;
+        bool atItsFloor;
 
         do
         {
@@ -835,11 +911,15 @@ namespace QuantLib
             const Real alphaK = (1 + w) / (1 + phi(x, vk));
             // alphaK can reach the billions. As alphaK * G + (1 - alphaK) * vk, the step would be what's left of two
             // large numbers, with more rounding than the step needs, of a size that depends on the compiler's flags.
-            vkp1 = vk + alphaK * (G(vk, x, cs, w) - vk);
-            dv = std::fabs(vkp1 - vk);
-        } while (dv > accuracy && ++nIter < maxIterations);
+            Real rounding;
+            vkp1 = vk + alphaK * (G(vk, x, cs, w, rounding) - vk);
+            const Real previousStep = step;
+            step = vkp1 - vk;
+            dv = std::fabs(step);
+            atItsFloor = dv <= 2.0 * alphaK * (vk + rounding) * QL_EPSILON && step * previousStep < 0.0;
+        } while (dv > accuracy && !atItsFloor && ++nIter < maxIterations);
 
-        QL_REQUIRE(dv <= accuracy, "max iterations exceeded");
+        QL_REQUIRE(dv <= accuracy || atItsFloor, "max iterations exceeded");
         QL_REQUIRE(vk >= 0.0, "stdDev (" << vk << ") must be non-negative");
 
         return vk;
