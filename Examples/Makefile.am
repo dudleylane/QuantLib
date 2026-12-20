@@ -120,9 +120,19 @@ dist-hook:
 	    cp $(srcdir)/$$i/CMakeLists.txt $(distdir)/$$i/ \
 	; done
 
-.PHONY: check-examples
+# One target per example, so that `make -j N -O check-examples` runs N at a time and prints each
+# one's output whole when it ends; without -j they run one at a time and stop at the first that
+# fails.  MarketModels and BermudanSwaption, which take most of the time, start first: started
+# late, either would run on alone after the rest.  The targets are named in variables because
+# automake reads a line that starts with $(EXAMPLES:=.run) as an assignment.
+EXAMPLE_RUNS = $(EXAMPLES:=.run)
+EXAMPLE_RUNS_FIRST = $(filter BermudanSwaption/BermudanSwaption.run MarketModels/MarketModels.run,$(EXAMPLE_RUNS))
 
-check-examples: $(EXAMPLES)
-	for i in $(EXAMPLES); do echo "========" && echo $$i && $$i || break -1 ; done
+.PHONY: check-examples $(EXAMPLE_RUNS)
+
+check-examples: $(EXAMPLE_RUNS_FIRST) $(EXAMPLE_RUNS)
+
+$(EXAMPLE_RUNS): %.run: %
+	@echo "========" && echo $* && $*
 
 endif
