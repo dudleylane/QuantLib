@@ -558,15 +558,21 @@ namespace QuantLib
             // lies, as far out of the money at prices up to about 1e-20 (#702). A power of two that puts the price in
             // [1, 2) makes both tests relative to it and leaves every step of the solver as it is. From a price of
             // 2^-40 up they pass only where the value is the price already: a double other than the price lies at
-            // least 2^-93, about 1.0e-28, from it. The power stops where the value could overflow; at 2^1023, the
-            // largest finite power of two, which still takes a double's least distance from a price, 2^-1074, to
-            // 2^-51 (past 2^1023 the power was infinite below a price of 2^-1023 on forwards below about 2^-23, #704);
-            // and from a forward of about 2^1001 at 1: below 1 it would shrink the value with the price, and the tests
-            // would pass where they don't without it, as at 0 for a put whose root lies above 24.
+            // least 2^-93, about 1.0e-28, from it. The power stops where the function could overflow: at 2^1000 over
+            // the most the option can be worth, the forward for a call and the strike for a put, or over the price
+            // where that is more, as the function is at most the larger of the two (over the forward for a put too, the
+            // power left a put's price below 8.7e-29 wherever it lay below about 8e-330 of the forward, and Newton's
+            // method took 0 for its root, #705); at 2^1023, the largest finite power of two, which still takes a
+            // double's least distance from a price, 2^-1074, to 2^-51 (past 2^1023 the power was infinite below a price
+            // of 2^-1023 on forwards below about 2^-23, #704); and at 1 from a bound of about 2^1001: below 1 it would
+            // shrink the function with the price, and the tests would pass where they don't without it.
             if (undiscountedBlackPrice > 0.0 && undiscountedBlackPrice < 0x1p-40)
-                scale_ = std::ldexp(1.0, std::max(0, std::min({-std::ilogb(undiscountedBlackPrice),
-                                                               1000 - std::ilogb(forward + displacement),
-                                                               std::numeric_limits<Real>::max_exponent - 1})));
+            {
+                const Real bound = std::max(optionType == Option::Call ? forward_ : strike_, undiscountedBlackPrice);
+                scale_ =
+                    std::ldexp(1.0, std::max(0, std::min({-std::ilogb(undiscountedBlackPrice), 1000 - std::ilogb(bound),
+                                                          std::numeric_limits<Real>::max_exponent - 1})));
+            }
         }
 
         Real operator()(Real stdDev) const
@@ -805,8 +811,8 @@ namespace QuantLib
         // Whether the root lies within blackFormulaImpliedStdDev()'s search: it takes the option out of the money, at
         // the price it takes for it, and searches standard deviations up to 24, so where that option's value there
         // reaches the price, and where its first test doesn't take 0 for the root: where the price times the power
-        // of two BlackImpliedStdDevHelper takes stays below about 8.7e-29, as for a put priced below about 8e-330 of
-        // the forward (#705), the value at 0 is close to zero.
+        // of two BlackImpliedStdDevHelper takes stays below about 8.7e-29, as at prices below about 8e-330 of the most
+        // the option can be worth, the value at 0 is close to zero.
         bool newtonBracketsTheRoot(
             Option::Type optionType, Real strike, Real forward, Real blackPrice, Real discount, Real displacement)
         {
