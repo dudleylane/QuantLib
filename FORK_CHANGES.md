@@ -1551,6 +1551,64 @@ nothing ordered the three stores that published the cache.
     `du exited 1 (#401)` after the cache's size, and the job went on and
     passed.
 
+- The sanitizer jobs' examples run two at a time (2026-12-20,
+  [PR #715](https://github.com/dudleylane/QuantLib/pull/715),
+  `f69c0148b`; [#710](https://github.com/dudleylane/QuantLib/issues/710)).
+  asan's job is a pull request's longest and sets the run's length: in
+  PR #708's run it took 60.7 minutes, the last 20.5 alone, and its last
+  8.0 ran the 21 examples one at a time, in `check-examples`' one shell
+  loop.
+  - **The change.** `Examples/Makefile.am` gives each example a target of
+    its own, so `make -j N -O check-examples` runs N at a time and prints
+    each one's output whole when it ends. MarketModels and
+    BermudanSwaption, which take 80 % of the time, start first. Without
+    `-j` the examples still run one at a time and stop at the first that
+    fails, now with those two first, which is how the non-default job and
+    Coverage run them. The examples step that asan and ubsan share runs
+    `make -j2 -O check-examples`.
+  - **Evidence.** On this host, in asan's build of `master`'s code with
+    nothing else running, the examples took 473 s one at a time
+    (MarketModels 251 s, BermudanSwaption 128 s, the other 19 together
+    94 s); two at a time 363 s in the list's order and 279 s with those
+    two first; four at a time 298 s and 277 s. Two at a time with those
+    two first is within 1 % of four, so the step runs two. Two at a time,
+    18 of the 21 examples printed what they print run alone, line for
+    line; MarketModels differed only in the times it prints, and
+    DiscreteHedging and GlobalOptimizer, which seed their random numbers
+    from the clock, in the last digits of a few figures. actionlint
+    1.7.12 passes on the five workflow files, and automake reads the new
+    rule without a warning.
+  - **Not changed.** asan's suite stays one process: as two or four
+    processes, which took 1,285 and 707 s, they took 6.95 and 9.60 GiB
+    together, over the 6 and 8 GiB set beforehand as what the host can
+    spare beside the other jobs' builds
+    ([#714](https://github.com/dudleylane/QuantLib/issues/714)). ubsan's
+    and the non-default build's suites stay one process too: their jobs
+    end before asan's, so parts would shorten no run. That departs from
+    the rule set beforehand, which had them take four parts whatever
+    asan took. The non-default job's examples stay one at a time for the
+    same reason, and because its OpenMP regions each take all the host's
+    CPUs, so several at once there are unmeasured. Coverage's stay one at
+    a time: it runs only on pushes to `master`, and every example there
+    adds to the same coverage files.
+  - **What stops being checked.** Nothing the jobs verify. The log lists
+    the examples in the order they end, and an example that never ends is
+    the one whose block is missing; what it had printed may not reach the
+    log, where one at a time it did.
+  - **First run.** The pull request's own, on `cc1c34d35`: asan's examples
+    step took 4.3 minutes, from 8.0 in PR #708's run, and ubsan's 6.5, from
+    10.8; the non-default job's, one at a time, took 6.8, from 6.5; each ran
+    all 21 examples. The run took 53.3 minutes, from 60.7, and of the
+    difference only the examples' 3.7 minutes are the change's: asan's
+    tests, which it doesn't touch, took 41.4 minutes, from 48.9, and its job
+    waited 4.9 minutes for a runner. The host's available memory stayed at
+    or above 19.0 GiB. On the merge's push, `f69c0148b`, asan's examples
+    step took 4.3 minutes, ubsan's 6.1 and the non-default job's 6.6, and
+    Coverage's, which runs them one at a time, now with MarketModels and
+    BermudanSwaption first, 4.2, as it did on PR #711's merge; each ran all
+    21 examples, all 9 jobs passed at their first attempt, and the host's
+    available memory stayed at or above 15.5 GiB.
+
 ## Sibling repositories
 
 - **dudleylane/QuantLib-SWIG — deleted 2026-08-15.** It was a real GitHub
