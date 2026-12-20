@@ -38,6 +38,8 @@
 #include <ql/math/interpolations/bilinearinterpolation.hpp>
 #include <ql/termstructures/volatility/abcd.hpp>
 #include <boost/math/special_functions/sign.hpp>
+#include <cstring>
+#include <new>
 
 using namespace QuantLib;
 using namespace boost::unit_test;
@@ -934,6 +936,64 @@ BOOST_AUTO_TEST_CASE(testGaussKronrodAdaptiveEvaluationLimit)
         BOOST_CHECK_EQUAL(justEnough.numberOfEvaluations(), needed);
         BOOST_CHECK(justEnough.integrationSuccess());
     }
+}
+
+BOOST_AUTO_TEST_CASE(testAbsoluteErrorOfEachIntegration)
+{
+    BOOST_TEST_MESSAGE("Testing that each integration reports its own error estimate...");
+
+    // On x^14 the Kronrod rule is exact and the Gauss rule is off by h^15 (7!)^4 / (15 (14!)^2) on an
+    // interval of width h, so at this accuracy the adaptive rule splits [0, 1] once and accepts both
+    // halves, each off by that at h = 1/2.
+    const auto f = [](Real x) { return std::pow(x, 14); };
+    const Real halfError = std::pow(0.5, 15) * std::pow(5040.0, 4) / (15 * std::pow(87178291200.0, 2));
+    const Real noEstimate = Null<Real>();
+
+    // The integrator is built over memory whose every bit is set, so that a member its constructor left
+    // unwritten would read as a NaN or as the largest Size. Before any integration there is no estimate
+    // and no evaluation.
+    alignas(GaussKronrodAdaptive) unsigned char memory[sizeof(GaussKronrodAdaptive)];
+    std::memset(memory, 0xFF, sizeof(memory));
+    GaussKronrodAdaptive& adaptive = *new (memory) GaussKronrodAdaptive(1e-9, 1000);
+    BOOST_CHECK_EQUAL(adaptive.absoluteError(), noEstimate);
+    BOOST_CHECK_EQUAL(adaptive.numberOfEvaluations(), Size(0));
+    BOOST_CHECK(!adaptive.integrationSuccess());
+
+    // The adaptive rule reports the sum of its accepted intervals' differences, and each call its own.
+    for (Integer call = 1; call <= 2; ++call)
+    {
+        BOOST_TEST_CONTEXT("call " << call)
+        {
+            BOOST_CHECK_CLOSE(adaptive(f, 0.0, 1.0), 1.0 / 15, 1e-12);
+            BOOST_CHECK_CLOSE(adaptive.absoluteError(), 2 * halfError, 1.0);
+            BOOST_CHECK_EQUAL(adaptive.numberOfEvaluations(), Size(45));
+            BOOST_CHECK(adaptive.integrationSuccess());
+        }
+    }
+
+    // A call that throws leaves no estimate, though it accepted the first half before it ran out.
+    adaptive.setMaxEvaluations(30);
+    BOOST_CHECK_EXCEPTION(adaptive(f, 0.0, 1.0), Error,
+                          ExpectedErrorMessage("maximum number of function evaluations exceeded"));
+    BOOST_CHECK_EQUAL(adaptive.absoluteError(), noEstimate);
+    BOOST_CHECK(!adaptive.integrationSuccess());
+
+    // An empty interval is integrated exactly, with no evaluation.
+    adaptive.setMaxEvaluations(1000);
+    adaptive(f, 0.0, 1.0);
+    BOOST_CHECK_EQUAL(adaptive(f, 0.5, 0.5), 0.0);
+    BOOST_CHECK_EQUAL(adaptive.absoluteError(), 0.0);
+    BOOST_CHECK_EQUAL(adaptive.numberOfEvaluations(), Size(0));
+    BOOST_CHECK(adaptive.integrationSuccess());
+    adaptive.~GaussKronrodAdaptive();
+
+    // A rule that records its estimate on each of its returns reports 0 there too, where it had
+    // reported the previous call's.
+    const GaussKronrodNonAdaptive nonAdaptive(1e-10, 1000, 0.0);
+    nonAdaptive([](Real x) { return std::sqrt(x); }, 0.0, 1.0);
+    BOOST_CHECK_GT(nonAdaptive.absoluteError(), 0.0);
+    BOOST_CHECK_EQUAL(nonAdaptive(f, 1.0, 1.0), 0.0);
+    BOOST_CHECK_EQUAL(nonAdaptive.absoluteError(), 0.0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

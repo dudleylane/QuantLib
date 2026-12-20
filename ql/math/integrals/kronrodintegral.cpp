@@ -264,7 +264,12 @@ namespace QuantLib
 
     Real GaussKronrodAdaptive::integrate(const std::function<Real(Real)>& f, Real a, Real b) const
     {
-        return integrateRecursively(f, a, b, absoluteAccuracy(), 0);
+        // The error is the sum of the differences between the accepted intervals' Kronrod and Gauss estimates,
+        // which the tolerances, halved at each split, bound by the accuracy; it is recorded once the call returns.
+        Real error = 0.0;
+        const Real result = integrateRecursively(f, a, b, absoluteAccuracy(), 0, error);
+        setAbsoluteError(error);
+        return result;
     }
 
     // weights for 7-point Gauss-Legendre integration
@@ -284,7 +289,7 @@ namespace QuantLib
                                 0.949107912342758524526189684047851, 0.991455371120812639206854697526329};
 
     Real GaussKronrodAdaptive::integrateRecursively(
-        const std::function<Real(Real)>& f, Real a, Real b, Real tolerance, Size depth) const
+        const std::function<Real(Real)>& f, Real a, Real b, Real tolerance, Size depth, Real& error) const
     {
         // Above the minimum depth an interval is split without being evaluated, as its estimates would be
         // discarded whatever they were; one too narrow to split is evaluated instead (#346).
@@ -292,8 +297,8 @@ namespace QuantLib
         {
             const Real center = (a + b) / 2;
             if (a < center && center < b)
-                return integrateRecursively(f, a, center, tolerance / 2, depth + 1) +
-                       integrateRecursively(f, center, b, tolerance / 2, depth + 1);
+                return integrateRecursively(f, a, center, tolerance / 2, depth + 1, error) +
+                       integrateRecursively(f, center, b, tolerance / 2, depth + 1, error);
         }
 
         QL_REQUIRE(numberOfEvaluations() + 15 <= maxEvaluations(), "maximum number of function evaluations exceeded");
@@ -348,6 +353,7 @@ namespace QuantLib
         // in two and integrate recursively
         if (std::fabs(k15 - g7) < tolerance)
         {
+            error += std::fabs(k15 - g7);
             return k15;
         }
         else
@@ -357,8 +363,8 @@ namespace QuantLib
             // also bounds the recursion.
             QL_REQUIRE(a < center && center < b, "cannot reach the required accuracy: the interval at x = "
                                                      << center << " can't be split further");
-            return integrateRecursively(f, a, center, tolerance / 2, depth + 1) +
-                   integrateRecursively(f, center, b, tolerance / 2, depth + 1);
+            return integrateRecursively(f, a, center, tolerance / 2, depth + 1, error) +
+                   integrateRecursively(f, center, b, tolerance / 2, depth + 1, error);
         }
     }
 

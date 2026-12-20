@@ -118,7 +118,8 @@ namespace QuantLib
         Real integrate(const std::function<Real(Real)>& f, Real a, Real b) const override;
 
       private:
-        Real integrateRecursively(const std::function<Real(Real)>& f, Real a, Real b, Real tolerance, Size depth) const;
+        Real integrateRecursively(
+            const std::function<Real(Real)>& f, Real a, Real b, Real tolerance, Size depth, Real& error) const;
         Size minimumDepth_;
     };
 }
