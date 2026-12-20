@@ -2426,6 +2426,74 @@ BOOST_AUTO_TEST_CASE(testImpliedStdDevAtSmallPricesNearTheirLimit)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testImpliedStdDevAtSubnormalPrices)
+{
+    BOOST_TEST_MESSAGE("Testing implied standard deviations at subnormal prices on small forwards...");
+
+    // #704: below a price of 2^-40 BlackImpliedStdDevHelper takes its value in units of the power of two that puts the
+    // price in [1, 2), no higher than 2^1000 over the forward. Below a price of 2^-1023, on forwards below about 2^-23,
+    // that power passed 2^1023, the largest finite power of two, and was infinite: every value the solver read was
+    // infinite or NaN, and Newton's method ran out of its evaluations, as LiRS did wherever it hands an option over to
+    // it, from 5 standard deviations out (#670). Each option's forward, strike and displacement are halved together
+    // until its price is subnormal, and in the second set, for half of its options, 32 times more; blackFormula()
+    // prices it, and both take it back from their default guesses at the default accuracy: every one, and within the
+    // accuracy of s where the price fixes s to a tenth of it.
+    const Real accuracy = 1.0e-6;
+    const auto check = [accuracy](Option::Type type, Real strike, Real forward, Real s, Real discount,
+                                  Real displacement, int moreHalvings)
+    {
+        Real price = blackFormula(type, strike, forward, s, discount, displacement);
+        const auto halve = [&](int times)
+        {
+            strike = std::ldexp(strike, -times);
+            forward = std::ldexp(forward, -times);
+            displacement = std::ldexp(displacement, -times);
+            price = blackFormula(type, strike, forward, s, discount, displacement);
+        };
+        while (price >= std::numeric_limits<Real>::min())
+            halve(8);
+        if (moreHalvings > 0)
+            halve(moreHalvings);
+        const Real rounding = std::max(4.0 * QL_EPSILON * price, std::numeric_limits<Real>::denorm_min());
+        const bool fixed =
+            rounding < 0.1 * accuracy * blackFormulaStdDevDerivative(strike, forward, s, discount, displacement);
+        BOOST_TEST_CONTEXT(type << " struck at " << strike << ", forward " << forward << ", displacement "
+                                << displacement << ", stdDev " << s << ", price " << price)
+        {
+            Real newton = Null<Real>(), lirs = Null<Real>();
+            BOOST_CHECK_NO_THROW(newton =
+                                     blackFormulaImpliedStdDev(type, strike, forward, price, discount, displacement));
+            BOOST_CHECK_NO_THROW(
+                lirs = blackFormulaImpliedStdDevLiRS(type, strike, forward, price, discount, displacement));
+            if (fixed)
+            {
+                BOOST_CHECK_LE(std::fabs(newton - s), accuracy);
+                BOOST_CHECK_LE(std::fabs(lirs - s), accuracy);
+            }
+        }
+    };
+
+    // The issue's options: struck at half and twice the forward, out of the money, at a discount of 1.
+    for (Real forward : {1.0e-310, 1.0e-305, 1.0e-200, 1.0e-30})
+        for (Real ratio : {0.5, 2.0})
+            for (Real s : {0.2, 1.0, 3.0})
+                check(ratio > 1.0 ? Option::Call : Option::Put, ratio * forward, forward, s, 1.0, 0.0, 0);
+
+    // Far out of the money, c standard deviations on the displaced forward and strike, where LiRS hands the option
+    // over to Newton's method.
+    for (Real s : {0.01, 0.1, 0.5})
+        for (Real c : {8.0, 20.0})
+            for (Option::Type type : {Option::Call, Option::Put})
+                for (Real displacement : {0.0, 0.5e-10})
+                    for (int moreHalvings : {0, 32})
+                    {
+                        const Real forward = 1.0e-10;
+                        const Real strike = (forward + displacement) * std::exp(Integer(type) * c * s) - displacement;
+                        if (strike > 0.0)
+                            check(type, strike, forward, s, 0.6, displacement, moreHalvings);
+                    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()

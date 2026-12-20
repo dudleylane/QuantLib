@@ -558,12 +558,15 @@ namespace QuantLib
             // lies, as far out of the money at prices up to about 1e-20 (#702). A power of two that puts the price in
             // [1, 2) makes both tests relative to it and leaves every step of the solver as it is. From a price of
             // 2^-40 up they pass only where the value is the price already: a double other than the price lies at
-            // least 2^-93, about 1.0e-28, from it. The power stops where the value could overflow, and from a forward
-            // of about 2^1001 at 1: below 1 it would shrink the value with the price, and the tests would pass where
-            // they don't without it, as at 0 for a put whose root lies above 24.
+            // least 2^-93, about 1.0e-28, from it. The power stops where the value could overflow; at 2^1023, the
+            // largest finite power of two, which still takes a double's least distance from a price, 2^-1074, to
+            // 2^-51 (past 2^1023 the power was infinite below a price of 2^-1023 on forwards below about 2^-23, #704);
+            // and from a forward of about 2^1001 at 1: below 1 it would shrink the value with the price, and the tests
+            // would pass where they don't without it, as at 0 for a put whose root lies above 24.
             if (undiscountedBlackPrice > 0.0 && undiscountedBlackPrice < 0x1p-40)
-                scale_ = std::ldexp(1.0, std::max(0, std::min(-std::ilogb(undiscountedBlackPrice),
-                                                              1000 - std::ilogb(forward + displacement))));
+                scale_ = std::ldexp(1.0, std::max(0, std::min({-std::ilogb(undiscountedBlackPrice),
+                                                               1000 - std::ilogb(forward + displacement),
+                                                               std::numeric_limits<Real>::max_exponent - 1})));
         }
 
         Real operator()(Real stdDev) const
