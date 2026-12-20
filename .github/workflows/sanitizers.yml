@@ -10,6 +10,15 @@ name: Sanitizers
 # add, so it would save about 10 job-minutes a warm run and make the asan job, the longest once
 # tsan is cut, about 38 minutes longer.
 #
+# Since #710 both run the examples two at a time, MarketModels and BermudanSwaption first
+# (Examples/Makefile.am has a target for each), with -O, so that each one's output is printed
+# whole when it ends: an example that never ends is the one whose block is missing, and what it
+# had printed may not reach the log.  One at a time, asan's took 8 of its job's 61 minutes in
+# PR #708's run, and asan's job is a pull request's longest.  On this host asan's took 473 s one
+# at a time, 279 s two at a time and 277 s four at a time.  The suite stays one process: run as
+# two or four, asan's processes together took more memory than #710 allowed beside the other
+# jobs' builds (#714).
+#
 # tsan: ThreadSanitizer, built with Clang, with sessions and the thread-safe observer on.  It
 # reports a data race only where two threads touch the same memory, so it runs only the test
 # cases that start threads, labelled "threads" and picked with --run_test=@threads, and not the
@@ -195,4 +204,5 @@ jobs:
           if [ -n "${{ matrix.extra_ld }}" ]; then
             export LD_LIBRARY_PATH="${{ matrix.extra_ld }}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           fi
-          make check-examples
+          # Two at a time, each one's output printed whole when it ends (the header says why).
+          make -j2 -O check-examples
