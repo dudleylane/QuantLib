@@ -348,6 +348,7 @@ no longer checks them, and no CI job builds any of them.
 | #671 | `ql/pricingengines/blackformula.cpp` | `blackFormulaImpliedStdDevLiRS` also stops on a step below twice the floor its own rounding sets, once its steps have changed sign: more than a factor 2 from the forward at accuracies of 1e-14 of s and 1e-30 it had run out of iterations |
 | #672 | `ql/pricingengines/blackformula.cpp` | Both implied standard deviation solvers answer at accuracies below an ulp of s from s of about 1 up, where both had run out of iterations: Newton's method solves to 16 ulps of its search's top first and to the accuracy asked second, and LiRS stops at its step's floor |
 | #702 | `ql/pricingengines/blackformula.cpp` | `blackFormulaImpliedStdDev` takes its function in units of the price wherever the price is below 2^-40: far out of the money at prices from about 8.7e-29 to 1e-20 it had returned 24, the top of its search, up to 0.85 of s off |
+| #704 | `ql/pricingengines/blackformula.cpp` | Both implied standard deviation solvers answer at prices below 2^-1023 on forwards below about 1.2e-7, where the power of two `blackFormulaImpliedStdDev` multiplies its function by had been infinite and Newton's method ran out of evaluations, and where since #707 LiRS, which hands such options far out of the money over to it, refused them too |
 
 ### New in this fork
 
