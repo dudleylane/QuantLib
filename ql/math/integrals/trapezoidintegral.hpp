@@ -46,6 +46,11 @@ namespace QuantLib
         \f$ \Delta x = (b-a)/N \f$. The number \f$ N \f$ of intervals
         is repeatedly increased until the target accuracy is reached.
 
+        absoluteError() is the difference between the last two estimates, the one the rule stops on (#716). It is
+        usually larger than the error of the estimate returned, but bounds nothing: where the integrand jumps it can
+        be smaller, or 0. maxIterations bounds the refinements, not the evaluations, so integrationSuccess() compares
+        only that difference with the accuracy; a call that would refine past the bound throws instead.
+
         \test the correctness of the result is tested by checking it
               against known good values.
     */
@@ -54,6 +59,12 @@ namespace QuantLib
     {
       public:
         TrapezoidIntegral(Real accuracy, Size maxIterations) : Integrator(accuracy, maxIterations) {}
+
+        //! whether the last integration recorded a difference of at most absoluteAccuracy()
+        bool integrationSuccess() const override
+        {
+            return absoluteError() != Null<Real>() && absoluteError() <= absoluteAccuracy();
+        }
 
       protected:
         Real integrate(const std::function<Real(Real)>& f, Real a, Real b) const override
@@ -72,8 +83,11 @@ namespace QuantLib
                 N *= IntegrationPolicy::nbEvalutions();
                 // good enough? Also, don't run away immediately
                 if (std::fabs(I - newI) <= absoluteAccuracy() && i > 5)
+                {
                     // ok, exit
+                    setAbsoluteError(std::fabs(I - newI));
                     return newI;
+                }
                 // oh well. Another step.
                 I = newI;
                 i++;
