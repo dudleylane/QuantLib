@@ -354,6 +354,7 @@ no longer checks them, and no CI job builds any of them.
 | #706 | `ql/pricingengines/blackformula.cpp` | `blackFormulaImpliedStdDevLiRS` returns the iterate after its last step, or 0 where that lies below 0, where it returned the iterate before it, which lies that step, up to the accuracy, from it, so that an answer could lie more than the accuracy from the root |
 | #721 | `ql/math/integrals/integral.cpp` | `integrationSuccess()` is false wherever no error estimate was recorded, also at an accuracy at or above `Null<Real>()`, where it read success with no estimate: after every call of the Gaussian quadratures, Filon's rule and the discrete integrators, and of Gauss-Lobatto at `QL_MAX_REAL` |
 | #725 | `ql/math/integrals/trapezoidintegral.hpp` | The trapezoid and midpoint rules take each node from its index, where they stepped as x += dx and the nodes drifted: at fine accuracies the trapezoid rule stopped further off than its accuracy or ran to its bound, on sin over [0, pi] 9.59e-12 off at 1e-12, and Simpson's rule, which refines through the trapezoid rule, 5.74e-12 off at 1e-12 on [1000, 1000 + pi] |
+| #716 | `ql/math/integrals/trapezoidintegral.hpp`, `simpsonintegral.hpp`, `ql/experimental/math/piecewiseintegral.hpp` | The trapezoid and Simpson's rules record the difference they stop on and read success from it, and the piecewise integral its pieces' errors and evaluations, where since #713 all three reported no error estimate after every integration, and since #721 no success at any accuracy |
 
 ### New in this fork
 
