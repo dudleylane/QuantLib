@@ -1020,23 +1020,28 @@ BOOST_AUTO_TEST_CASE(testImpliedStdDevLiRSGuess)
 {
     BOOST_TEST_MESSAGE("Testing the first guess of the Li-RS implied standard deviation...");
 
-    // With an accuracy nothing can miss, the result is its first guess: RS's approximation, with the
-    // same displacement it would get if called on its own.
+    // With an accuracy nothing can miss, it stops after its first step and returns the iterate after it (#706): the
+    // same from its first guess as from RS's approximation, with the same displacement it would get if called on its
+    // own, given as the guess.
     const Real strike = 1.1, forward = 1.0, discount = 0.95, stdDev = 0.3;
     for (Real displacement : {0.0, 0.5, 2.0})
     {
         const Real price = blackFormula(Option::Call, strike, forward, stdDev, discount, displacement);
         BOOST_TEST_CONTEXT("displacement " << displacement)
         {
-            BOOST_CHECK_EQUAL(
-                blackFormulaImpliedStdDevLiRS(Option::Call, strike, forward, price, discount, displacement,
-                                              Null<Real>(), 1.0, 10.0, 1),
-                blackFormulaImpliedStdDevApproximationRS(Option::Call, strike, forward, price, discount, displacement));
-
-            // One of the caller's own is taken, and it comes to the same place.
+            const Real rs =
+                blackFormulaImpliedStdDevApproximationRS(Option::Call, strike, forward, price, discount, displacement);
             BOOST_CHECK_EQUAL(blackFormulaImpliedStdDevLiRS(Option::Call, strike, forward, price, discount,
-                                                            displacement, 0.1, 1.0, 10.0, 1),
-                              0.1);
+                                                            displacement, Null<Real>(), 1.0, 10.0, 1),
+                              blackFormulaImpliedStdDevLiRS(Option::Call, strike, forward, price, discount,
+                                                            displacement, rs, 1.0, 10.0, 1));
+
+            // One of the caller's own is taken: from the root itself the step stays there, where from RS's
+            // approximation it ends 1.4e-8 to 4.4e-7 from it. And from 0.1 it comes to the same place.
+            BOOST_CHECK_SMALL(blackFormulaImpliedStdDevLiRS(Option::Call, strike, forward, price, discount,
+                                                            displacement, stdDev, 1.0, 10.0, 1) -
+                                  stdDev,
+                              1.0e-12);
             BOOST_CHECK_SMALL(blackFormulaImpliedStdDevLiRS(Option::Call, strike, forward, price, discount,
                                                             displacement, 0.1, 1.0, 1.0e-10, 100) -
                                   stdDev,
@@ -2556,6 +2561,66 @@ BOOST_AUTO_TEST_CASE(testImpliedStdDevOfPutsFarBelowTheirForward)
                                       Error);
                 }
             }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testImpliedStdDevLiRSReturnsTheIterateAfterItsLastStep)
+{
+    BOOST_TEST_MESSAGE("Testing that the Li-RS implied standard deviation returns the iterate after its last step...");
+
+    // #706: LiRS stops once a step is at most the accuracy, and returned the iterate before that step, which can lie
+    // more than the accuracy from the root where the step falls just below it. Two calls, priced at a discount of 0.97
+    // and taken back from RS's guess at a weight of 1: one 4.94 standard deviations out at an accuracy of 1e-8, whose
+    // first step, -9.93e-9, starts 1.071 times the accuracy above the root, and one 1.50 out at 1e-6, whose second step
+    // is -9.986e-7. The answers were 1.071 and 1.0012 times the accuracy off; the iterates after those steps are 0.078
+    // and 0.0026 times.
+    const Real discount = 0.97;
+    struct Row
+    {
+        Real forward, strike, s, accuracy;
+    };
+    const Row rows[] = {{1611.0809598580756, 1611.0943904519966, 1.6888266250540148e-6, 1.0e-8},
+                        {357.24177023436914, 357.46970085624474, 4.2455359230292967e-4, 1.0e-6}};
+    for (const Row& row : rows)
+    {
+        const Real price = blackFormula(Option::Call, row.strike, row.forward, row.s, discount);
+        BOOST_TEST_CONTEXT("call struck at " << row.strike << ", forward " << row.forward << ", stdDev " << row.s
+                                             << ", accuracy " << row.accuracy)
+        {
+            Real lirs = Null<Real>();
+            BOOST_CHECK_NO_THROW(lirs = blackFormulaImpliedStdDevLiRS(Option::Call, row.strike, row.forward, price,
+                                                                      discount, 0.0, Null<Real>(), 1.0, row.accuracy));
+            BOOST_CHECK_LE(std::fabs(lirs - row.s), row.accuracy);
+        }
+    }
+
+    // Where the accuracy is coarser than the iterate, the step can overshoot below 0: from a caller's guess 5 to 20
+    // times the root at an accuracy of 10 and a weight of 2 or 64, the first step is the last, and ends between -0.59
+    // and -0.017. The answer is 0, nearer the root than that iterate, and than the guess, the one before it.
+    struct Overshoot
+    {
+        Option::Type type;
+        Real s, c, w, guess;
+    };
+    const Overshoot overshoots[] = {{Option::Call, 0.1, 0.5, 64.0, 2.0},
+                                    {Option::Put, 0.1, 2.0, 64.0, 2.0},
+                                    {Option::Call, 0.5, 0.5, 2.0, 5.0},
+                                    {Option::Put, 0.5, 1.0, 64.0, 2.5},
+                                    {Option::Call, 0.5, 2.0, 2.0, 5.0}};
+    for (const Overshoot& row : overshoots)
+    {
+        // Out of the money by c standard deviations, on a forward of 1.
+        const Real forward = 1.0, strike = forward * std::exp(Integer(row.type) * row.c * row.s);
+        const Real price = blackFormula(row.type, strike, forward, row.s, discount);
+        BOOST_TEST_CONTEXT(row.type << " struck at " << strike << ", forward " << forward << ", stdDev " << row.s
+                                    << ", weight " << row.w << ", guess " << row.guess)
+        {
+            Real lirs = Null<Real>();
+            BOOST_CHECK_NO_THROW(lirs = blackFormulaImpliedStdDevLiRS(row.type, strike, forward, price, discount, 0.0,
+                                                                      row.guess, row.w, 10.0));
+            BOOST_CHECK_GE(lirs, 0.0);
+            BOOST_CHECK_LT(std::fabs(lirs - row.s), std::fabs(row.guess - row.s));
         }
     }
 }

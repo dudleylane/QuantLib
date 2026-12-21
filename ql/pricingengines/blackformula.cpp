@@ -931,7 +931,11 @@ namespace QuantLib
         QL_REQUIRE(dv <= accuracy || atItsFloor, "max iterations exceeded");
         QL_REQUIRE(vk >= 0.0, "stdDev (" << vk << ") must be non-negative");
 
-        return vk;
+        // The answer is the iterate after the last step, the step the stop measures: the iterate before it lies that
+        // step away, up to the accuracy, and so could lie more than the accuracy from the root (#706). Where the
+        // accuracy is coarser than vk the step can overshoot below 0, as from a guess well above the root at a weight
+        // above 1, and 0 is then nearer any root.
+        return std::max(vkp1, Real(0.0));
     }
 
     Real blackFormulaImpliedStdDevLiRS(const ext::shared_ptr<PlainVanillaPayoff>& payoff,
