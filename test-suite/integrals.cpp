@@ -996,6 +996,51 @@ BOOST_AUTO_TEST_CASE(testAbsoluteErrorOfEachIntegration)
     BOOST_CHECK_EQUAL(nonAdaptive.absoluteError(), 0.0);
 }
 
+BOOST_AUTO_TEST_CASE(testNoSuccessWithoutAnEstimate)
+{
+    BOOST_TEST_MESSAGE("Testing that an integration without an error estimate is no success at any accuracy...");
+
+    const auto f = [](Real x) { return std::exp(x); };
+    const Real noEstimate = Null<Real>();
+
+    // These rules record no estimate, and are built with an accuracy of Null<Real>(), or of QL_MAX_REAL
+    // as the QD engines build Gauss-Lobatto, either of which the error's Null<Real>() is within.
+    const GaussLegendreIntegrator legendre(16);
+    const GaussChebyshevIntegrator chebyshev(16);
+    const FilonIntegral filon(FilonIntegral::Cosine, 1.0, 100);
+    const DiscreteSimpsonIntegrator simpson(101);
+    const DiscreteTrapezoidIntegrator trapezoid(101);
+    const GaussLobattoIntegral lobatto(100000, QL_MAX_REAL, 1e-11);
+    const std::pair<const Integrator*, std::string> rules[] = {
+        {&legendre, "Gauss-Legendre"},  {&chebyshev, "Gauss-Chebyshev"},    {&filon, "Filon"},
+        {&simpson, "discrete Simpson"}, {&trapezoid, "discrete trapezoid"}, {&lobatto, "Gauss-Lobatto"}};
+    for (const auto& [rule, name] : rules)
+    {
+        BOOST_TEST_CONTEXT(name)
+        {
+            (*rule)(f, 0.0, 1.0);
+            BOOST_CHECK_EQUAL(rule->absoluteError(), noEstimate);
+            BOOST_CHECK(!rule->integrationSuccess());
+
+            // An empty interval is integrated exactly, with an error of 0, so it is a success.
+            BOOST_CHECK_EQUAL((*rule)(f, 0.5, 0.5), 0.0);
+            BOOST_CHECK_EQUAL(rule->absoluteError(), 0.0);
+            BOOST_CHECK(rule->integrationSuccess());
+        }
+    }
+
+    // A rule that records its estimate succeeds at such an accuracy, also where the estimate lies above
+    // Null<Real>(): on 1e48 x^14 the adaptive rule accepts [0, 1] whole, where the Gauss rule is off by
+    // 1e48 (7!)^4 / (15 (14!)^2), about 5.7e39.
+    const GaussKronrodAdaptive adaptive(QL_MAX_REAL, 1000);
+    adaptive(f, 0.0, 1.0);
+    BOOST_CHECK_LT(adaptive.absoluteError(), noEstimate);
+    BOOST_CHECK(adaptive.integrationSuccess());
+    adaptive([](Real x) { return 1e48 * std::pow(x, 14); }, 0.0, 1.0);
+    BOOST_CHECK_GT(adaptive.absoluteError(), noEstimate);
+    BOOST_CHECK(adaptive.integrationSuccess());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()
