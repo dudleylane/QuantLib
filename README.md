@@ -352,6 +352,7 @@ no longer checks them, and no CI job builds any of them.
 | #705 | `ql/pricingengines/blackformula.cpp` | `blackFormulaImpliedStdDev` answers puts priced below about 8e-330 of their forward, where it returned 0, and refuses those whose root lies above 24, where it returned 0 too; `blackFormulaImpliedStdDevLiRS`, which kept its own iteration on such puts and ran out of iterations on some, hands them over to it |
 | #713 | `ql/math/integrals/integral.cpp`, `ql/math/integrals/kronrodintegral.cpp` | `absoluteError()` and `integrationSuccess()` read a defined value on every integrator: `Null<Real>()` and false where no estimate was recorded (true where the accuracy is at or above `Null<Real>()`, #721), where they read memory nothing had written, 0 and true for an empty interval, and for `GaussKronrodAdaptive` the sum of its accepted intervals' error estimates |
 | #706 | `ql/pricingengines/blackformula.cpp` | `blackFormulaImpliedStdDevLiRS` returns the iterate after its last step, or 0 where that lies below 0, where it returned the iterate before it, which lies that step, up to the accuracy, from it, so that an answer could lie more than the accuracy from the root |
+| #721 | `ql/math/integrals/integral.cpp` | `integrationSuccess()` is false wherever no error estimate was recorded, also at an accuracy at or above `Null<Real>()`, where it read success with no estimate: after every call of the Gaussian quadratures, Filon's rule and the discrete integrators, and of Gauss-Lobatto at `QL_MAX_REAL` |
 
 ### New in this fork
 
