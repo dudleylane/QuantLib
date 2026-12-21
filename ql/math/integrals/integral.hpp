@@ -57,8 +57,8 @@ namespace QuantLib
         Size numberOfEvaluations() const;
 
         //! whether the last integration kept within maxEvaluations() and absoluteAccuracy()
-        /*! It compares numberOfEvaluations() with maxEvaluations() and absoluteError() with absoluteAccuracy(), so
-            without an estimate it is false.
+        /*! False where absoluteError() is Null<Real>(), whatever the accuracy; otherwise it compares
+            numberOfEvaluations() with maxEvaluations() and absoluteError() with absoluteAccuracy().
         */
         virtual bool integrationSuccess() const;
 

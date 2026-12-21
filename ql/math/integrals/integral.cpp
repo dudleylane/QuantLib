@@ -79,7 +79,8 @@ namespace QuantLib
 
     bool Integrator::integrationSuccess() const
     {
-        return evaluations_ <= maxEvaluations_ && absoluteError_ <= absoluteAccuracy_;
+        // An accuracy can lie at or above Null<Real>(), as QL_MAX_REAL does, so no estimate is tested apart.
+        return evaluations_ <= maxEvaluations_ && absoluteError_ != Null<Real>() && absoluteError_ <= absoluteAccuracy_;
     }
 
     Real Integrator::operator()(const std::function<Real(Real)>& f, Real a, Real b) const
