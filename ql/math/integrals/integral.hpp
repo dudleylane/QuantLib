@@ -48,10 +48,18 @@ namespace QuantLib
         Size maxEvaluations() const;
         //@}
 
+        //! the last integration's estimate of its absolute error
+        /*! Null<Real>() where the integrator recorded none: before any integration, after one that threw, and
+            for integrators that estimate no error.  An empty interval is integrated exactly, with an error of 0.
+        */
         Real absoluteError() const;
 
         Size numberOfEvaluations() const;
 
+        //! whether the last integration kept within maxEvaluations() and absoluteAccuracy()
+        /*! It compares numberOfEvaluations() with maxEvaluations() and absoluteError() with absoluteAccuracy(), so
+            without an estimate it is false.
+        */
         virtual bool integrationSuccess() const;
 
       protected:

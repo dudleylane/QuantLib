@@ -19,12 +19,14 @@
 
 #include <ql/errors.hpp>
 #include <ql/math/integrals/integral.hpp>
+#include <ql/utilities/null.hpp>
 
 namespace QuantLib
 {
 
     Integrator::Integrator(Real absoluteAccuracy, Size maxEvaluations)
-    : absoluteAccuracy_(absoluteAccuracy), maxEvaluations_(maxEvaluations)
+    : absoluteAccuracy_(absoluteAccuracy), absoluteError_(Null<Real>()), maxEvaluations_(maxEvaluations),
+      evaluations_(0)
     {
         QL_REQUIRE(absoluteAccuracy > QL_EPSILON, std::scientific << "required tolerance (" << absoluteAccuracy
                                                                   << ") not allowed. It must be > " << QL_EPSILON);
@@ -82,9 +84,14 @@ namespace QuantLib
 
     Real Integrator::operator()(const std::function<Real(Real)>& f, Real a, Real b) const
     {
+        // Each call starts with no estimate of its error; an integrator that estimates one records it.
         evaluations_ = 0;
+        absoluteError_ = Null<Real>();
         if (a == b)
+        {
+            absoluteError_ = 0.0;
             return 0.0;
+        }
         if (b > a)
             return integrate(f, a, b);
         else
