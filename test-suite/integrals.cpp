@@ -40,6 +40,7 @@
 #include <boost/math/special_functions/sign.hpp>
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <vector>
 
@@ -1107,6 +1108,106 @@ BOOST_AUTO_TEST_CASE(testNoSuccessWithoutAnEstimate)
     adaptive([](Real x) { return 1e48 * std::pow(x, 14); }, 0.0, 1.0);
     BOOST_CHECK_GT(adaptive.absoluteError(), noEstimate);
     BOOST_CHECK(adaptive.integrationSuccess());
+}
+
+BOOST_AUTO_TEST_CASE(testTrapezoidSimpsonAndPiecewiseEstimates)
+{
+    BOOST_TEST_MESSAGE("Testing the error estimates of the trapezoid, Simpson's and the piecewise integrals...");
+
+    const Real noEstimate = Null<Real>();
+    const auto square = [](Real x) { return x * x; };
+    const auto nowhereANumber = [](Real) { return std::numeric_limits<Real>::quiet_NaN(); };
+
+    // The trapezoid rule and Simpson's record the difference between their last two estimates. On x^2 over
+    // [0, 1] the trapezoid rule on N intervals is off by 1 / (6 N^2), and stops at its sixth refinement, on
+    // 64 intervals, 1 / 8192 from its estimate on 32; on x^4 Simpson's rule on N intervals is off by
+    // 2 / (15 N^4), and stops on 64, 2^-23 from its estimate on 32. Each takes more evaluations than its
+    // bound on the refinements, which integrationSuccess() doesn't compare them with.
+    const TrapezoidIntegral<Default> trapezoid(1e-2, 10);
+    BOOST_CHECK_CLOSE(trapezoid(square, 0.0, 1.0), 1.0 / 3 + 1.0 / (6 * 64 * 64), 1e-12);
+    BOOST_CHECK_CLOSE(trapezoid.absoluteError(), 1.0 / 8192, 1e-9);
+    BOOST_CHECK_EQUAL(trapezoid.numberOfEvaluations(), Size(65));
+    BOOST_CHECK(trapezoid.integrationSuccess());
+
+    const SimpsonIntegral simpson(1e-2, 10);
+    BOOST_CHECK_CLOSE(simpson([](Real x) { return x * x * x * x; }, 0.0, 1.0), 0.2 + 2.0 / (15 * std::pow(64.0, 4)),
+                      1e-12);
+    BOOST_CHECK_CLOSE(simpson.absoluteError(), std::pow(2.0, -23), 1e-6);
+    BOOST_CHECK(simpson.integrationSuccess());
+
+    const TrapezoidIntegral<MidPoint> midPoint(1e-2, 10);
+    midPoint(square, 0.0, 1.0);
+    BOOST_CHECK_LE(midPoint.absoluteError(), 1e-2);
+    BOOST_CHECK(midPoint.integrationSuccess());
+
+    // Without an estimate there is no success, also at an accuracy that Null<Real>() is within: before
+    // any integration, and after one that runs to its bound, as on an integrand that is nowhere a number.
+    const TrapezoidIntegral<Default> anyDifference(QL_MAX_REAL, 10);
+    BOOST_CHECK(!anyDifference.integrationSuccess());
+    BOOST_CHECK_EXCEPTION(anyDifference(nowhereANumber, 0.0, 1.0), Error,
+                          ExpectedErrorMessage("max number of iterations reached"));
+    BOOST_CHECK_EQUAL(anyDifference.absoluteError(), noEstimate);
+    BOOST_CHECK(!anyDifference.integrationSuccess());
+    anyDifference(square, 0.0, 1.0);
+    BOOST_CHECK_CLOSE(anyDifference.absoluteError(), 1.0 / 8192, 1e-9);
+    BOOST_CHECK(anyDifference.integrationSuccess());
+
+    // The piecewise integral reports the sum of its pieces' errors and evaluations where every piece
+    // succeeds; its own accuracy and bound aren't used. Without avoiding its points, its pieces here are
+    // [0, 0.25], [0.25, 0.5] and [0.5, 1].
+    const auto pieceRule = ext::make_shared<TrapezoidIntegral<Default>>(1e-2, 10);
+    const PiecewiseIntegral piecewise(pieceRule, {0.25, 0.5}, false);
+    BOOST_CHECK(!piecewise.integrationSuccess());
+    Real value = 0.0, error = 0.0;
+    Size evaluations = 0;
+    for (const auto& [a, b] : {std::make_pair(0.0, 0.25), std::make_pair(0.25, 0.5), std::make_pair(0.5, 1.0)})
+    {
+        value += (*pieceRule)(square, a, b);
+        error += pieceRule->absoluteError();
+        evaluations += pieceRule->numberOfEvaluations();
+    }
+    BOOST_CHECK_CLOSE(piecewise(square, 0.0, 1.0), value, 1e-12);
+    BOOST_CHECK_CLOSE(piecewise.absoluteError(), error, 1e-12);
+    BOOST_CHECK_EQUAL(piecewise.numberOfEvaluations(), evaluations);
+    BOOST_CHECK(piecewise.integrationSuccess());
+
+    // Past its last point the integral is one piece.
+    const Real lastPiece = (*pieceRule)(square, 0.75, 1.0);
+    const Real lastPieceError = pieceRule->absoluteError();
+    BOOST_CHECK_EQUAL(piecewise(square, 0.75, 1.0), lastPiece);
+    BOOST_CHECK_EQUAL(piecewise.absoluteError(), lastPieceError);
+    BOOST_CHECK(piecewise.integrationSuccess());
+
+    // A piece that throws leaves no estimate, and so does one that returns without success, as the
+    // non-adaptive Gauss-Kronrod rule does on sqrt(x) next to 0, where its slope is infinite, at an
+    // accuracy it can't reach there, or without an estimate, as Gauss-Lobatto does.
+    BOOST_CHECK_THROW(
+        piecewise([](Real x) { return x < 0.5 ? x * x : std::numeric_limits<Real>::quiet_NaN(); }, 0.0, 1.0), Error);
+    BOOST_CHECK_EQUAL(piecewise.absoluteError(), noEstimate);
+    BOOST_CHECK(!piecewise.integrationSuccess());
+
+    const PiecewiseIntegral nonAdaptivePieces(ext::make_shared<GaussKronrodNonAdaptive>(1e-10, 1000, 0.0), {0.25, 0.5},
+                                              false);
+    nonAdaptivePieces([](Real x) { return std::sqrt(x); }, 0.0, 1.0);
+    BOOST_CHECK_EQUAL(nonAdaptivePieces.absoluteError(), noEstimate);
+    BOOST_CHECK(!nonAdaptivePieces.integrationSuccess());
+
+    const auto lobatto = ext::make_shared<GaussLobattoIntegral>(1000, 1e-8);
+    const PiecewiseIntegral lobattoPieces(lobatto, {0.25, 0.5}, false);
+    lobattoPieces(square, 0.0, 1.0);
+    BOOST_CHECK_EQUAL(lobattoPieces.absoluteError(), noEstimate);
+    BOOST_CHECK(!lobattoPieces.integrationSuccess());
+
+    // Gauss-Lobatto records no estimate at an accuracy below Null<Real>() either.
+    (*lobatto)(square, 0.0, 1.0);
+    BOOST_CHECK_EQUAL(lobatto->absoluteError(), noEstimate);
+    BOOST_CHECK(!lobatto->integrationSuccess());
+
+    // An empty interval is integrated exactly, with an error of 0, after a call that threw too.
+    BOOST_CHECK_THROW(piecewise(nowhereANumber, 0.0, 1.0), Error);
+    BOOST_CHECK_EQUAL(piecewise(square, 0.5, 0.5), 0.0);
+    BOOST_CHECK_EQUAL(piecewise.absoluteError(), 0.0);
+    BOOST_CHECK(piecewise.integrationSuccess());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

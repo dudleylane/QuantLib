@@ -30,12 +30,19 @@
 #include <ql/math/comparison.hpp>
 #include <ql/math/integrals/integral.hpp>
 #include <ql/shared_ptr.hpp>
+#include <ql/utilities/null.hpp>
 #include <algorithm>
 #include <vector>
 
 namespace QuantLib
 {
 
+    //! Integral of a function over the pieces between its critical points
+    /*! Each piece is integrated with the integrator given. numberOfEvaluations() is the sum of the pieces', and
+        absoluteError() the sum of their errors where every piece's integration succeeded, Null<Real>() otherwise;
+        integrationSuccess() is whether that isn't Null<Real>(), since the integral's own accuracy and
+        maxEvaluations() aren't used (#716).
+    */
     class PiecewiseIntegral : public Integrator
     {
       public:
@@ -43,11 +50,14 @@ namespace QuantLib
                           std::vector<Real> criticalPoints,
                           bool avoidCriticalPoints = true);
 
+        //! whether every piece's integration succeeded
+        bool integrationSuccess() const override;
+
       protected:
         Real integrate(const std::function<Real(Real)>& f, Real a, Real b) const override;
 
       private:
-        Real integrate_h(const std::function<Real(Real)>& f, Real a, Real b) const;
+        Real integrate_h(const std::function<Real(Real)>& f, Real a, Real b, Real& error) const;
         const ext::shared_ptr<Integrator> integrator_;
         std::vector<Real> criticalPoints_;
         const Real eps_;
@@ -55,13 +65,27 @@ namespace QuantLib
 
     // inline
 
-    inline Real PiecewiseIntegral::integrate_h(const std::function<Real(Real)>& f, Real a, Real b) const
+    inline bool PiecewiseIntegral::integrationSuccess() const
+    {
+        return absoluteError() != Null<Real>();
+    }
+
+    inline Real PiecewiseIntegral::integrate_h(const std::function<Real(Real)>& f, Real a, Real b, Real& error) const
     {
 
-        if (!close_enough(a, b))
-            return (*integrator_)(f, a, b);
-        else
+        if (close_enough(a, b))
             return 0.0;
+        Real result = (*integrator_)(f, a, b);
+        increaseNumberOfEvaluations(integrator_->numberOfEvaluations());
+        // the sum of the pieces' errors, while every piece's integration succeeds with an estimate
+        if (error != Null<Real>())
+        {
+            if (integrator_->integrationSuccess() && integrator_->absoluteError() != Null<Real>())
+                error += integrator_->absoluteError();
+            else
+                error = Null<Real>();
+        }
+        return result;
     }
 
     inline Real PiecewiseIntegral::integrate(const std::function<Real(Real)>& f, Real a, Real b) const
@@ -70,6 +94,8 @@ namespace QuantLib
         auto a0 = std::lower_bound(criticalPoints_.begin(), criticalPoints_.end(), a);
 
         auto b0 = std::lower_bound(criticalPoints_.begin(), criticalPoints_.end(), b);
+
+        Real error = 0.0;
 
         if (a0 == criticalPoints_.end())
         {
@@ -81,14 +107,16 @@ namespace QuantLib
                     tmp = eps_;
                 }
             }
-            return integrate_h(f, a * tmp, b);
+            Real res = integrate_h(f, a * tmp, b, error);
+            setAbsoluteError(error);
+            return res;
         }
 
         Real res = 0.0;
 
         if (!close_enough(a, *a0))
         {
-            res += integrate_h(f, a, std::min(*a0 / eps_, b));
+            res += integrate_h(f, a, std::min(*a0 / eps_, b), error);
         }
 
         if (b0 == criticalPoints_.end())
@@ -96,15 +124,16 @@ namespace QuantLib
             --b0;
             if (!close_enough(*b0, b))
             {
-                res += integrate_h(f, (*b0) * eps_, b);
+                res += integrate_h(f, (*b0) * eps_, b, error);
             }
         }
 
         for (auto x = a0; x < b0; ++x)
         {
-            res += integrate_h(f, (*x) * eps_, std::min(*(x + 1) / eps_, b));
+            res += integrate_h(f, (*x) * eps_, std::min(*(x + 1) / eps_, b), error);
         }
 
+        setAbsoluteError(error);
         return res;
     }
 

@@ -31,7 +31,10 @@ namespace QuantLib
 {
 
     //! Integral of a one-dimensional function
-    /*! \test the correctness of the result is tested by checking it
+    /*! Simpson's estimates are taken from the trapezoid rule's as it refines, and absoluteError() is the difference
+        between the last two, the one the rule stops on, as in TrapezoidIntegral.
+
+        \test the correctness of the result is tested by checking it
               against known good values.
     */
     class SimpsonIntegral : public TrapezoidIntegral<Default>
@@ -59,8 +62,11 @@ namespace QuantLib
                 newAdjI = (4.0 * newI - I) / 3.0;
                 // good enough? Also, don't run away immediately
                 if (std::fabs(adjI - newAdjI) <= absoluteAccuracy() && i > 5)
+                {
                     // ok, exit
+                    setAbsoluteError(std::fabs(adjI - newAdjI));
                     return newAdjI;
+                }
                 // oh well. Another step.
                 I = newI;
                 adjI = newAdjI;

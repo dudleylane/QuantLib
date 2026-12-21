@@ -46,6 +46,11 @@ namespace QuantLib
         range is split whatever its estimates; at 0, the default, the whole range can be accepted, as in the reference
         below. At d the integral takes at least 14 + 6^(d+1) evaluations, 230 at 2, and throws unless maxIterations is
         above 9 + 6^(d+1), 225 at 2 (#341).
+
+        It records no estimate of its error, so absoluteError() is Null<Real>() and integrationSuccess() false after
+        any integration but of an empty interval (#716): each panel's two estimates are tested against the same
+        target at every depth, a panel too narrow to split is accepted whatever they are, and the differences of the
+        panels accepted add up to neither a bound on the error nor an estimate of it.
     */
 
     /*! References:
