@@ -38,8 +38,10 @@
 #include <ql/math/interpolations/bilinearinterpolation.hpp>
 #include <ql/termstructures/volatility/abcd.hpp>
 #include <boost/math/special_functions/sign.hpp>
+#include <algorithm>
 #include <cstring>
 #include <new>
+#include <vector>
 
 using namespace QuantLib;
 using namespace boost::unit_test;
@@ -160,6 +162,72 @@ BOOST_AUTO_TEST_CASE(testSimpson)
 
     testSeveral(SimpsonIntegral(tolerance, 10000));
     testDegeneratedDomain(SimpsonIntegral(tolerance, 10000));
+}
+
+BOOST_AUTO_TEST_CASE(testTrapezoidAndMidPointNodesDontDrift)
+{
+    BOOST_TEST_MESSAGE("Testing that the trapezoid and midpoint rules take each node from its index...");
+
+    // The nodes one refinement adds, recorded and sorted (the order of the midpoint's two calls is the compiler's),
+    // against where they belong, a + (i + 1/2) h for Default and a + (i + 1/6) h and a + (i + 5/6) h for MidPoint,
+    // h = (b - a) / N, taken in long double; the largest distance in units of the spacing of the doubles at b.
+    // From its index a Default node rounds to within half that spacing, and a MidPoint node, which adds an offset
+    // to a + i dx, to within one, each plus terms of the order of (b - a) / b of it; a long double that is a double
+    // adds at most half a spacing of its own. Stepped as x += dx, the nodes drifted by up to 2.8e5 spacings.
+    const Real a = 1000.0, b = 1000.0 + M_PI;
+    const Real spacing = std::nextafter(b, QL_MAX_REAL) - b;
+    std::vector<Real> nodes;
+    const std::function<Real(Real)> record = [&nodes](Real x)
+    {
+        nodes.push_back(x);
+        return 0.0;
+    };
+    const auto largestDistance = [&](const std::vector<long double>& offsets, Size N)
+    {
+        std::sort(nodes.begin(), nodes.end());
+        const long double h = (static_cast<long double>(b) - a) / N;
+        Real largest = 0.0;
+        Size k = 0;
+        for (Size i = 0; i < N; ++i)
+            for (long double offset : offsets)
+                largest =
+                    std::max(largest, static_cast<Real>(std::fabs(nodes[k++] - (a + (i + offset) * h)) / spacing));
+        return largest;
+    };
+
+    const Size trapezoidIntervals = Size(1) << 20;
+    Default::integrate(record, a, b, 0.0, trapezoidIntervals);
+    BOOST_CHECK_EQUAL(nodes.size(), trapezoidIntervals);
+    if (nodes.size() == trapezoidIntervals)
+        BOOST_CHECK_LE(largestDistance({0.5L}, trapezoidIntervals), 2.0);
+
+    nodes.clear();
+    const Size midPointIntervals = 531441; // 3^12
+    MidPoint::integrate(record, a, b, 0.0, midPointIntervals);
+    BOOST_CHECK_EQUAL(nodes.size(), 2 * midPointIntervals);
+    if (nodes.size() == 2 * midPointIntervals)
+        BOOST_CHECK_LE(largestDistance({1.0L / 6.0L, 5.0L / 6.0L}, midPointIntervals), 2.0);
+
+    // MidPoint takes its second offset, 5 dx / 6, as dx - dx / 6: 5.0 * dx would overflow once dx passed a fifth
+    // of the largest double, as over [0, 7e307] in one interval, where both nodes must lie inside.
+    nodes.clear();
+    const Real wide = 7e307;
+    MidPoint::integrate(record, 0.0, wide, 0.0, 1);
+    const auto inside = [wide](Real x) { return x > 0.0 && x < wide; };
+    BOOST_CHECK(nodes.size() == 2 && std::all_of(nodes.begin(), nodes.end(), inside));
+
+    // What the drift did to the answers: the trapezoid rule stopped 9.6 times its accuracy off on [0, pi] and ran to
+    // its bound on [1000, 1000 + pi], and Simpson's rule, which refines through Default, stopped 5.7 times off.
+    const auto sine = [](Real x) { return std::sin(x); };
+    Real value = Null<Real>();
+    BOOST_CHECK_NO_THROW(value = TrapezoidIntegral<Default>(1e-12, 26)(sine, 0.0, M_PI));
+    BOOST_CHECK_SMALL(value - 2.0, 1e-12);
+    value = Null<Real>();
+    BOOST_CHECK_NO_THROW(value = TrapezoidIntegral<Default>(1e-10, 22)(sine, a, b));
+    BOOST_CHECK_SMALL(value - (std::cos(a) - std::cos(b)), 1e-10);
+    value = Null<Real>();
+    BOOST_CHECK_NO_THROW(value = SimpsonIntegral(1e-12, 15)(sine, a, b));
+    BOOST_CHECK_SMALL(value - (std::cos(a) - std::cos(b)), 1e-12);
 }
 
 BOOST_AUTO_TEST_CASE(testGaussKronrodAdaptive)
