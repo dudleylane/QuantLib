@@ -63,6 +63,18 @@ namespace QuantLib
             return std::isinf(larger) ? larger : larger + std::log1p(std::exp(std::min(a, b) - larger));
         }
 
+        // A term whose coefficient is 0 is 0 wherever its exponential is finite, but 0 exp(s x) is NaN once s x passes
+        // about 709.78, in the function and both its derivatives, and the solvers saw no change of sign there and threw
+        // on roots the other terms have (#666). Its standard deviation is taken as 0, as the engine takes that of an
+        // asset whose forward is 0 (#655), so that the term is 0 everywhere and the loops stay as they are.
+        Array withoutWeightlessDeviations(const Array& a, Array sig)
+        {
+            for (Size i = 0; i < a.size() && i < sig.size(); ++i)
+                if (a[i] == 0.0)
+                    sig[i] = 0.0;
+            return sig;
+        }
+
         // From its guess, within [-10, 10], the solvers' search for a bracket widens it by 2.6 times at each of its
         // evaluations of the function, which count against the solver's 100 with the solve's. Where a standard
         // deviation s_j that isn't 0 is small, the root, about ln((K - C) / a_j) / s_j where the basket reaches the
@@ -120,7 +132,7 @@ namespace QuantLib
     namespace detail
     {
         SumExponentialsRootSolver::SumExponentialsRootSolver(Array a, Array sig, Real K)
-        : a_(std::move(a)), sig_(std::move(sig)), K_(K)
+        : a_(std::move(a)), sig_(withoutWeightlessDeviations(a_, std::move(sig))), K_(K)
         {
             QL_REQUIRE(a_.size() == sig_.size(), "Arrays must have the same size");
         }

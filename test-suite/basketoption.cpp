@@ -1677,6 +1677,49 @@ BOOST_AUTO_TEST_CASE(testRootOfSumExponentials)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testRootOfSumExponentialsBesideAWeightlessTerm)
+{
+    BOOST_TEST_MESSAGE("Testing the root of a sum of exponentials beside a term whose coefficient is 0...");
+
+    // #666: a coefficient of 0 beside a standard deviation passes the solver's check, and its term, 0 exp(s x), was
+    // NaN once s x passed about 709.78, in the function and both its derivatives: the solvers saw no change of sign
+    // there and threw on roots the other term has. The term is now 0 everywhere, so each function and each root is
+    // that of the sum without it, to the bit, on either side of 0 and with each strategy.
+    for (Real sig : {0.5, -0.5})
+    {
+        for (Real K : {1.5, 3.0, 10.0, 1000.0, 0.5, 0.1, 1.0e-3})
+        {
+            for (auto strategy : {std::make_tuple("Brent", detail::SumExponentialsRootSolver::Brent),
+                                  std::make_tuple("Newton", detail::SumExponentialsRootSolver::Newton),
+                                  std::make_tuple("Ridder", detail::SumExponentialsRootSolver::Ridder),
+                                  std::make_tuple("Halley", detail::SumExponentialsRootSolver::Halley)})
+            {
+                BOOST_TEST_CONTEXT(std::get<0>(strategy)
+                                   << " at a strike of " << K << " beside a standard deviation of " << sig)
+                {
+                    const detail::SumExponentialsRootSolver alone(Array(1, 1.0), Array(1, 0.001), K);
+                    const detail::SumExponentialsRootSolver beside({1.0, 0.0}, {0.001, sig}, K);
+                    Real expected = Null<Real>(), root = Null<Real>();
+                    BOOST_REQUIRE_NO_THROW(expected = alone.getRoot(1.0e-10, std::get<1>(strategy)));
+                    BOOST_CHECK_NO_THROW(root = beside.getRoot(1.0e-10, std::get<1>(strategy)));
+                    BOOST_CHECK_EQUAL(root, expected);
+                }
+            }
+        }
+
+        const detail::SumExponentialsRootSolver alone(Array(1, 1.0), Array(1, 0.001), 3.0);
+        const detail::SumExponentialsRootSolver beside({1.0, 0.0}, {0.001, sig}, 3.0);
+        for (Real x : {-1.0e4, -2000.0, 0.0, 2000.0, 1.0e4})
+        {
+            BOOST_TEST_CONTEXT("at " << x << " beside a standard deviation of " << sig)
+            {
+                BOOST_CHECK_EQUAL(beside(x), alone(x));
+                BOOST_CHECK_EQUAL(beside.derivative(x), alone.derivative(x));
+                BOOST_CHECK_EQUAL(beside.secondDerivative(x), alone.secondDerivative(x));
+            }
+        }
+    }
+}
 
 BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngine)
 {
