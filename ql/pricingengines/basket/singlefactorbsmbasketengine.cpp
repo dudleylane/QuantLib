@@ -36,8 +36,8 @@ namespace QuantLib
 
     namespace
     {
-        // A coefficient whose standard deviation has the other sign, which SumExponentialsRootSolver::getRoot() and
-        // the engine refuse.
+        // A coefficient, or in the engine a forward, whose standard deviation has the other sign, which
+        // SumExponentialsRootSolver::getRoot() and the engine refuse.
         void checkCoefficientSigns(const Array& a, const Array& sig)
         {
             for (Size i = 0; i < a.size(); ++i)
@@ -54,6 +54,13 @@ namespace QuantLib
             const bool logProb = std::all_of(a.begin(), a.end(), [](Real x) -> bool { return x > 0; });
 
             QL_REQUIRE(K > 0 || !logProb, "non-positive strikes only allowed for spread options");
+        }
+
+        // ln(exp(a) + exp(b)), which neither exponential takes out of a double's range
+        Real logOfSum(Real a, Real b)
+        {
+            const Real larger = std::max(a, b);
+            return std::isinf(larger) ? larger : larger + std::log1p(std::exp(std::min(a, b) - larger));
         }
 
         // From its guess, within [-10, 10], the solvers' search for a bracket widens it by 2.6 times at each of its
@@ -256,8 +263,10 @@ namespace QuantLib
             Array a = fwdBasket * Exp(-0.5 * v);
             // A strike at or below 0 where every coefficient is positive lies out of the basket's reach, and both
             // forms' limits below take the option's certain value: the engine had refused it, and priced it beside an
-            // asset whose forward is 0, whose coefficient is 0 (#665).
-            checkCoefficientSigns(a, stdDev);
+            // asset whose forward is 0, whose coefficient is 0 (#665). A coefficient has its forward's sign but
+            // underflows to 0 from a standard deviation of about 38.6, where this check passed a sold asset at a
+            // positive one (#734), so it takes the forwards.
+            checkCoefficientSigns(fwdBasket, stdDev);
 
             // Both forms below take d as -x, x the root of a function that rises with x, a sum of a term for each
             // asset: constant where the asset has no volatility (above, an asset without a forward has none), rising
@@ -402,10 +411,61 @@ namespace QuantLib
             if (outOfReach(constant - strike, constant - strike))
                 return;
 
-            const detail::SumExponentialsRootSolver rootSolver(std::move(a), stdDev, strike);
-            const int side = searchReaches ? 0 : sideOfTheRoot(rootSolver);
-            const Real root = side == 0 ? rootSolver.getRoot(xTol_, detail::SumExponentialsRootSolver::Brent) :
-                                          rootPastTheSearch(rootSolver, side, xTol_);
+            // The solver takes sum_i a_i exp(s_i x) - K, a_i = F_i exp(-s_i^2 / 2), as it stands, and needs its terms
+            // within a double's range and well above the size it takes for 0. No term is larger at the root than
+            // |K| + sum_i |F_i|, so no exponential there is larger than that over |a_i|. Where that isn't below the
+            // largest double, as near the forward from s_i of about 37.7, the engine took d where the exponential
+            // overflows, and from about 38.6, where a_i is 0, it threw. And the solver takes a value within
+            // (42 QL_EPSILON)^2, about 8.7e-29, of 0 for 0, wherever it meets one: on a forward and a strike below
+            // that it took its guess for the root, and d was 0 whatever the strike (#734). At the root the terms that
+            // rise with x and those that fall, with the strike less the constant terms on the side where it is
+            // positive, come to one sum, at least as large as |K - C|, C the constant terms, and as the largest |a_i|
+            // of whichever side has the smaller: from 2^-40 up, 8.7e-29 is below that sum's rounding. In both cases x
+            // is taken as the root of the logarithm of the two sides' ratio, each exponent whole, s_i (x - s_i / 2):
+            // nearly a line on either side of the root, where the sum itself, at large s_i, is a step, on which
+            // Brent's method can run out of evaluations.
+            const Real largestTerm = std::abs(strike) + size, strikeLessConstant = strike - constant;
+            Real largestRising = 0.0, largestFalling = 0.0;
+            bool inRange = true;
+            for (Size i = 0; i < n_; ++i)
+            {
+                if (stdDev[i] == 0.0)
+                    continue;
+                const Real coefficient = std::abs(a[i]);
+                inRange = inRange && coefficient * QL_MAX_REAL > largestTerm;
+                Real& largest = stdDev[i] > 0.0 ? largestRising : largestFalling;
+                largest = std::max(largest, coefficient);
+            }
+            const Real leastSum = std::max(std::abs(strikeLessConstant), std::min(largestRising, largestFalling));
+            inRange = inRange && leastSum >= 0x1p-40;
+
+            Real root;
+            if (inRange)
+            {
+                const detail::SumExponentialsRootSolver rootSolver(std::move(a), stdDev, strike);
+                const int side = searchReaches ? 0 : sideOfTheRoot(rootSolver);
+                root = side == 0 ? rootSolver.getRoot(xTol_, detail::SumExponentialsRootSolver::Brent) :
+                                   rootPastTheSearch(rootSolver, side, xTol_);
+            }
+            else
+            {
+                const auto f = [&](Real x) -> Real
+                {
+                    Real rising = -infinity, falling = -infinity;
+                    (strikeLessConstant > 0.0 ? falling : rising) = std::log(std::abs(strikeLessConstant));
+                    for (Size i = 0; i < n_; ++i)
+                    {
+                        if (stdDev[i] != 0.0)
+                        {
+                            Real& sum = stdDev[i] > 0.0 ? rising : falling;
+                            sum = logOfSum(sum, std::log(std::abs(fwdBasket[i])) + stdDev[i] * (x - 0.5 * stdDev[i]));
+                        }
+                    }
+                    return rising - falling;
+                };
+                const int side = sideOfTheRoot(f);
+                root = side == 0 ? QuantLib::Brent().solve(f, xTol_, 0.0, 1.0) : rootPastTheSearch(f, side, xTol_);
+            }
             if (std::isinf(root))
             {
                 takeTheCertainValue(-root);
