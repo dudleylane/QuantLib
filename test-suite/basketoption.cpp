@@ -3535,6 +3535,182 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineStrikesAtOrBelowZero)
                               ExpectedErrorMessage("non-positive strikes only allowed for spread options"));
 }
 
+BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineTermsOutOfRange)
+{
+    BOOST_TEST_MESSAGE("Testing the single factor BSM basket engine where its terms leave the solver's range...");
+
+    // The engine takes d as -x, x the root of sum_i a_i exp(s_i x) = K, a_i = F_i exp(-s_i^2 / 2), F_i each asset's
+    // forward and s_i its standard deviation. a_i is 0 from s_i of about 38.6, where the engine threw, and at the root
+    // the exponential is K / a_i, which overflows from about 37.7 near the forward and from less at strikes far above
+    // it, where the engine took d at the overflow. And the solver takes a value within about 8.7e-29 of 0 for 0, so on
+    // a forward and a strike below that, or a strike of 0 between large standard deviations, d was the solver's guess,
+    // 0, or wherever the search met such a value (#734).
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date maturity = today + 365;
+    const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(maturity);
+
+    using Processes = std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>>;
+    const auto makeProcesses = [&](const std::vector<Volatility>& vols, Real spot = 100.0)
+    {
+        const Handle<YieldTermStructure> riskFreeRate(flatRate(today, 0.03, dc));
+        Processes processes;
+        for (Volatility vol : vols)
+            processes.push_back(ext::make_shared<BlackScholesMertonProcess>(
+                Handle<Quote>(ext::make_shared<SimpleQuote>(spot)),
+                Handle<YieldTermStructure>(flatRate(today, 0.01, dc)), riskFreeRate,
+                Handle<BlackVolTermStructure>(flatVol(today, vol, dc))));
+        return processes;
+    };
+    const auto makeOption = [&](const Processes& processes, const Array& weights, Option::Type type, Real strike)
+    {
+        const auto option = ext::make_shared<BasketOption>(
+            ext::make_shared<AverageBasketPayoff>(ext::make_shared<PlainVanillaPayoff>(type, strike), weights),
+            exercise);
+        option->setPricingEngine(ext::make_shared<SingleFactorBsmBasketEngine>(processes));
+        return option;
+    };
+
+    // each asset's forward as the engine takes it, and the discount
+    const detail::VectorBsmProcessExtractor extractor(makeProcesses({0.2}));
+    const DiscountFactor discount = extractor.getInterestRateDf(maturity);
+    const Real forward = extractor.getSpot()[0] * extractor.getDividendYieldDf(maturity)[0] / discount;
+
+    // One asset at s: Black's formula, and its d2 to the solver's tolerance on x, 1e4 QL_EPSILON, and rounding.
+    for (Real s : {20.0, 30.0, 37.0, 38.0, 38.5, 39.0, 40.0, 100.0, 1e3, 1e8, 1e12, 1e100})
+    {
+        const Processes processes = makeProcesses({s});
+        for (Real ratio : {1e-3, 1.0, 1e3, 1e100, 1e250})
+        {
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                BOOST_TEST_CONTEXT(type << " struck at " << ratio << " times the forward, s " << s)
+                {
+                    const Real strike = forward * ratio;
+                    const auto option = makeOption(processes, Array(1, 1.0), type, strike);
+                    Real price = Null<Real>(), d = Null<Real>();
+                    BOOST_CHECK_NO_THROW(price = option->NPV());
+                    BOOST_CHECK_NO_THROW(d = option->result<Real>("d"));
+
+                    const Real d2 = -std::log(ratio) / s - 0.5 * s;
+                    BOOST_CHECK_SMALL(price - blackFormula(type, strike, forward, s, discount),
+                                      8 * QL_EPSILON * (type == Option::Call ? forward : strike));
+                    BOOST_CHECK_SMALL(d - d2, QL_EPSILON * (1e4 + 8.0 * std::abs(d2)));
+                }
+            }
+        }
+    }
+
+    // An asset at s of 38 or 40 bought, or sold (at -s, as the engine takes a sold asset's), beside one at 20 % or
+    // without volatility, each at the forward above. Wherever the root lies, N(d + s) is 1 and N(d - s) is 0 to every
+    // digit, so a call is worth the call on the other asset alone, and where the asset at s is bought its discounted
+    // forward more; a put follows by parity. The asset at s sets the root from strikes of about 50 times the forward
+    // where it is bought, and below about 1/50 of it where it is sold; beside an asset without volatility, at any
+    // strike the basket reaches, and where it doesn't, d is infinite.
+    for (Volatility vol : {0.2, 0.0})
+    {
+        for (Real s : {38.0, 40.0, -38.0, -40.0})
+        {
+            const Real side = s > 0.0 ? 1.0 : -1.0;
+            const Processes processes = makeProcesses({vol, s});
+            const Array weights = {1.0, side};
+            for (Real ratio : {-1.0, 0.0, 1e-12, 1e-3, 0.5, 2.0, 100.0, 1e4, 1e28})
+            {
+                for (Option::Type type : {Option::Call, Option::Put})
+                {
+                    BOOST_TEST_CONTEXT(type << " struck at " << ratio << " times the forward, s " << vol << " and "
+                                            << s)
+                    {
+                        const Real strike = forward * ratio;
+                        const auto option = makeOption(processes, weights, type, strike);
+                        Real price = Null<Real>(), d = Null<Real>();
+                        BOOST_CHECK_NO_THROW(price = option->NPV());
+                        BOOST_CHECK_NO_THROW(d = option->result<Real>("d"));
+
+                        const Real alone = strike > 0.0 ? blackFormula(Option::Call, strike, forward, vol, discount) :
+                                                          discount * (forward - strike);
+                        const Real call = alone + discount * std::max(side * forward, 0.0);
+                        const Real expected =
+                            type == Option::Call ? call : call - discount * (forward + side * forward - strike);
+                        BOOST_CHECK_SMALL(price - expected, 8 * QL_EPSILON * (2.0 * forward + std::abs(strike)));
+
+                        if (side > 0.0 ? strike <= (vol == 0.0 ? forward : 0.0) : vol == 0.0 && strike >= forward)
+                        {
+                            BOOST_CHECK_EQUAL(d, side * std::numeric_limits<Real>::infinity());
+                        }
+                        else
+                        {
+                            // the terms at -d, whose sum is the strike up to |s| times the solver's tolerance
+                            const Real other = forward * std::exp(-vol * (d + 0.5 * vol));
+                            const Real large = side * forward * std::exp(-s * (d + 0.5 * s));
+                            BOOST_CHECK_SMALL(other + large - strike, 1e-9 * (other + std::abs(large)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The forward and the strike in units of a power of two, in which Black's formula is the same to the bit.
+    for (int exponent : {-85, -100, -300})
+    {
+        const Real unit = std::ldexp(1.0, exponent);
+        for (Real s : {0.2, 0.5, 1.0})
+        {
+            const Processes processes = makeProcesses({s}, 100.0 * unit);
+            for (Real ratio : {0.25, 0.45, 2.1, 4.0})
+            {
+                for (Option::Type type : {Option::Call, Option::Put})
+                {
+                    BOOST_TEST_CONTEXT(type << " struck at " << ratio << " times the forward in units of 2^" << exponent
+                                            << ", s " << s)
+                    {
+                        const Real strike = forward * ratio;
+                        const auto option = makeOption(processes, Array(1, 1.0), type, strike * unit);
+                        Real price = Null<Real>(), d = Null<Real>();
+                        BOOST_CHECK_NO_THROW(price = option->NPV());
+                        BOOST_CHECK_NO_THROW(d = option->result<Real>("d"));
+                        BOOST_CHECK_SMALL(price / unit - blackFormula(type, strike, forward, s, discount),
+                                          8 * QL_EPSILON * (forward + strike));
+                        const Real d2 = -std::log(ratio) / s - 0.5 * s;
+                        BOOST_CHECK_SMALL(d - d2, QL_EPSILON * (1e4 + 8.0 * std::abs(d2)));
+                    }
+                }
+            }
+        }
+    }
+
+    // An asset less 0.6 of another struck at 0, whose terms cross where both are below 1e-29: a call is worth the first
+    // asset's discounted forward and a put the second's, to every digit, and -d is where the two terms cross.
+    for (const auto& [s1, s2] : {std::pair<Real, Real>{12.0, 13.0}, {5.0, 30.0}, {30.0, 23.0}})
+    {
+        const Processes processes = makeProcesses({s1, -s2});
+        for (Option::Type type : {Option::Call, Option::Put})
+        {
+            BOOST_TEST_CONTEXT(type << " struck at 0, s " << s1 << " and " << -s2)
+            {
+                const auto option = makeOption(processes, {1.0, -0.6}, type, 0.0);
+                Real price = Null<Real>(), d = Null<Real>();
+                BOOST_CHECK_NO_THROW(price = option->NPV());
+                BOOST_CHECK_NO_THROW(d = option->result<Real>("d"));
+                BOOST_CHECK_SMALL(price - discount * forward * (type == Option::Call ? 1.0 : 0.6),
+                                  8 * QL_EPSILON * forward);
+                const Real crossing = std::log(0.6) / (s1 + s2) + 0.5 * (s1 - s2);
+                BOOST_CHECK_SMALL(d + crossing, QL_EPSILON * (1e4 + 8.0 * std::abs(crossing)));
+            }
+        }
+    }
+
+    // The engine refuses a sold asset at a positive standard deviation, at any size of it: from about 38.6 it had
+    // priced one, a call at -91.
+    for (Volatility vol : {0.3, 30.0, 40.0, 1e3})
+    {
+        const auto option = makeOption(makeProcesses({0.2, vol}), Array({1.0, -1.0}), Option::Call, forward);
+        BOOST_CHECK_EXCEPTION(option->NPV(), Error, ExpectedErrorMessage("a*sig should not be negative"));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testAccurateAmericanBasketOptions)
 {
     BOOST_TEST_MESSAGE("Testing high precision American Options Pricing using multi-dim FDM...");
