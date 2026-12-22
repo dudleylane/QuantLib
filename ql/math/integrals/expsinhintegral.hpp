@@ -51,7 +51,9 @@ namespace QuantLib
         // For half-infinite interval [0, \inf), the exp-sinh quadrature is provided by
         Real integrate(const std::function<Real(Real)>& f) const
         {
+            // Each call starts with no estimate of its error, as operator() does, so a call that throws leaves none.
             setNumberOfEvaluations(0);
+            setAbsoluteError(Null<Real>());
             Real error;
             Real value = exp_sinh_.integrate(
                 [this, &f](Real x) -> Real

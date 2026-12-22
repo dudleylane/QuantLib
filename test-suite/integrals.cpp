@@ -42,6 +42,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <stdexcept>
 #include <vector>
 
 using namespace QuantLib;
@@ -1270,6 +1271,45 @@ BOOST_AUTO_TEST_CASE(testMidPointTrapezoidIsTheMidpointRule)
     BOOST_CHECK_EQUAL(trapezoid.numberOfEvaluations(), Size(1025));
     BOOST_CHECK_CLOSE(trapezoidValue, trapezoidRule(exponential, 0.0, 1.0, 1024), 1e-10);
 }
+
+#ifdef QL_BOOST_HAS_EXP_SINH
+BOOST_AUTO_TEST_CASE(testExpSinhOverTheHalfLineAfterAThrow)
+{
+    BOOST_TEST_MESSAGE("Testing that exp-sinh integration over [0, inf) leaves no error estimate after a throw...");
+
+    const auto f = [](Real x) { return 1.0 / (1.0 + x * x); };
+    const auto undefinedAboveOne = [&f](Real x)
+    {
+        QL_REQUIRE(x <= 1.0, "the integrand is undefined above 1");
+        return f(x);
+    };
+    const Real noEstimate = Null<Real>();
+
+    // integrate(f) integrates over [0, inf) as the two-argument form does over [0, QL_MAX_REAL], to the bit.
+    const ExpSinhIntegral halfLine(1e-10, 9), twoArguments(1e-10, 9);
+    const Real value = halfLine.integrate(f);
+    BOOST_CHECK_EQUAL(value, twoArguments(f, 0.0, QL_MAX_REAL));
+    BOOST_CHECK_EQUAL(halfLine.absoluteError(), twoArguments.absoluteError());
+    BOOST_CHECK_EQUAL(halfLine.numberOfEvaluations(), twoArguments.numberOfEvaluations());
+    BOOST_CHECK_CLOSE(value, M_PI_2, 1e-10);
+    BOOST_CHECK(halfLine.integrationSuccess());
+
+    // A call whose integrand throws leaves no estimate, as the two-argument form's does, and no success.
+    BOOST_CHECK_EXCEPTION(halfLine.integrate(undefinedAboveOne), Error,
+                          ExpectedErrorMessage("the integrand is undefined above 1"));
+    BOOST_CHECK_EQUAL(halfLine.absoluteError(), noEstimate);
+    BOOST_CHECK(!halfLine.integrationSuccess());
+
+    // So does a call Boost refuses: over [0, inf) it takes no relative tolerance above 1, which the
+    // two-argument form doesn't check.
+    const ExpSinhIntegral loose(2.0);
+    loose(f, 0.0, QL_MAX_REAL);
+    BOOST_CHECK_NE(loose.absoluteError(), noEstimate);
+    BOOST_CHECK_THROW(loose.integrate(f), std::domain_error);
+    BOOST_CHECK_EQUAL(loose.absoluteError(), noEstimate);
+    BOOST_CHECK(!loose.integrationSuccess());
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()
 
