@@ -356,6 +356,7 @@ no longer checks them, and no CI job builds any of them.
 | #725 | `ql/math/integrals/trapezoidintegral.hpp` | The trapezoid and midpoint rules take each node from its index, where they stepped as x += dx and the nodes drifted: at fine accuracies the trapezoid rule stopped further off than its accuracy or ran to its bound, on sin over [0, pi] 9.59e-12 off at 1e-12, and Simpson's rule, which refines through the trapezoid rule, 5.74e-12 off at 1e-12 on [1000, 1000 + pi] |
 | #716 | `ql/math/integrals/trapezoidintegral.hpp`, `simpsonintegral.hpp`, `ql/experimental/math/piecewiseintegral.hpp` | The trapezoid and Simpson's rules record the difference they stop on and read success from it, and the piecewise integral its pieces' errors and evaluations, where since #713 all three reported no error estimate after every integration, and since #721 no success at any accuracy |
 | #724 | `ql/math/integrals/trapezoidintegral.hpp` | The trapezoid integral's `MidPoint` policy starts from the midpoint rule on one interval, where it started from the trapezoid's ends, so it converged at first order and read the integrand at both ends: on exp over [0, 1] at 1e-6 it took 531,442 evaluations where it takes 2,187, and on log x over [0, 1] it threw at every accuracy |
+| #726 | `ql/math/integrals/expsinhintegral.hpp` | The exp-sinh integral over [0, inf) sets its error estimate to `Null<Real>()` at each call, as the form with two limits does, where a call that threw kept the previous call's estimate and read success |
 
 ### New in this fork
 
