@@ -36,12 +36,20 @@ namespace QuantLib
 
     namespace
     {
-        // What SumExponentialsRootSolver::getRoot() refuses, which the engine refuses before it looks for d in either
-        // form.
-        void checkSingleFactorBasketInputs(const Array& a, const Array& sig, Real K)
+        // A coefficient whose standard deviation has the other sign, which SumExponentialsRootSolver::getRoot() and
+        // the engine refuse.
+        void checkCoefficientSigns(const Array& a, const Array& sig)
         {
             for (Size i = 0; i < a.size(); ++i)
                 QL_REQUIRE(a[i] * sig[i] >= 0.0, "a*sig should not be negative");
+        }
+
+        // What SumExponentialsRootSolver::getRoot() refuses: a strike at or below 0 where every coefficient is
+        // positive too, which the engine doesn't refuse, as both its forms' limits find such a strike out of the
+        // basket's reach (#665).
+        void checkSingleFactorBasketInputs(const Array& a, const Array& sig, Real K)
+        {
+            checkCoefficientSigns(a, sig);
 
             const bool logProb = std::all_of(a.begin(), a.end(), [](Real x) -> bool { return x > 0; });
 
@@ -246,7 +254,10 @@ namespace QuantLib
             const Array v = stdDev * stdDev;
 
             Array a = fwdBasket * Exp(-0.5 * v);
-            checkSingleFactorBasketInputs(a, stdDev, strike);
+            // A strike at or below 0 where every coefficient is positive lies out of the basket's reach, and both
+            // forms' limits below take the option's certain value: the engine had refused it, and priced it beside an
+            // asset whose forward is 0, whose coefficient is 0 (#665).
+            checkCoefficientSigns(a, stdDev);
 
             // Both forms below take d as -x, x the root of a function that rises with x, a sum of a term for each
             // asset: constant where the asset has no volatility (above, an asset without a forward has none), rising
