@@ -2764,8 +2764,8 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineNearTheForward)
         check(makeProcesses({100.0, 80.0, 1e-10}, {1e-17, 1e-16, 0.2}, 0.03, 0.01), Array({1.0, 1.0, 1.0}), false, 0.0);
     }
 
-    // Near the forward the engine refuses what it refuses elsewhere: an asset whose volatility hasn't the sign of its
-    // weight, and a strike at or below 0 on weights that are all positive
+    // Near the forward the engine refuses what it refuses elsewhere, an asset whose volatility hasn't the sign of its
+    // weight; a strike at or below 0 on weights that are all positive is out of reach and priced (#665)
     const auto refused = [&](const std::vector<Real>& spots, const std::vector<Volatility>& vols, const Array& weights,
                              Option::Type type, Real strike, const std::string& message)
     {
@@ -2776,8 +2776,6 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineNearTheForward)
         BOOST_CHECK_EXCEPTION(option.NPV(), Error, ExpectedErrorMessage(message));
     };
     refused({130.0, 90.0}, {1e-16, 1e-16}, Array({1.0, -1.0}), Option::Call, 40.0, "a*sig should not be negative");
-    refused({100.0, 80.0}, {1e-16, 1e-16}, Array({1.0, 1.0}), Option::Put, 0.0,
-            "non-positive strikes only allowed for spread options");
 
     // ChoiBasketEngine prices each node's basket with this engine: on these options it had priced 140 below zero
     // without its control variate, and 143 with it
@@ -3422,6 +3420,119 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineNearTheForwardBelowAnEighth)
                   {-8.0, -4.0, -2.0, -0.5, 0.5, 2.0, 4.0, 8.0});
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineStrikesAtOrBelowZero)
+{
+    BOOST_TEST_MESSAGE("Testing the single factor BSM basket engine on strikes at or below zero...");
+
+    // A basket whose forwards are all positive never reaches a strike K at or below 0, so a call on it is worth
+    // D (F - K) and a put 0 for sure, F the basket's forward and D the discount, with d +inf: so the engine prices
+    // every strike out of the basket's reach (#644). It refused such a strike where every a_i = F_i exp(-s_i^2 / 2) is
+    // positive, F_i each asset's forward and s_i its standard deviation, but priced it beside an asset whose forward,
+    // and so a_i, is 0 (#665). Each option here takes its certain value, to the bit, in both of the engine's forms,
+    // with and without such an asset.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date maturity = today + 365;
+    const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(maturity);
+    const Handle<YieldTermStructure> riskFreeRate(flatRate(today, 0.03, dc));
+
+    using Processes = std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>>;
+    const auto makeProcesses = [&](const std::vector<Real>& spots, const std::vector<Volatility>& vols)
+    {
+        Processes processes;
+        for (Size i = 0; i < spots.size(); ++i)
+            processes.push_back(ext::make_shared<BlackScholesMertonProcess>(
+                Handle<Quote>(ext::make_shared<SimpleQuote>(spots[i])),
+                Handle<YieldTermStructure>(flatRate(today, 0.01, dc)), riskFreeRate,
+                Handle<BlackVolTermStructure>(flatVol(today, vols[i], dc))));
+        return processes;
+    };
+
+    struct Basket
+    {
+        DiscountFactor discount;
+        Real forward;
+    };
+    const auto basketOf = [&](const Processes& processes, const Array& weights) -> Basket
+    {
+        const detail::VectorBsmProcessExtractor extractor(processes);
+        const DiscountFactor discount = extractor.getInterestRateDf(maturity);
+        const Array forwards = weights * extractor.getSpot() * extractor.getDividendYieldDf(maturity) / discount;
+        return {discount, std::accumulate(forwards.begin(), forwards.end(), Real(0.0))};
+    };
+
+    // the main form at 20 % and 30 %, and the form near the forward at 1e-12 and 1e-16, where sum_i F_i s_i is below
+    // 2^-26 of the basket's size; beside a weightless asset at 50 % too
+    using Vols = std::vector<Volatility>;
+    for (const Vols& vols : {Vols{0.2, 0.3}, Vols{1e-12, 1e-16}})
+    {
+        for (bool beside : {false, true})
+        {
+            const Processes processes = beside ? makeProcesses({100.0, 80.0, 120.0}, {vols[0], vols[1], 0.5}) :
+                                                 makeProcesses({100.0, 80.0}, vols);
+            const Array weights = beside ? Array({1.0, 1.0, 0.0}) : Array({1.0, 1.0});
+            const Basket basket = basketOf(processes, weights);
+            const auto engine = ext::make_shared<SingleFactorBsmBasketEngine>(processes);
+            for (Real strike : {0.0, -1e-300, -1.0, -100.0})
+            {
+                for (Option::Type type : {Option::Call, Option::Put})
+                {
+                    BOOST_TEST_CONTEXT(type << " struck at " << strike << " on volatilities " << vols[0] << " and "
+                                            << vols[1] << (beside ? ", beside a weightless asset" : ""))
+                    {
+                        const auto payoff = ext::make_shared<PlainVanillaPayoff>(type, strike);
+                        BasketOption option(ext::make_shared<AverageBasketPayoff>(payoff, weights), exercise);
+                        option.setPricingEngine(engine);
+                        Real price = Null<Real>(), d = Null<Real>();
+                        BOOST_CHECK_NO_THROW(price = option.NPV());
+                        BOOST_CHECK_NO_THROW(d = option.result<Real>("d"));
+                        BOOST_CHECK_EQUAL(price, basket.discount * (*payoff)(basket.forward));
+                        BOOST_CHECK_EQUAL(d, std::numeric_limits<Real>::infinity());
+                    }
+                }
+            }
+        }
+    }
+
+    // ChoiBasketEngine prices each node's basket with this engine, so it refused such strikes too. With its control
+    // variate its forwards' means are the forwards up to rounding, so an option takes its certain value up to rounding,
+    // and an asset's forward delta is D times its weight for a call and 0 for a put.
+    const Processes processes = makeProcesses({100.0, 80.0}, {0.2, 0.3});
+    const Array weights({1.0, 0.5});
+    const Basket basket = basketOf(processes, weights);
+    Matrix rho(2, 2, 0.5);
+    rho[0][0] = rho[1][1] = 1.0;
+    const auto choi =
+        ext::make_shared<ChoiBasketEngine>(processes, rho, 10.0, std::numeric_limits<Size>::max(), true, true);
+    for (Real strike : {0.0, -1.0, -100.0})
+    {
+        for (Option::Type type : {Option::Call, Option::Put})
+        {
+            BOOST_TEST_CONTEXT(type << " struck at " << strike << " through ChoiBasketEngine")
+            {
+                const auto payoff = ext::make_shared<PlainVanillaPayoff>(type, strike);
+                BasketOption option(ext::make_shared<AverageBasketPayoff>(payoff, weights), exercise);
+                option.setPricingEngine(choi);
+                Real price = Null<Real>();
+                BOOST_CHECK_NO_THROW(price = option.NPV());
+                BOOST_CHECK_SMALL(price - basket.discount * (*payoff)(basket.forward), 1e-13 * basket.forward);
+                for (Size k = 0; k < weights.size(); ++k)
+                {
+                    Real delta = Null<Real>();
+                    BOOST_CHECK_NO_THROW(delta = option.result<Real>("forwardDelta " + std::to_string(k)));
+                    BOOST_CHECK_SMALL(delta - (type == Option::Call ? basket.discount * weights[k] : 0.0), 1e-13);
+                }
+            }
+        }
+    }
+
+    // The solver still refuses such a strike on positive coefficients, whose sum never reaches it.
+    for (Real strike : {0.0, -1.0})
+        BOOST_CHECK_EXCEPTION(detail::SumExponentialsRootSolver({2.0, 3.0}, {0.2, 0.4}, strike).getRoot(), Error,
+                              ExpectedErrorMessage("non-positive strikes only allowed for spread options"));
 }
 
 BOOST_AUTO_TEST_CASE(testAccurateAmericanBasketOptions)
