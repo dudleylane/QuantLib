@@ -2675,19 +2675,23 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineNearTheForward)
         }
     }
 
-    // Where sum_i F_i s_i is at least 2^-26 (detail::blackNearForwardStdDev) of sum_i |F_i| the engine takes d as
-    // before, SumExponentialsRootSolver's root of sum_i F_i exp(s_i x - s_i^2 / 2) = K, to the bit
+    // Where sum_i F_i s_i is at least 2^-26 (detail::blackNearForwardStdDev) of sum_i |F_i|, and either the forward
+    // lies beyond a factor 2 of the strike or sum_i F_i s_i is at least 2^-3 (detail::blackSeriesStdDev) of it, the
+    // engine takes d as before, SumExponentialsRootSolver's root of sum_i F_i exp(s_i x - s_i^2 / 2) = K, to the bit;
+    // within both it takes the form near the forward (#659)
     for (const auto& basket : baskets)
     {
-        for (Volatility vol : {0x1p-26, 1e-7})
+        for (Volatility vol : {0x1p-26, 1e-7, 0.125, 0.2})
         {
             const Processes processes =
                 makeProcesses(basket.spots, std::vector<Volatility>(basket.spots.size(), vol), 0.03, 0.01);
             const Basket b = basketOf(processes, basket.weights);
             const Array v = b.stdDevs * b.stdDevs;
             const auto engine = ext::make_shared<SingleFactorBsmBasketEngine>(processes);
-            for (Real strike : {b.forward * (1.0 + 4 * QL_EPSILON), b.forward * std::exp(-2.0 * vol),
-                                b.forward * std::exp(8.0 * vol)})
+            std::vector<Real> strikes = {0.4 * b.forward, 2.5 * b.forward};
+            if (vol >= 0.125)
+                strikes.insert(strikes.end(), {b.forward * (1.0 + 4 * QL_EPSILON), b.forward * std::exp(-2.0 * vol)});
+            for (Real strike : strikes)
             {
                 BOOST_TEST_CONTEXT("weights " << basket.weights << ", volatility " << vol << ", strike "
                                               << (strike - b.forward) / b.forward << " of the forward away from it")
@@ -2700,6 +2704,30 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineNearTheForward)
                                         .getRoot(1e4 * QL_EPSILON, detail::SumExponentialsRootSolver::Brent);
                     BOOST_CHECK_EQUAL(option.result<Real>("d"), d);
                 }
+            }
+        }
+    }
+
+    // The same on an asset of 10 less a constant 15, whose forward, -5, and strikes lie below 0, where the factor 2 is
+    // 2 K <= F <= K / 2
+    for (Volatility vol : {1e-7, 0.01, 0.1, 0.3})
+    {
+        const Processes processes = makeProcesses({15.0, 10.0}, {0.0, vol}, 0.0, 0.0);
+        const Array weights({-1.0, 1.0});
+        const Basket b = basketOf(processes, weights);
+        const Array v = b.stdDevs * b.stdDevs;
+        const auto engine = ext::make_shared<SingleFactorBsmBasketEngine>(processes);
+        for (Real strike : {0.4 * b.forward, 2.5 * b.forward})
+        {
+            BOOST_TEST_CONTEXT("10 less a constant 15 at volatility " << vol << ", strike " << strike)
+            {
+                BasketOption option(ext::make_shared<AverageBasketPayoff>(
+                                        ext::make_shared<PlainVanillaPayoff>(Option::Call, strike), weights),
+                                    exercise);
+                option.setPricingEngine(engine);
+                const Real d = -detail::SumExponentialsRootSolver(b.forwards * Exp(-0.5 * v), b.stdDevs, strike)
+                                    .getRoot(1e4 * QL_EPSILON, detail::SumExponentialsRootSolver::Brent);
+                BOOST_CHECK_EQUAL(option.result<Real>("d"), d);
             }
         }
     }
@@ -3258,6 +3286,140 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineRootsPastTheSearch)
             const Real forward = forwards[0] + forwards[1];
             for (Real strike : {1.5 * forward, forward * (1.0 + 1e-9), sign * 1e100})
                 check(both, strike, sign * s, forward, 0.0);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineNearTheForwardBelowAnEighth)
+{
+    BOOST_TEST_MESSAGE("Testing the single factor BSM basket engine near the forward at standard deviations up to "
+                       "2^-3...");
+
+    // From #634's switch (sum_i F_i s_i at 2^-26 of sum_i |F_i|) to below 2^-3 of it, where the basket's forward F lies
+    // within a factor 2 of the strike K, the engine takes the price in the form #634 takes below the switch, D [sum_i
+    // F_i (N(d + s_i) - N(d)) + cp (F - K) N(cp d)], each difference of N from a series wherever one applies, and d
+    // from sum_i F_i expm1(s_i x - s_i^2 / 2) = K - F. Until #659 it took cp D (sum_i F_i N(cp (d + s_i)) - K N(cp d)),
+    // whose two terms each keep a rounding of the forward's size, up to 1.39e-7 of the price within two standard
+    // deviations of the forward at 2^-26, and a d off by up to about QL_EPSILON / s
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const Date maturity = today + 365;
+    const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(maturity);
+    // relatively, m standard deviations from the forward: out of the money each of the form's two terms keeps about
+    // m^2 QL_EPSILON of itself, its density's rounding, and the price is about m^2 times smaller than either
+    const auto tolerance = [](Real m) -> Real
+    {
+        const Real w = 1.0 + m * m;
+        return 6.0 * QL_EPSILON * w * w;
+    };
+
+    using Processes = std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>>;
+    const auto makeProcesses =
+        [&](const std::vector<Real>& spots, const std::vector<Volatility>& vols, Rate rate, Rate yield)
+    {
+        const Handle<YieldTermStructure> riskFreeRate(flatRate(today, rate, dc));
+        Processes processes;
+        for (Size i = 0; i < spots.size(); ++i)
+            processes.push_back(ext::make_shared<BlackScholesMertonProcess>(
+                Handle<Quote>(ext::make_shared<SimpleQuote>(spots[i])),
+                Handle<YieldTermStructure>(flatRate(today, yield, dc)), riskFreeRate,
+                Handle<BlackVolTermStructure>(flatVol(today, vols[i], dc))));
+        return processes;
+    };
+
+    // Calls and puts struck within 8 QL_EPSILON of the forward F and at shift + f exp(m s), f = F - shift, inside the
+    // factor 2 only (K / 2 <= F <= 2 K, or 2 K <= F <= K / 2 where both lie below 0), where the basket less shift is
+    // lognormal of standard deviation s: each price against BlackCalculator on f and the strike less shift, to
+    // tolerance(m), and never below the discounted intrinsic value beyond its rounding; d against Black's d2, from
+    // log1p
+    const auto check =
+        [&](const Processes& processes, const Array& weights, Real shift, Real s, const std::vector<Real>& distances)
+    {
+        const detail::VectorBsmProcessExtractor extractor(processes);
+        const DiscountFactor D = extractor.getInterestRateDf(maturity);
+        const Array forwards = weights * extractor.getSpot() * extractor.getDividendYieldDf(maturity) / D;
+        const Real forward = std::accumulate(forwards.begin(), forwards.end(), Real(0.0));
+        const Real f = forward - shift;
+        const auto engine = ext::make_shared<SingleFactorBsmBasketEngine>(processes);
+
+        std::vector<std::pair<Real, Real>> strikes;
+        for (int j = -8; j <= 8; ++j)
+            strikes.emplace_back(shift + f * (1.0 + j * QL_EPSILON), 0.0);
+        for (Real m : distances)
+            strikes.emplace_back(shift + f * std::exp(m * s), m);
+
+        for (const auto& [target, m] : strikes)
+        {
+            // where shift isn't 0, the nearest strike whose distance from it, Black's strike below, is exact
+            const Real strike = (target - shift) + shift;
+            if (!((0.5 * strike <= forward && forward <= 2.0 * strike) ||
+                  (2.0 * strike <= forward && forward <= 0.5 * strike)))
+                continue;
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                BOOST_TEST_CONTEXT(type << " struck " << m << " standard deviations and "
+                                        << (strike - forward) / forward << " of the forward from it")
+                {
+                    const Real cp = (type == Option::Call) ? 1.0 : -1.0;
+                    BasketOption option(ext::make_shared<AverageBasketPayoff>(
+                                            ext::make_shared<PlainVanillaPayoff>(type, strike), weights),
+                                        exercise);
+                    option.setPricingEngine(engine);
+                    const Real p = option.NPV();
+                    BOOST_CHECK_GE(p, D * std::max(cp * (forward - strike), 0.0) * (1.0 - 4 * QL_EPSILON));
+                    BOOST_CHECK_CLOSE_FRACTION(p, BlackCalculator(type, strike - shift, f, s, D).value(), tolerance(m));
+                    const Real d2 = -(std::log1p((strike - forward) / f) + 0.5 * s * s) / s;
+                    BOOST_CHECK_SMALL(option.result<Real>("d") - d2, 1.0e-11 * std::max(1.0, std::abs(d2)));
+                }
+            }
+        }
+    };
+
+    // #634's baskets, every asset at one volatility
+    const struct
+    {
+        std::vector<Real> spots;
+        Array weights;
+    } baskets[] = {{{100.0, 80.0}, Array({1.0, 1.0})},
+                   {{100.0, 80.0}, Array({0.6, 0.4})},
+                   {{100.0, 80.0, 60.0}, Array({1.0, 1.0, 1.0})},
+                   {{100.0, 80.0, 60.0}, Array({0.6, 0.4, 0.3})}};
+    for (const auto& basket : baskets)
+    {
+        for (Volatility vol : {0x1p-26, 1e-7, 1e-6, 1e-4, 1e-2, 0.06, 0.1, 0.12})
+        {
+            BOOST_TEST_CONTEXT("weights " << basket.weights << ", volatility " << vol)
+            {
+                check(makeProcesses(basket.spots, std::vector<Volatility>(basket.spots.size(), vol), 0.03, 0.01),
+                      basket.weights, 0.0, vol, {-8.0, -4.0, -2.0, -0.5, 0.5, 2.0, 4.0, 8.0});
+            }
+        }
+    }
+
+    // A constant beside one asset, where the basket less the constant is lognormal, so that Black's formula on the
+    // asset gives the price. The engine takes a difference of N from detail::normalDifferenceSeries only where s_i <
+    // 2^-3 and |c_i s_i| <= log 2, c_i = d + s_i / 2: at a standard deviation of 1 its six terms are about 4e-10 of the
+    // difference off, and twenty standard deviations out at 0.1, where c_i s_i is about 2, about 1.6e-10, which is many
+    // times more of what is left of a put's value there
+    BOOST_TEST_CONTEXT("a constant 90 and 10 at volatility 1")
+    {
+        check(makeProcesses({90.0, 10.0}, {0.0, 1.0}, 0.0, 0.0), Array({1.0, 1.0}), 90.0, 1.0, {-0.5, 0.5});
+    }
+    BOOST_TEST_CONTEXT("a constant 64 and 36 at volatility 0.1")
+    {
+        check(makeProcesses({64.0, 36.0}, {0.0, 0.1}, 0.0, 0.0), Array({1.0, 1.0}), 64.0, 0.1,
+              {-20.0, -8.0, -2.0, 2.0, 8.0});
+    }
+
+    // An asset of 10 less a constant 15, whose forward, -5, and strikes lie below 0, the same against Black's formula
+    // on the asset: the engine takes the factor 2 there as 2 K <= F <= K / 2
+    for (Volatility vol : {1e-7, 1e-6, 1e-4, 1e-2, 0.1})
+    {
+        BOOST_TEST_CONTEXT("10 less a constant 15 at volatility " << vol)
+        {
+            check(makeProcesses({15.0, 10.0}, {0.0, vol}, 0.0, 0.0), Array({-1.0, 1.0}), -15.0, vol,
+                  {-8.0, -4.0, -2.0, -0.5, 0.5, 2.0, 4.0, 8.0});
         }
     }
 }
