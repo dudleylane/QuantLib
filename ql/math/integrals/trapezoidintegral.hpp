@@ -46,6 +46,13 @@ namespace QuantLib
         \f$ \Delta x = (b-a)/N \f$. The number \f$ N \f$ of intervals
         is repeatedly increased until the target accuracy is reached.
 
+        With the MidPoint policy the rule is the midpoint rule: it starts from the midpoint rule on one interval,
+        \f$ (b-a) f\left(a + \frac{b-a}{2}\right) \f$, which each refinement's weights assume, so that after
+        \f$ k \f$ refinements it is the midpoint rule on \f$ 3^k \f$ intervals and reads \f$ f \f$ only at
+        their midpoints. Started from the trapezoid's ends, as until #724, it was off by \f$ (T - M) / 3^k \f$,
+        \f$ T \f$ and \f$ M \f$ the two rules on one interval, and it read \f$ f \f$ at \f$ a \f$ and
+        \f$ b \f$.
+
         absoluteError() is the difference between the last two estimates, the one the rule stops on (#716). It is
         usually larger than the error of the estimate returned, but bounds nothing: where the integrand jumps it can
         be smaller, or 0. maxIterations bounds the refinements, not the evaluations, so integrationSuccess() compares
@@ -70,10 +77,19 @@ namespace QuantLib
         Real integrate(const std::function<Real(Real)>& f, Real a, Real b) const override
         {
 
-            // start from the coarsest trapezoid...
+            // start from the coarsest rule the policy refines, the trapezoid's unless the policy has its own...
             Size N = 1;
-            Real I = (f(a) + f(b)) * (b - a) / 2.0, newI;
-            increaseNumberOfEvaluations(2);
+            Real I, newI;
+            if constexpr (requires { IntegrationPolicy::start(f, a, b); })
+            {
+                I = IntegrationPolicy::start(f, a, b);
+                increaseNumberOfEvaluations(IntegrationPolicy::startEvaluations());
+            }
+            else
+            {
+                I = (f(a) + f(b)) * (b - a) / 2.0;
+                increaseNumberOfEvaluations(2);
+            }
             // ...and refine it
             Size i = 1;
             do
@@ -117,6 +133,10 @@ namespace QuantLib
 
     struct MidPoint
     {
+        // The midpoint rule on one interval, which each refinement's (I + dx * sum) / 3 assumes. Its node is
+        // a + (b - a) / 2, as a + b can overflow where b - a doesn't.
+        static Real start(const std::function<Real(Real)>& f, Real a, Real b) { return (b - a) * f(a + (b - a) / 2.0); }
+        static Size startEvaluations() { return 1; }
         static Real integrate(const std::function<Real(Real)>& f, Real a, Real b, Real I, Size N)
         {
             Real sum = 0.0;

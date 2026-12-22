@@ -1210,6 +1210,67 @@ BOOST_AUTO_TEST_CASE(testTrapezoidSimpsonAndPiecewiseEstimates)
     BOOST_CHECK(piecewise.integrationSuccess());
 }
 
+BOOST_AUTO_TEST_CASE(testMidPointTrapezoidIsTheMidpointRule)
+{
+    BOOST_TEST_MESSAGE("Testing that the trapezoid integral on the MidPoint policy is the midpoint rule...");
+
+    // Each of MidPoint's refinements weighs the last estimate as the midpoint rule's, so the rule starts from the
+    // midpoint rule on one interval: after k refinements it is the midpoint rule on 3^k intervals, and reads f only
+    // at their midpoints. Started from the trapezoid's ends it was off by (T - M) / 3^k, T and M the two rules on
+    // one interval: on exp over [0, 1] at 1e-6 it took 531,442 evaluations, and on log over [0, 1] it read log 0
+    // and ran to its bound.
+    const auto midpointRule = [](const std::function<Real(Real)>& f, Real from, Real to, Size n)
+    {
+        const Real h = (to - from) / n;
+        Real sum = 0.0;
+        for (Size j = 0; j < n; ++j)
+            sum += f(from + (j + 0.5) * h);
+        return h * sum;
+    };
+    const auto exponential = [](Real t) { return std::exp(t); };
+    Size endsRead = 0;
+    const auto exponentialCountingEnds = [&endsRead](Real t)
+    {
+        if (t <= 0.0 || t >= 1.0)
+            ++endsRead;
+        return std::exp(t);
+    };
+    const TrapezoidIntegral<MidPoint> midPoint(1e-6, 16);
+    const Real expValue = midPoint(exponentialCountingEnds, 0.0, 1.0);
+    BOOST_CHECK_EQUAL(midPoint.numberOfEvaluations(), Size(2187));
+    BOOST_CHECK_CLOSE(expValue, midpointRule(exponential, 0.0, 1.0, 2187), 1e-10);
+    BOOST_CHECK_EQUAL(endsRead, Size(0));
+
+    const auto logarithm = [](Real t) { return std::log(t); };
+    const TrapezoidIntegral<MidPoint> coarse(1e-3, 16);
+    Real logValue = 0.0;
+    BOOST_CHECK_NO_THROW(logValue = coarse(logarithm, 0.0, 1.0));
+    BOOST_CHECK_EQUAL(coarse.numberOfEvaluations(), Size(729));
+    BOOST_CHECK_CLOSE(logValue, midpointRule(logarithm, 0.0, 1.0, 729), 1e-10);
+
+    // Its node is a + (b - a) / 2: here a + b overflows. The rule is exact on a line.
+    const Real a = 1.6e308, b = 1.7e308;
+    const TrapezoidIntegral<MidPoint> wide(1e300, 16);
+    Real wideValue = 0.0;
+    BOOST_CHECK_NO_THROW(wideValue = wide([b](Real t) { return t / b; }, a, b));
+    BOOST_CHECK_CLOSE(wideValue, (b - a) * ((a / b + 1.0) / 2.0), 1e-10);
+
+    // Default keeps the trapezoid's start: on N intervals it reads N + 1 points, and returns the trapezoid rule
+    // on them.
+    const auto trapezoidRule = [](const std::function<Real(Real)>& f, Real from, Real to, Size n)
+    {
+        const Real h = (to - from) / n;
+        Real sum = (f(from) + f(to)) / 2.0;
+        for (Size j = 1; j < n; ++j)
+            sum += f(from + j * h);
+        return h * sum;
+    };
+    const TrapezoidIntegral<Default> trapezoid(1e-6, 24);
+    const Real trapezoidValue = trapezoid(exponential, 0.0, 1.0);
+    BOOST_CHECK_EQUAL(trapezoid.numberOfEvaluations(), Size(1025));
+    BOOST_CHECK_CLOSE(trapezoidValue, trapezoidRule(exponential, 0.0, 1.0, 1024), 1e-10);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()
