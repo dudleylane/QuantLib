@@ -359,6 +359,7 @@ no longer checks them, and no CI job builds any of them.
 | #726 | `ql/math/integrals/expsinhintegral.hpp` | The exp-sinh integral over [0, inf) sets its error estimate to `Null<Real>()` at each call, as the form with two limits does, where a call that threw kept the previous call's estimate and read success |
 | #659 | `ql/pricingengines/basket/singlefactorbsmbasketengine.cpp` | `SingleFactorBsmBasketEngine` takes its price and d near the forward in #634's form up to a standard deviation of 2^-3 within a factor 2 of the strike, where its two terms had kept a rounding of the forward's size, up to 1.39e-7 of a price within two standard deviations at 2^-26, and d only to about `QL_EPSILON` / s |
 | #665 | `ql/pricingengines/basket/singlefactorbsmbasketengine.cpp` | `SingleFactorBsmBasketEngine`, and `ChoiBasketEngine` through it, prices a strike at or below 0 on a basket of positive forwards at its certain value, where it refused the option but priced it beside an asset without weight |
+| #734 | `ql/pricingengines/basket/singlefactorbsmbasketengine.cpp` | `SingleFactorBsmBasketEngine` prices baskets at standard deviations above about 37.7, where it threw or took d at an overflow, and on forwards below about 1e-25, where its solver stopped short of the root, and refuses a sold asset at a positive standard deviation at any size of it |
 
 ### New in this fork
 
