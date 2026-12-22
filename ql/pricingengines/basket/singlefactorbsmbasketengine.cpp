@@ -301,16 +301,24 @@ namespace QuantLib
 
             // Near the forward the two terms of cp D (sum_i F_i N(cp (d + s_i)) - K N(cp d)), below, are each about
             // F N(cp d), and they cancel to below their rounding: options there priced below zero, down to -6.9e-15
-            // (#634). So where sum_i F_i s_i, s_i each asset's standard deviation, is below 2^-26
-            // (detail::blackNearForwardStdDev) of sum_i |F_i|, the price is taken as
+            // (#634), and from 2^-26 up they kept a rounding of the forward's size, 1.4e-7 of the value within two
+            // standard deviations at 2^-26, with d from the main root only to about QL_EPSILON / s (#659). So where
+            // sum_i F_i s_i, s_i each asset's standard deviation, is below 2^-26 (detail::blackNearForwardStdDev) of
+            // sum_i |F_i|, or below 2^-3 (detail::blackSeriesStdDev) of it where the basket's forward and the strike
+            // lie within a factor 2 of each other, both above 0 or, as a spread's can, both below, as Black's formula
+            // takes its forms near the forward, the price is taken as
             // D [sum_i F_i (N(d + s_i) - N(d)) + cp (F - K) N(cp d)], F the sum of the forwards: each difference from
-            // the density at its midpoint c_i = d + s_i / 2 where |s_i| max(1, |c_i|) < 2^-4 and the density at d
-            // isn't 0, and as a difference of N on its tail's side elsewhere. Where the density at d is 0, from |d| of
-            // about 38.6, the series' terms are 0, but its powers of c_i overflow from |d| of about 2.4e51, which a
-            // root past the search's reach gives, and they were NaN (#656). d is -x, x the root of
-            // sum_i F_i expm1(s_i x - s_i^2 / 2) = K - F, which keeps the digits that sum_i a_i exp(s_i x) = K rounds
-            // away near 1; the solver takes it divided by sum_i F_i s_i, so that its test on the function's value
-            // can't stop it short of the root. The price is largest at d, so d's error moves it only at second order.
+            // the density at its midpoint c_i = d + s_i / 2 where the density at d isn't 0, by the series below where
+            // |s_i| max(1, |c_i|) < 2^-4 and, from 2^-26 up, by #645's six terms where |s_i| < 2^-3 and
+            // |c_i s_i| <= log 2, and as a difference of N on its tail's side elsewhere. N keeps about QL_EPSILON
+            // absolutely, so such a difference keeps about QL_EPSILON / (0.4 s_i) of itself near the forward, as the
+            // two terms do: the form gains digits only where a difference comes from a series. Where the density at d
+            // is 0, from |d| of about 38.6, the series' terms are 0, but their powers of c_i overflow from
+            // |d| of about 2.4e51, which a root past the search's reach gives, and they were NaN (#656). d is -x, x the
+            // root of sum_i F_i expm1(s_i x - s_i^2 / 2) = K - F, which keeps the digits that sum_i a_i exp(s_i x) = K
+            // rounds away near 1; the solver takes it divided by sum_i F_i s_i, so that its test on the function's
+            // value can't stop it short of the root. The price is largest at d, so d's error moves it only at second
+            // order.
             Real slope = 0.0, size = 0.0;
             for (Size i = 0; i < n_; ++i)
             {
@@ -318,9 +326,13 @@ namespace QuantLib
                 size += std::abs(fwdBasket[i]);
             }
 
-            if (slope > 0.0 && slope < detail::blackNearForwardStdDev * size)
+            const Real forward = std::accumulate(fwdBasket.begin(), fwdBasket.end(), Real(0.0));
+            const bool nearTheForward =
+                slope < detail::blackNearForwardStdDev * size ||
+                (slope < detail::blackSeriesStdDev * size && ((0.5 * strike <= forward && forward <= 2.0 * strike) ||
+                                                              (2.0 * strike <= forward && forward <= 0.5 * strike)));
+            if (slope > 0.0 && nearTheForward)
             {
-                const Real forward = std::accumulate(fwdBasket.begin(), fwdBasket.end(), Real(0.0));
                 const Real strikeLessForward = strike - forward;
                 if (outOfReach(risingLimit - strikeLessForward, fallingLimit - strikeLessForward))
                     return;
@@ -345,6 +357,7 @@ namespace QuantLib
                 const Real d = -root;
 
                 const Real nd = N.derivative(d);
+                const bool aboveTheSwitch = !(slope < detail::blackNearForwardStdDev * size);
                 Real nearSum = 0.0, farSum = 0.0;
                 for (Size i = 0; i < n_; ++i)
                 {
@@ -357,6 +370,14 @@ namespace QuantLib
                         nearSum += fwdBasket[i] * si * std::exp(-si * (0.5 * d + 0.125 * si)) *
                                    (1.0 + v[i] * (cc - 1.0) / 24.0 + v[i] * v[i] * ((cc - 6.0) * cc + 3.0) / 1920.0 +
                                     v[i] * v[i] * v[i] * (((cc - 15.0) * cc + 45.0) * cc - 15.0) / 322560.0);
+                    }
+                    else if (aboveTheSwitch && nd > 0.0 && std::abs(si) < detail::blackSeriesStdDev &&
+                             std::abs(c * si) <= M_LN2)
+                    {
+                        // N(d + s) - N(d) = n(c) s S(c^2, s^2), S #645's six terms, whose first term left out is
+                        // at most 4.8e-16 of the sum here, with n(c) as above
+                        nearSum += fwdBasket[i] * si * std::exp(-si * (0.5 * d + 0.125 * si)) *
+                                   detail::normalDifferenceSeries(c * c, v[i]);
                     }
                     else
                         farSum += fwdBasket[i] * (c <= 0.0 ? N(d + si) - N(d) : N(-d) - N(-d - si));
