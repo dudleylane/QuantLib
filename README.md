@@ -364,6 +364,7 @@ no longer checks them, and no CI job builds any of them.
 | #676 | `ql/pricingengines/blackformula.cpp` | `blackFormulaImpliedStdDevChambers` takes the option's price at its first guess from the density below a standard deviation of `QL_EPSILON`, where it took the intrinsic value and its step added up to the guess again: options at the forward came back at twice their standard deviation |
 | #763 | `ql/processes/blackscholesprocess.{hpp,cpp}` | `BlackScholesProcess`'s own dividend curve, flat at 0, starts where the risk-free curve does, where it started on the evaluation date: beside curves that start later, the engines counted days over which nothing runs, and the binomial ones gave a theta of 0 |
 | #777 | `ql/termstructures/volatility/equityfx/blackvolsurfacedelta.{hpp,cpp}` | `BlackVolatilitySurfaceDelta` has a volatility on its reference date, the one at the spot, and a variance of 0, where both were NaN: most engines refused every option on such a surface, and Levy's Asian engine priced NaN |
+| #782 | `ql/time/daycounters/{actualactual,simpledaycounter}.cpp` | No date counts less than the day before on Actual/Actual (ISMA) without reference periods and on Simple, where some counted one rounding less: a volatility on the first priced NaN by Monte Carlo, and the finite-difference engines refused it |
 
 ### New in this fork
 
