@@ -381,7 +381,19 @@ namespace QuantLib
         blackAtmPrice /= discount;
 
         Real s0 = M_SQRT2 * M_SQRTPI * blackAtmPrice / (forward + displacement); // Brenner-Subrahmanyam formula
-        Real priceAtmVol = blackFormula(optionType, strike, forward, s0, 1.0, displacement);
+        // Below QL_EPSILON blackFormula() returns the intrinsic value, so that the step from it added about the whole
+        // time value over vega: an option at the forward came back at about 2 s (#676). There the value at s0 is
+        // taken from the density, as BlackImpliedStdDevHelper takes it (#650), so that it rises with s0.
+        Real priceAtmVol;
+        if (s0 > 0.0 && s0 < QL_EPSILON)
+        {
+            const Real difference = forward - strike, strikeSum = strike + displacement;
+            priceAtmVol =
+                blackValueNearTheForward(Integer(optionType), strikeSum, forward + displacement, difference, s0,
+                                         std::log1p(difference / strikeSum), CumulativeNormalDistribution());
+        }
+        else
+            priceAtmVol = blackFormula(optionType, strike, forward, s0, 1.0, displacement);
         Real dc = blackPrice - priceAtmVol;
 
         if (close(dc, 0.0))
