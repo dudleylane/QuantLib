@@ -142,7 +142,9 @@ namespace QuantLib
           The returned SmileSection provides volatilities as a function of strike
           for the requested expiry time. The SmileSection is constructed from
           the underlying delta-based surface data and the interpolation method
-          configured for this surface.
+          configured for this surface.  On the reference date, where every
+          quote's strike is the spot, the smile is flat at the volatility the
+          surface has at the spot just after.
 
           \note The produced SmileSection does not hold live references to the
                 spot or yield-term-structure handles used to construct the
