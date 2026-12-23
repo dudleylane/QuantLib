@@ -112,6 +112,11 @@ namespace QuantLib
     {
 
         Real spot = spot_->value();
+        // On the reference date every quote's strike is the spot, and no standard deviation tells its volatility: the
+        // smile is flat at the volatility the surface has at the spot just after (#777).
+        if (t == 0.0)
+            return ext::make_shared<FlatSmileSection>(t, blackVolSmile(1.0e-10)->volatility(spot), dayCounter());
+
         DiscountFactor dDiscount = domesticTS_->discount(t);
         DiscountFactor fDiscount = foreignTS_->discount(t);
         Real sqrtT = sqrt(t);
@@ -207,7 +212,7 @@ namespace QuantLib
                    "BlackVolatilitySurfaceDelta::blackVolSmile(" << t << "): no strikes given, this is unexpected.");
         if (stdDevs.size() == 1)
         {
-            // handle the situation that we only have one strike (might occur for e.g. t=0)
+            // handle the situation that we only have one strike (as from a single quote)
             return ext::make_shared<FlatSmileSection>(t, stdDevs.front() / sqrtT, dayCounter());
         }
         else

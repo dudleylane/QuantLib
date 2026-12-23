@@ -19,6 +19,18 @@
 
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
+#include <ql/exercise.hpp>
+#include <ql/instruments/asianoption.hpp>
+#include <ql/instruments/forwardvanillaoption.hpp>
+#include <ql/instruments/vanillaoption.hpp>
+#include <ql/pricingengines/asian/analytic_discr_geom_av_price.hpp>
+#include <ql/pricingengines/asian/continuousarithmeticasianlevyengine.hpp>
+#include <ql/pricingengines/asian/turnbullwakemanasianengine.hpp>
+#include <ql/pricingengines/forward/forwardengine.hpp>
+#include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
+#include <ql/pricingengines/vanilla/fdblackscholesvanillaengine.hpp>
+#include <ql/pricingengines/vanilla/mceuropeanengine.hpp>
+#include <ql/processes/blackscholesprocess.hpp>
 #include <ql/quotes/simplequote.hpp>
 #include <ql/termstructures/volatility/equityfx/blackvolsurfacedelta.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
@@ -58,19 +70,76 @@ BOOST_AUTO_TEST_CASE(testBlackVolSurfaceDeltaConstantVol)
     Handle<YieldTermStructure> fts(ext::make_shared<FlatForward>(0, TARGET(), 0.012, ActualActual(ActualActual::ISDA)));
 
     // build a vol surface
-    BlackVolatilitySurfaceDelta surface(refDate, dates, putDeltas, callDeltas, hasAtm, blackVolMatrix,
-                                        ActualActual(ActualActual::ISDA), TARGET(), spot, dts, fts);
+    const DayCounter dayCounter = ActualActual(ActualActual::ISDA);
+    const auto surface = ext::make_shared<BlackVolatilitySurfaceDelta>(
+        refDate, dates, putDeltas, callDeltas, hasAtm, blackVolMatrix, dayCounter, TARGET(), spot, dts, fts);
 
     // ask for volatility at lots of points, should be constVol at every point
-    // make sure we ask for vols outside 25D and 2Y
-    for (Time t : {0.25, 0.5, 1.0, 1.5, 2.0, 2.5, 10.0})
+    // make sure we ask for vols outside 25D and 2Y, and on the reference date
+    for (Time t : {0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 2.5, 10.0})
     {
         for (Real k = 0.5; k < 2.0; k += 0.05)
         {
-            Volatility vol = surface.blackVol(t, k);
+            Volatility vol = surface->blackVol(t, k);
             QL_CHECK_CLOSE(vol, constVol, 1e-12);
         }
     }
+
+    // Engines that read the volatility from today on price as on BlackConstantVol.  The surface had NaN for today,
+    // which Levy's engine gave as its price and the others refused (#777).
+    using Process = ext::shared_ptr<GeneralizedBlackScholesProcess>;
+    const auto process = [&](const ext::shared_ptr<BlackVolTermStructure>& volatility) -> Process
+    {
+        return ext::make_shared<GeneralizedBlackScholesProcess>(
+            spot, Handle<YieldTermStructure>(flatRate(refDate, 0.012, dayCounter)),
+            Handle<YieldTermStructure>(flatRate(refDate, 0.011, dayCounter)),
+            Handle<BlackVolTermStructure>(volatility));
+    };
+    const auto payoff = ext::make_shared<PlainVanillaPayoff>(Option::Call, 1.0);
+    const auto exercise = ext::make_shared<EuropeanExercise>(refDate + 365);
+    const auto priced = [](Instrument&& option, const ext::shared_ptr<PricingEngine>& engine)
+    {
+        option.setPricingEngine(engine);
+        return option.NPV();
+    };
+    const auto monthly = [&](Average::Type type)
+    {
+        return DiscreteAveragingAsianOption(type, type == Average::Geometric ? 1.0 : 0.0, 0,
+                                            {refDate, refDate + 120, refDate + 240, refDate + 365}, payoff, exercise);
+    };
+    const pair<string, function<Real(const Process&)>> engines[] = {
+        {"FdBlackScholesVanillaEngine", [&](const Process& p)
+         { return priced(VanillaOption(payoff, exercise), ext::make_shared<FdBlackScholesVanillaEngine>(p, 50, 50)); }},
+        {"MCEuropeanEngine",
+         [&](const Process& p)
+         {
+             return priced(VanillaOption(payoff, exercise),
+                           MakeMCEuropeanEngine<PseudoRandom>(p).withSteps(10).withSamples(1000).withSeed(42));
+         }},
+        {"ContinuousArithmeticAsianLevyEngine",
+         [&](const Process& p)
+         {
+             return priced(ContinuousAveragingAsianOption(Average::Arithmetic, refDate, payoff, exercise),
+                           ext::make_shared<ContinuousArithmeticAsianLevyEngine>(p, spot));
+         }},
+        {"TurnbullWakemanAsianEngine", [&](const Process& p)
+         { return priced(monthly(Average::Arithmetic), ext::make_shared<TurnbullWakemanAsianEngine>(p)); }},
+        {"AnalyticDiscreteGeometricAveragePriceAsianEngine",
+         [&](const Process& p)
+         {
+             return priced(monthly(Average::Geometric),
+                           ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianEngine>(p));
+         }},
+        {"ForwardVanillaEngine", [&](const Process& p)
+         {
+             return priced(ForwardVanillaOption(1.0, refDate, payoff, exercise),
+                           ext::make_shared<ForwardVanillaEngine<AnalyticEuropeanEngine>>(p));
+         }}};
+    for (const auto& [name, price] : engines)
+        BOOST_TEST_CONTEXT(name)
+        {
+            BOOST_CHECK_SMALL(price(process(surface)) - price(process(flatVol(refDate, constVol, dayCounter))), 1.0e-9);
+        }
 }
 
 BOOST_AUTO_TEST_CASE(testBlackVolSurfaceDeltaNonConstantVol)
@@ -126,6 +195,22 @@ BOOST_AUTO_TEST_CASE(testBlackVolSurfaceDeltaNonConstantVol)
     auto smile6M = surface.blackVolSmile(refDate + Period(6, Months));
     QL_CHECK_CLOSE(smile6M->volatility(lowStrike), 0.1411379628132, 1e-8);
     QL_CHECK_CLOSE(smile6M->volatility(highStrike), 0.136291154962, 1e-8);
+
+    // On the reference date every quote's strike is the spot.  The volatility there is the one quoted at the money, or
+    // without it the one that linear interpolation between the other quotes has at the spot (#777): just after that
+    // date a put's and a call's strikes of the same delta lie from the spot in proportion to their volatilities.
+    const Matrix wings = {{0.15, 0.135}, {0.14, 0.125}, {0.13, 0.12}, {0.125, 0.115}};
+    const BlackVolatilitySurfaceDelta withoutAtm(refDate, dates, putDeltas, callDeltas, false, wings,
+                                                 ActualActual(ActualActual::ISDA), TARGET(), spot, dts, fts,
+                                                 DeltaVolQuote::DeltaType::PaSpot);
+    const Volatility betweenWings = 0.15 + (0.135 - 0.15) * 0.15 / (0.15 + 0.135);
+    for (Real strike : {lowStrike, atmStrike, highStrike})
+    {
+        BOOST_CHECK_SMALL(surface.blackVolSmile(refDate)->volatility(strike) - 0.13, 1.0e-7);
+        BOOST_CHECK_SMALL(withoutAtm.blackVolSmile(refDate)->volatility(strike) - betweenWings, 1.0e-7);
+        BOOST_CHECK_EQUAL(surface.blackVariance(refDate, strike), 0.0);
+        BOOST_CHECK_EQUAL(withoutAtm.blackVariance(refDate, strike), 0.0);
+    }
 }
 
 
