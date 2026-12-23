@@ -361,6 +361,7 @@ no longer checks them, and no CI job builds any of them.
 | #665 | `ql/pricingengines/basket/singlefactorbsmbasketengine.cpp` | `SingleFactorBsmBasketEngine`, and `ChoiBasketEngine` through it, prices a strike at or below 0 on a basket of positive forwards at its certain value, where it refused the option but priced it beside an asset without weight |
 | #734 | `ql/pricingengines/basket/singlefactorbsmbasketengine.cpp` | `SingleFactorBsmBasketEngine` prices baskets at standard deviations above about 37.7, where it threw or took d at an overflow, and on forwards below about 1e-25, where its solver stopped short of the root, and refuses a sold asset at a positive standard deviation at any size of it |
 | #666 | `ql/pricingengines/basket/singlefactorbsmbasketengine.cpp` | `detail::SumExponentialsRootSolver` finds the other terms' root beside a coefficient of 0 with a standard deviation, where it threw |
+| #676 | `ql/pricingengines/blackformula.cpp` | `blackFormulaImpliedStdDevChambers` takes the option's price at its first guess from the density below a standard deviation of `QL_EPSILON`, where it took the intrinsic value and its step added up to the guess again: options at the forward came back at twice their standard deviation |
 
 ### New in this fork
 
