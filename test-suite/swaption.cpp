@@ -25,6 +25,7 @@
 #include "preconditions.hpp"
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
+#include <ql/cashflows/cashflows.hpp>
 #include <ql/cashflows/iborcoupon.hpp>
 #include <ql/indexes/ibor/eonia.hpp>
 #include <ql/indexes/ibor/euribor.hpp>
@@ -130,7 +131,7 @@ struct CommonVars
         floatingConvention = index->businessDayConvention();
         floatingTenor = index->tenor();
         calendar = index->fixingCalendar();
-        today = calendar.adjust(Date::todaysDate());
+        today = calendar.adjust(Settings::instance().evaluationDate());
         Settings::instance().evaluationDate() = today;
         settlement = calendar.advance(today, settlementDays, Days);
         termStructure.linkTo(flatRate(settlement, 0.05, Actual365Fixed()));
@@ -519,260 +520,65 @@ BOOST_AUTO_TEST_CASE(testCashSettledSwaptions)
 
     BOOST_TEST_MESSAGE("Testing cash settled swaptions modified annuity...");
 
-    CommonVars vars;
+    const Rate strike = 0.05;
 
-    Rate strike = 0.05;
-
-    for (auto exercise : exercises)
+    // On the second date some of the swaps pay on a 31st.  30/360 then counts one day more to a later payment from one
+    // payment to the next, as CashFlows does at a yield, than straight from the settlement date (#761).
+    for (const Date& evaluationDate : {Date(Settings::instance().evaluationDate()), Date(23, December, 2026)})
     {
-        for (auto length : lengths)
+        Settings::instance().evaluationDate() = evaluationDate;
+        const CommonVars vars;
+
+        // the ratio of the cash settled swaption's NPV to the physically settled one's against the annuities'
+        const auto check = [&](const Period& exercise, const Period& length, BusinessDayConvention fixedLegConvention,
+                               const DayCounter& fixedLegDayCount)
         {
+            const Date exerciseDate = vars.calendar.advance(vars.today, exercise);
+            const Date startDate = vars.calendar.advance(exerciseDate, vars.settlementDays, Days);
+            const Date maturity = vars.calendar.advance(startDate, length, vars.floatingConvention);
+            const Schedule floatSchedule(startDate, maturity, vars.floatingTenor, vars.calendar,
+                                         vars.floatingConvention, vars.floatingConvention, DateGeneration::Forward,
+                                         false);
+            const Schedule fixedSchedule(startDate, maturity, Period(vars.fixedFrequency), vars.calendar,
+                                         fixedLegConvention, fixedLegConvention, DateGeneration::Forward, true);
+            const auto swap =
+                ext::make_shared<VanillaSwap>(type[0], vars.nominal, fixedSchedule, strike, fixedLegDayCount,
+                                              floatSchedule, vars.index, 0.0, vars.index->dayCounter());
+            swap->setPricingEngine(ext::make_shared<DiscountingSwapEngine>(vars.termStructure));
 
-            Date exerciseDate = vars.calendar.advance(vars.today, exercise);
-            Date startDate = vars.calendar.advance(exerciseDate, vars.settlementDays, Days);
-            Date maturity = vars.calendar.advance(startDate, length, vars.floatingConvention);
-            Schedule floatSchedule(startDate, maturity, vars.floatingTenor, vars.calendar, vars.floatingConvention,
-                                   vars.floatingConvention, DateGeneration::Forward, false);
-            // Swap with fixed leg conventions: Business Days = Unadjusted, DayCount = 30/360
-            Schedule fixedSchedule_u(startDate, maturity, Period(vars.fixedFrequency), vars.calendar, Unadjusted,
-                                     Unadjusted, DateGeneration::Forward, true);
-            ext::shared_ptr<VanillaSwap> swap_u360(new VanillaSwap(type[0], vars.nominal, fixedSchedule_u, strike,
-                                                                   Thirty360(Thirty360::BondBasis), floatSchedule,
-                                                                   vars.index, 0.0, vars.index->dayCounter()));
+            // The fixed leg's value per unit of its rate, on the discount curve for physical settlement, and at the
+            // swap's fair rate for cash settlement on the par yield curve.
+            const Real annuity = std::fabs(swap->fixedLegBPS()) / 0.0001;
+            const InterestRate fairRate(swap->fairRate(), fixedLegDayCount, Compounded, vars.fixedFrequency);
+            const Real cashAnnuity = CashFlows::npv(swap->fixedLeg(), fairRate, false, vars.settlement) / strike;
 
-            // Swap with fixed leg conventions: Business Days = Unadjusted, DayCount = Act/365
-            ext::shared_ptr<VanillaSwap> swap_u365(new VanillaSwap(type[0], vars.nominal, fixedSchedule_u, strike,
-                                                                   Actual365Fixed(), floatSchedule, vars.index, 0.0,
-                                                                   vars.index->dayCounter()));
+            const Real physicalValue = vars.makeSwaption(swap, exerciseDate, 0.20)->NPV();
+            const Real cashValue =
+                vars.makeSwaption(swap, exerciseDate, 0.20, Settlement::Cash, Settlement::ParYieldCurve)->NPV();
 
-            // Swap with fixed leg conventions: Business Days = Modified Following, DayCount = 30/360
-            Schedule fixedSchedule_a(startDate, maturity, Period(vars.fixedFrequency), vars.calendar, ModifiedFollowing,
-                                     ModifiedFollowing, DateGeneration::Forward, true);
-            ext::shared_ptr<VanillaSwap> swap_a360(new VanillaSwap(type[0], vars.nominal, fixedSchedule_a, strike,
-                                                                   Thirty360(Thirty360::BondBasis), floatSchedule,
-                                                                   vars.index, 0.0, vars.index->dayCounter()));
+            const Real difference = cashAnnuity / annuity - cashValue / physicalValue;
+            BOOST_CHECK_MESSAGE(
+                std::fabs(difference) <= 1e-10,
+                "the NPVs' ratio must be equal to the annuities' ratio"
+                    << "\n    Swaption " << exercise << " x " << length << " (underlying swap fixed leg "
+                    << fixedLegConvention << ", " << fixedLegDayCount.name() << ")"
+                    << "\n    Today           : " << vars.today << "\n    Settlement date : " << vars.settlement
+                    << "\n    Exercise date   : " << exerciseDate << "\n    Swap start date : " << startDate
+                    << "\n    Swap end date   : " << maturity
+                    << "\n    physical delivered swaption npv : " << physicalValue << "    annuity : " << annuity
+                    << "\n    cash delivered swaption npv     : " << cashValue << "    annuity : " << cashAnnuity
+                    << "\n    difference of the ratios : " << difference);
+        };
 
-            // Swap with fixed leg conventions: Business Days = Modified Following, DayCount = Act/365
-            ext::shared_ptr<VanillaSwap> swap_a365(new VanillaSwap(type[0], vars.nominal, fixedSchedule_a, strike,
-                                                                   Actual365Fixed(), floatSchedule, vars.index, 0.0,
-                                                                   vars.index->dayCounter()));
-
-            ext::shared_ptr<PricingEngine> swapEngine(new DiscountingSwapEngine(vars.termStructure));
-
-            swap_u360->setPricingEngine(swapEngine);
-            swap_a360->setPricingEngine(swapEngine);
-            swap_u365->setPricingEngine(swapEngine);
-            swap_a365->setPricingEngine(swapEngine);
-
-            const Leg& swapFixedLeg_u360 = swap_u360->fixedLeg();
-            const Leg& swapFixedLeg_a360 = swap_a360->fixedLeg();
-            const Leg& swapFixedLeg_u365 = swap_u365->fixedLeg();
-            const Leg& swapFixedLeg_a365 = swap_a365->fixedLeg();
-
-            // FlatForward curves
-            Handle<YieldTermStructure> termStructure_u360(ext::shared_ptr<YieldTermStructure>(
-                new FlatForward(vars.settlement, swap_u360->fairRate(), Thirty360(Thirty360::BondBasis), Compounded,
-                                vars.fixedFrequency)));
-            Handle<YieldTermStructure> termStructure_a360(ext::shared_ptr<YieldTermStructure>(
-                new FlatForward(vars.settlement, swap_a360->fairRate(), Thirty360(Thirty360::BondBasis), Compounded,
-                                vars.fixedFrequency)));
-            Handle<YieldTermStructure> termStructure_u365(ext::shared_ptr<YieldTermStructure>(new FlatForward(
-                vars.settlement, swap_u365->fairRate(), Actual365Fixed(), Compounded, vars.fixedFrequency)));
-            Handle<YieldTermStructure> termStructure_a365(ext::shared_ptr<YieldTermStructure>(new FlatForward(
-                vars.settlement, swap_a365->fairRate(), Actual365Fixed(), Compounded, vars.fixedFrequency)));
-
-            // Annuity calculated by swap method fixedLegBPS().
-            // Fixed leg conventions: Unadjusted, 30/360
-            Real annuity_u360 = swap_u360->fixedLegBPS() / 0.0001;
-            annuity_u360 = swap_u360->type() == Swap::Payer ? -annuity_u360 : annuity_u360;
-            // Fixed leg conventions: ModifiedFollowing, act/365
-            Real annuity_a365 = swap_a365->fixedLegBPS() / 0.0001;
-            annuity_a365 = swap_a365->type() == Swap::Payer ? -annuity_a365 : annuity_a365;
-            // Fixed leg conventions: ModifiedFollowing, 30/360
-            Real annuity_a360 = swap_a360->fixedLegBPS() / 0.0001;
-            annuity_a360 = swap_a360->type() == Swap::Payer ? -annuity_a360 : annuity_a360;
-            // Fixed leg conventions: Unadjusted, act/365
-            Real annuity_u365 = swap_u365->fixedLegBPS() / 0.0001;
-            annuity_u365 = swap_u365->type() == Swap::Payer ? -annuity_u365 : annuity_u365;
-
-            // Calculation of Modified Annuity (cash settlement)
-            // Fixed leg conventions of swap: unadjusted, 30/360
-            Real cashannuity_u360 = 0.;
-            Size i;
-            for (i = 0; i < swapFixedLeg_u360.size(); i++)
+        for (const Period& exercise : exercises)
+        {
+            for (const Period& length : lengths)
             {
-                cashannuity_u360 += swapFixedLeg_u360[i]->amount() / strike *
-                                    termStructure_u360->discount(swapFixedLeg_u360[i]->date());
-            }
-            // Fixed leg conventions of swap: unadjusted, act/365
-            Real cashannuity_u365 = 0.;
-            for (i = 0; i < swapFixedLeg_u365.size(); i++)
-            {
-                cashannuity_u365 += swapFixedLeg_u365[i]->amount() / strike *
-                                    termStructure_u365->discount(swapFixedLeg_u365[i]->date());
-            }
-            // Fixed leg conventions of swap: modified following, 30/360
-            Real cashannuity_a360 = 0.;
-            for (i = 0; i < swapFixedLeg_a360.size(); i++)
-            {
-                cashannuity_a360 += swapFixedLeg_a360[i]->amount() / strike *
-                                    termStructure_a360->discount(swapFixedLeg_a360[i]->date());
-            }
-            // Fixed leg conventions of swap: modified following, act/365
-            Real cashannuity_a365 = 0.;
-            for (i = 0; i < swapFixedLeg_a365.size(); i++)
-            {
-                cashannuity_a365 += swapFixedLeg_a365[i]->amount() / strike *
-                                    termStructure_a365->discount(swapFixedLeg_a365[i]->date());
-            }
-
-            // Swaptions: underlying swap fixed leg conventions:
-            // unadjusted, 30/360
-
-            // Physical settled swaption
-            ext::shared_ptr<Swaption> swaption_p_u360 = vars.makeSwaption(swap_u360, exerciseDate, 0.20);
-            Real value_p_u360 = swaption_p_u360->NPV();
-            // Cash settled swaption
-            ext::shared_ptr<Swaption> swaption_c_u360 =
-                vars.makeSwaption(swap_u360, exerciseDate, 0.20, Settlement::Cash, Settlement::ParYieldCurve);
-            Real value_c_u360 = swaption_c_u360->NPV();
-            // the NPV's ratio must be equal to annuities ratio
-            Real npv_ratio_u360 = value_c_u360 / value_p_u360;
-            Real annuity_ratio_u360 = cashannuity_u360 / annuity_u360;
-
-            // Swaptions: underlying swap fixed leg conventions:
-            // modified following, act/365
-
-            // Physical settled swaption
-            ext::shared_ptr<Swaption> swaption_p_a365 = vars.makeSwaption(swap_a365, exerciseDate, 0.20);
-            Real value_p_a365 = swaption_p_a365->NPV();
-            // Cash settled swaption
-            ext::shared_ptr<Swaption> swaption_c_a365 =
-                vars.makeSwaption(swap_a365, exerciseDate, 0.20, Settlement::Cash, Settlement::ParYieldCurve);
-            Real value_c_a365 = swaption_c_a365->NPV();
-            // the NPV's ratio must be equal to annuities ratio
-            Real npv_ratio_a365 = value_c_a365 / value_p_a365;
-            Real annuity_ratio_a365 = cashannuity_a365 / annuity_a365;
-
-            // Swaptions: underlying swap fixed leg conventions:
-            // modified following, 30/360
-
-            // Physical settled swaption
-            ext::shared_ptr<Swaption> swaption_p_a360 = vars.makeSwaption(swap_a360, exerciseDate, 0.20);
-            Real value_p_a360 = swaption_p_a360->NPV();
-            // Cash settled swaption
-            ext::shared_ptr<Swaption> swaption_c_a360 =
-                vars.makeSwaption(swap_a360, exerciseDate, 0.20, Settlement::Cash, Settlement::ParYieldCurve);
-            Real value_c_a360 = swaption_c_a360->NPV();
-            // the NPV's ratio must be equal to annuities ratio
-            Real npv_ratio_a360 = value_c_a360 / value_p_a360;
-            Real annuity_ratio_a360 = cashannuity_a360 / annuity_a360;
-
-            // Swaptions: underlying swap fixed leg conventions:
-            // unadjusted, act/365
-
-            // Physical settled swaption
-            ext::shared_ptr<Swaption> swaption_p_u365 = vars.makeSwaption(swap_u365, exerciseDate, 0.20);
-            Real value_p_u365 = swaption_p_u365->NPV();
-            // Cash settled swaption
-            ext::shared_ptr<Swaption> swaption_c_u365 =
-                vars.makeSwaption(swap_u365, exerciseDate, 0.20, Settlement::Cash, Settlement::ParYieldCurve);
-            Real value_c_u365 = swaption_c_u365->NPV();
-            // the NPV's ratio must be equal to annuities ratio
-            Real npv_ratio_u365 = value_c_u365 / value_p_u365;
-            Real annuity_ratio_u365 = cashannuity_u365 / annuity_u365;
-
-            if (std::fabs(annuity_ratio_u360 - npv_ratio_u360) > 1e-10)
-            {
-                BOOST_ERROR("\n"
-                            << "    The npv's ratio must be equal to "
-                            << " annuities ratio"
-                            << "\n"
-                               "    Swaption "
-                            << exercises[i].units() << "y x " << length.units() << "y"
-                            << " (underlying swap fixed leg Unadjusted, 30/360)"
-                            << "\n"
-                            << "    Today           : " << vars.today << "\n"
-                            << "    Settlement date : " << vars.settlement << "\n"
-                            << "    Exercise date   : " << exerciseDate << "\n"
-                            << "    Swap start date : " << startDate << "\n"
-                            << "    Swap end date   : " << maturity << "\n"
-                            << "    physical delivered swaption npv : " << value_p_u360 << "\t\t\t"
-                            << "    annuity : " << annuity_u360 << "\n"
-                            << "    cash delivered swaption npv :     " << value_c_u360 << "\t\t\t"
-                            << "    annuity : " << cashannuity_u360 << "\n"
-                            << "    npv ratio : " << npv_ratio_u360 << "\n"
-                            << "    annuity ratio : " << annuity_ratio_u360 << "\n"
-                            << "    difference : " << (annuity_ratio_u360 - npv_ratio_u360));
-            }
-            if (std::fabs(annuity_ratio_a365 - npv_ratio_a365) > 1e-10)
-            {
-                BOOST_ERROR("\n"
-                            << "    The npv's ratio must be equal to "
-                            << " annuities ratio"
-                            << "\n"
-                               "    Swaption "
-                            << exercises[i].units() << "y x " << length.units() << "y"
-                            << " (underlying swap fixed leg Modified Following, act/365"
-                            << "\n"
-                            << "    Today           : " << vars.today << "\n"
-                            << "    Settlement date : " << vars.settlement << "\n"
-                            << "    Exercise date   : " << exerciseDate << "\n"
-                            << "    Swap start date : " << startDate << "\n"
-                            << "    Swap end date   : " << maturity << "\n"
-                            << "    physical delivered swaption npv : " << value_p_a365 << "\t\t\t"
-                            << "    annuity : " << annuity_a365 << "\n"
-                            << "    cash delivered swaption npv :     " << value_c_a365 << "\t\t\t"
-                            << "    annuity : " << cashannuity_a365 << "\n"
-                            << "    npv ratio : " << npv_ratio_a365 << "\n"
-                            << "    annuity ratio : " << annuity_ratio_a365 << "\n"
-                            << "    difference : " << (annuity_ratio_a365 - npv_ratio_a365));
-            }
-            if (std::fabs(annuity_ratio_a360 - npv_ratio_a360) > 1e-10)
-            {
-                BOOST_ERROR("\n"
-                            << "    The npv's ratio must be equal to "
-                            << " annuities ratio"
-                            << "\n"
-                               "    Swaption "
-                            << exercises[i].units() << "y x " << length.units() << "y"
-                            << " (underlying swap fixed leg Unadjusted, 30/360)"
-                            << "\n"
-                            << "    Today           : " << vars.today << "\n"
-                            << "    Settlement date : " << vars.settlement << "\n"
-                            << "    Exercise date   : " << exerciseDate << "\n"
-                            << "    Swap start date : " << startDate << "\n"
-                            << "    Swap end date   : " << maturity << "\n"
-                            << "    physical delivered swaption npv : " << value_p_a360 << "\t\t\t"
-                            << "    annuity : " << annuity_a360 << "\n"
-                            << "    cash delivered swaption npv :     " << value_c_a360 << "\t\t\t"
-                            << "    annuity : " << cashannuity_a360 << "\n"
-                            << "    npv ratio : " << npv_ratio_a360 << "\n"
-                            << "    annuity ratio : " << annuity_ratio_a360 << "\n"
-                            << "    difference : " << (annuity_ratio_a360 - npv_ratio_a360));
-            }
-            if (std::fabs(annuity_ratio_u365 - npv_ratio_u365) > 1e-10)
-            {
-                BOOST_ERROR("\n"
-                            << "    The npv's ratio must be equal to "
-                            << " annuities ratio"
-                            << "\n"
-                               "    Swaption "
-                            << exercises[i].units() << "y x " << length.units() << "y"
-                            << " (underlying swap fixed leg Unadjusted, act/365)"
-                            << "\n"
-                            << "    Today           : " << vars.today << "\n"
-                            << "    Settlement date : " << vars.settlement << "\n"
-                            << "    Exercise date   : " << exerciseDate << "\n"
-                            << "    Swap start date : " << startDate << "\n"
-                            << "    Swap end date   : " << maturity << "\n"
-                            << "    physical delivered swaption npv : " << value_p_u365 << "\t\t\t"
-                            << "    annuity : " << annuity_u365 << "\n"
-                            << "    cash delivered swaption npv :     " << value_c_u365 << "\t\t\t"
-                            << "    annuity : " << cashannuity_u365 << "\n"
-                            << "    npv ratio : " << npv_ratio_u365 << "\n"
-                            << "    annuity ratio : " << annuity_ratio_u365 << "\n"
-                            << "    difference : " << (annuity_ratio_u365 - npv_ratio_u365));
+                for (BusinessDayConvention convention : {Unadjusted, ModifiedFollowing})
+                {
+                    check(exercise, length, convention, Thirty360(Thirty360::BondBasis));
+                    check(exercise, length, convention, Actual365Fixed());
+                }
             }
         }
     }
