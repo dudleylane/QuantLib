@@ -485,15 +485,64 @@ namespace QuantLib
 
     // specific models
 
+    namespace
+    {
+        // A dividend yield of 0 from the risk-free curve's reference date, whatever that handle is linked to, or from
+        // the evaluation date while it is empty.  A curve from the evaluation date would start before a risk-free curve
+        // and a volatility from a settlement date, and an engine that times the option from the earliest of the three
+        // would count the days before those two start, over which nothing runs (#763).
+        class NoDividendYield : public FlatForward
+        {
+          public:
+            explicit NoDividendYield(const Handle<YieldTermStructure>& riskFreeTS)
+            : FlatForward(0, NullCalendar(), 0.0, Actual365Fixed()), riskFreeTS_(riskFreeTS)
+            {
+                registerWith(riskFreeTS_);
+            }
+
+            // Flattened for the cost: an engine reads this several times a price, and the handle's dereference, which
+            // checks again that it isn't empty, is a call otherwise.
+            [[gnu::flatten]] const Date& referenceDate() const override
+            {
+                return riskFreeTS_.empty() ? FlatForward::referenceDate() : riskFreeTS_->referenceDate();
+            }
+
+            // Only the date comes from the risk-free curve, so a move of its rates isn't passed on: the process hears
+            // of it from that curve, and would tell every engine on it a second time.  The evaluation date counts too,
+            // since a bootstrapped curve tells its observers that it moves before it has.
+            void update() override
+            {
+                const Date evaluationDate = Settings::instance().evaluationDate().value();
+                Date start;
+                try
+                {
+                    start = referenceDate();
+                }
+                catch (Error&)
+                {
+                    // the risk-free curve has no date yet
+                }
+                if (start != start_ || evaluationDate != evaluationDate_)
+                {
+                    start_ = start;
+                    evaluationDate_ = evaluationDate;
+                    FlatForward::update();
+                }
+            }
+
+          private:
+            Handle<YieldTermStructure> riskFreeTS_;
+            Date start_, evaluationDate_; // when last updated
+        };
+    }
+
     BlackScholesProcess::BlackScholesProcess(const Handle<Quote>& x0,
                                              const Handle<YieldTermStructure>& riskFreeTS,
                                              const Handle<BlackVolTermStructure>& blackVolTS,
                                              const ext::shared_ptr<discretization>& d,
                                              bool forceDiscretization)
     : GeneralizedBlackScholesProcess(x0,
-                                     // no dividend yield
-                                     Handle<YieldTermStructure>(ext::shared_ptr<YieldTermStructure>(
-                                         new FlatForward(0, NullCalendar(), 0.0, Actual365Fixed()))),
+                                     Handle<YieldTermStructure>(ext::make_shared<NoDividendYield>(riskFreeTS)),
                                      riskFreeTS,
                                      blackVolTS,
                                      d,
