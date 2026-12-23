@@ -362,6 +362,7 @@ no longer checks them, and no CI job builds any of them.
 | #734 | `ql/pricingengines/basket/singlefactorbsmbasketengine.cpp` | `SingleFactorBsmBasketEngine` prices baskets at standard deviations above about 37.7, where it threw or took d at an overflow, and on forwards below about 1e-25, where its solver stopped short of the root, and refuses a sold asset at a positive standard deviation at any size of it |
 | #666 | `ql/pricingengines/basket/singlefactorbsmbasketengine.cpp` | `detail::SumExponentialsRootSolver` finds the other terms' root beside a coefficient of 0 with a standard deviation, where it threw |
 | #676 | `ql/pricingengines/blackformula.cpp` | `blackFormulaImpliedStdDevChambers` takes the option's price at its first guess from the density below a standard deviation of `QL_EPSILON`, where it took the intrinsic value and its step added up to the guess again: options at the forward came back at twice their standard deviation |
+| #763 | `ql/processes/blackscholesprocess.{hpp,cpp}` | `BlackScholesProcess`'s own dividend curve, flat at 0, starts where the risk-free curve does, where it started on the evaluation date: beside curves that start later, the engines counted days over which nothing runs, and the binomial ones gave a theta of 0 |
 
 ### New in this fork
 
