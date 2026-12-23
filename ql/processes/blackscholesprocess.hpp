@@ -235,6 +235,10 @@ namespace QuantLib
             d\ln S(t) = (r(t) - \frac{\sigma(t, S)^2}{2}) dt + \sigma dW_t.
         \f]
 
+        The dividend yield is a curve flat at 0 that starts where the
+        risk-free curve does, whatever its handle is linked to, so it adds no
+        date of its own to those the engines time an option from (#763).
+
         \warning while the interface is expressed in terms of \f$ S \f$,
                  the internal calculations work on \f$ ln S \f$.
 

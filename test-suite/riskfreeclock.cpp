@@ -129,6 +129,9 @@
 #include <ql/termstructures/volatility/equityfx/localvoltermstructure.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
 #include <ql/termstructures/yield/forwardcurve.hpp>
+#include <ql/termstructures/yield/piecewiseyieldcurve.hpp>
+#include <ql/termstructures/yield/ratehelpers.hpp>
+#include <ql/termstructures/yield/zerospreadedtermstructure.hpp>
 #include <ql/time/calendars/nullcalendar.hpp>
 #include <ql/time/daycounters/actual360.hpp>
 #include <ql/time/daycounters/actual365fixed.hpp>
@@ -5558,6 +5561,190 @@ BOOST_AUTO_TEST_CASE(testNumericalEnginesOnStructuresThatStartLater)
             }
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(testZeroDividendYieldStartsWithTheRiskFreeCurve)
+{
+    BOOST_TEST_MESSAGE("Testing that BlackScholesProcess's dividend yield of 0 starts with the risk-free curve...");
+
+    // BlackScholesProcess builds its own dividend curve, flat at 0, and took it from the evaluation date.  Beside a
+    // risk-free curve and a volatility from a settlement date it was the earliest of the three, so the engines that
+    // time the option from the earliest one (#557) counted the days before the other two start, over which nothing
+    // runs, and those that take their theta there (#623) found no rate and no variance, and so no theta (#763).  It
+    // starts where the risk-free curve does now, so each result is the one on a BlackScholesMertonProcess with the
+    // same curve given.
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0));
+    const DayCounter dc = Actual365Fixed();
+    const auto flatCurve = [&](const Date& start, Rate rate)
+    { return Handle<YieldTermStructure>(ext::make_shared<FlatForward>(start, rate, dc)); };
+    const auto flatVol = [&](const Date& start)
+    { return Handle<BlackVolTermStructure>(ext::make_shared<BlackConstantVol>(start, NullCalendar(), 0.20, dc)); };
+
+    std::vector<std::pair<std::string, ClockPricer>> pricers = binomialClockPricers();
+    for (const auto& theta : binomialThetaPricers())
+        pricers.push_back(theta);
+    const std::pair<std::string, Real (OneAssetOption::*)() const> results[] = {
+        {"value", &OneAssetOption::NPV},
+        {"delta", &OneAssetOption::delta},
+        {"gamma", &OneAssetOption::gamma},
+        {"theta", &OneAssetOption::theta},
+        {"vega", &OneAssetOption::vega},
+        {"rho", &OneAssetOption::rho},
+        {"dividend rho", &OneAssetOption::dividendRho}};
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        const std::string option = type == Option::Call ? "call" : "put";
+        for (const auto& [what, member] : results)
+        {
+            const auto result = member;
+            pricers.emplace_back(
+                "discrete geometric average " + option + " over fixings every 73 days, " + what,
+                [=](const ClockProcess& process)
+                {
+                    DiscreteAveragingAsianOption o(Average::Geometric, 1.0, 0,
+                                                   {today + 73, today + 146, today + 219, today + 292, today + 365},
+                                                   clockPayoff(type, 100.0), clockExercise(365));
+                    o.setPricingEngine(ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianEngine>(process));
+                    return (o.*result)();
+                });
+            pricers.emplace_back("European " + option + ", AnalyticEuropeanEngine, " + what,
+                                 [=](const ClockProcess& process)
+                                 {
+                                     VanillaOption o(clockPayoff(type, 100.0), clockExercise(365));
+                                     o.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+                                     return (o.*result)();
+                                 });
+            pricers.emplace_back(
+                "American " + option + ", Bjerksund and Stensland's engine, " + what,
+                [=](const ClockProcess& process)
+                {
+                    VanillaOption o(clockPayoff(type, 100.0), ext::make_shared<AmericanExercise>(today, today + 365));
+                    o.setPricingEngine(ext::make_shared<BjerksundStenslandApproximationEngine>(process));
+                    return (o.*result)();
+                });
+        }
+        pricers.emplace_back("finite-difference American " + option,
+                             laterVanillaPricer<FdBlackScholesVanillaEngine>(
+                                 clockPayoff(type, 100.0), ext::make_shared<AmericanExercise>(today, today + 365),
+                                 Size(100), Size(100)));
+    }
+    pricers.emplace_back("replicated fair variance over 91 days",
+                         [=](const ClockProcess& process)
+                         {
+                             std::vector<Real> calls, puts;
+                             for (Real k = 100.0; k <= 150.0; k += 5.0)
+                                 calls.push_back(k);
+                             for (Real k = 100.0; k >= 50.0; k -= 5.0)
+                                 puts.push_back(k);
+                             VarianceSwap o(Position::Long, 0.04, 50000.0, today + 2, today + 93);
+                             o.setPricingEngine(
+                                 ext::make_shared<ReplicatingVarianceSwapEngine>(process, 5.0, calls, puts));
+                             return o.variance();
+                         });
+    // the risk-free curve from two days on, the volatility from then too or from today; within 1e-10, as a tree reads
+    // the drift from rates over 1e-4 of a year
+    for (Integer volatilityDays : {2, 0})
+    {
+        const Handle<YieldTermStructure> riskFree = flatCurve(today + 2, 0.05);
+        const Handle<BlackVolTermStructure> vol = flatVol(today + volatilityDays);
+        const ClockProcess own = ext::make_shared<BlackScholesProcess>(spot, riskFree, vol);
+        const ClockProcess given =
+            ext::make_shared<BlackScholesMertonProcess>(spot, flatCurve(today + 2, 0.0), riskFree, vol);
+        for (const auto& [name, price] : pricers)
+        {
+            BOOST_TEST_CONTEXT(name << ", the volatility from " << volatilityDays << " days on")
+            {
+                try
+                {
+                    checkClockClose(price(own), price(given), 1.0e-10);
+                }
+                catch (std::exception& e)
+                {
+                    BOOST_ERROR(e.what());
+                }
+            }
+        }
+    }
+
+    // An option exercised before the curves start is refused on both.
+    for (bool ownCurve : {true, false})
+    {
+        const Handle<YieldTermStructure> riskFree = flatCurve(today + 2, 0.05);
+        const Handle<BlackVolTermStructure> vol = flatVol(today + 2);
+        ClockProcess process = ext::make_shared<BlackScholesProcess>(spot, riskFree, vol);
+        if (!ownCurve)
+            process = ext::make_shared<BlackScholesMertonProcess>(spot, flatCurve(today + 2, 0.0), riskFree, vol);
+        VanillaOption o(clockPayoff(Option::Call, 90.0), clockExercise(1));
+        o.setPricingEngine(ext::make_shared<AnalyticEuropeanEngine>(process));
+        BOOST_CHECK_EXCEPTION(o.NPV(), Error, ExpectedErrorMessage("before the structures' reference dates"));
+    }
+
+    // The curve follows the risk-free one, and tells its own observers where it starts, not how the rates move.
+    RelinkableHandle<YieldTermStructure> riskFree;
+    const ClockProcess process = ext::make_shared<BlackScholesProcess>(spot, riskFree, flatVol(today));
+    const Handle<YieldTermStructure> dividends = process->dividendYield();
+    Flag flag;
+    flag.registerWith(dividends);
+    const auto checkStart = [&](const Date& start, const std::string& after)
+    {
+        BOOST_TEST_CONTEXT("after " << after)
+        {
+            BOOST_CHECK(flag.isUp());
+            BOOST_CHECK_EQUAL(dividends->referenceDate(), start);
+            BOOST_CHECK_EQUAL(dividends->discount(start + 365), 1.0);
+            flag.lower();
+        }
+    };
+    BOOST_CHECK_EQUAL(dividends->referenceDate(), today);
+    Settings::instance().evaluationDate() = today + 1;
+    checkStart(today + 1, "a move of the evaluation date, with no risk-free curve");
+    const auto rate = ext::make_shared<SimpleQuote>(0.05);
+    riskFree.linkTo(ext::make_shared<FlatForward>(today + 3, Handle<Quote>(rate), dc));
+    checkStart(today + 3, "a link to a curve with a date of its own");
+    rate->setValue(0.06);
+    BOOST_CHECK(!flag.isUp());
+    riskFree.linkTo(ext::make_shared<FlatForward>(3, NullCalendar(), Handle<Quote>(rate), dc));
+    checkStart(today + 4, "a link to a curve that moves with the evaluation date");
+    Settings::instance().evaluationDate() = today + 10;
+    checkStart(today + 13, "a move of the evaluation date, with that curve");
+    // a bootstrapped curve tells its observers that it moves before it has, and either of the two may hear of the
+    // evaluation date first
+    std::vector<RelinkableHandle<YieldTermStructure>> curves(10);
+    std::vector<ClockProcess> processes;
+    std::vector<Flag> flags(curves.size());
+    for (Size i = 0; i < curves.size(); ++i)
+    {
+        const auto link = [&]
+        {
+            curves[i].linkTo(ext::make_shared<PiecewiseYieldCurve<Discount, LogLinear>>(
+                2, NullCalendar(),
+                std::vector<ext::shared_ptr<RateHelper>>{ext::make_shared<DepositRateHelper>(
+                    Handle<Quote>(rate), 1 * Years, 2, NullCalendar(), Unadjusted, false, dc)},
+                dc));
+        };
+        if (i % 2 == 0)
+            link();
+        processes.push_back(ext::make_shared<BlackScholesProcess>(spot, curves[i], flatVol(today)));
+        flags[i].registerWith(processes[i]->dividendYield());
+        if (i % 2 == 1)
+            link();
+        BOOST_CHECK_EQUAL(processes[i]->dividendYield()->referenceDate(), today + 12);
+        flags[i].lower();
+    }
+    Settings::instance().evaluationDate() = today + 20;
+    for (Size i = 0; i < curves.size(); ++i)
+    {
+        BOOST_CHECK(flags[i].isUp());
+        BOOST_CHECK_EQUAL(processes[i]->dividendYield()->referenceDate(), today + 22);
+    }
+    // a spreaded curve has no date before the one it is built on is there
+    RelinkableHandle<YieldTermStructure> underlying;
+    BOOST_CHECK_NO_THROW(riskFree.linkTo(ext::make_shared<ZeroSpreadedTermStructure>(underlying, Handle<Quote>(rate))));
+    flag.lower();
+    underlying.linkTo(*flatCurve(today + 25, 0.05));
+    checkStart(today + 25, "a link of the curve under a spreaded one");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
