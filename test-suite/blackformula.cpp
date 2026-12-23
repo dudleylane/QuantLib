@@ -2625,6 +2625,78 @@ BOOST_AUTO_TEST_CASE(testImpliedStdDevLiRSReturnsTheIterateAfterItsLastStep)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testChambersBelowQlEpsilonNearTheForward)
+{
+    BOOST_TEST_MESSAGE("Testing the Chambers-Nawalkha approximation below QL_EPSILON near the forward...");
+
+    // #676: the approximation priced the option at its first guess s0 with blackFormula(), which below QL_EPSILON
+    // returns the intrinsic value (#633), so the price less the price at s0 was the option's whole time value, and the
+    // step from s0 added up to s0 again: options at the forward came back at about 2 s, and a call struck one ulp above
+    // a forward of 0.0996365 beside a displacement of 1.499, at s = 1.17e-16, 0.910 of s off. Strikes up to eight ulps
+    // either side of four forwards, two of them beside a displacement, calls and puts, at s from 1e-20 to 2e-16, each
+    // price and the price at the forward taken from Black's formula in long double on the exact sums, with
+    // x = log1p((F - K) / (K + D)) from the inputs' own difference. With the price at the forward taken at s too, s0 is
+    // s to its rounding and the answer is s within 1e-14. With it taken at 1.3 s and at 0.8 s, for the strikes within
+    // half a standard deviation of the forward, the step brings s0 back to s within 1e-3, the second order's own error.
+    using LD = long double;
+    const LD invSqrt2 = std::sqrt(0.5L), invSqrt2Pi = 1.0L / std::sqrt(2.0L * std::acos(-1.0L));
+    const auto N = [&](LD d) { return 0.5L * std::erfc(-d * invSqrt2); };
+    const auto n = [&](LD d) { return invSqrt2Pi * std::exp(-0.5L * d * d); };
+    const Real discount = 0.97;
+    // below QL_EPSILON N(d1) - N(d2) is s n(x / s) to far below a double's precision
+    const auto price = [&](Option::Type type, Real strike, Real forward, Real s, Real displacement)
+    {
+        const LD fe = LD(forward) + LD(displacement), ke = LD(strike) + LD(displacement);
+        const LD c = std::log1p((LD(forward) - LD(strike)) / ke) / s;
+        const Integer w = Integer(type);
+        return Real(discount * (fe * s * n(c) + w * (LD(forward) - LD(strike)) * N(w * (c - 0.5L * s))));
+    };
+    for (auto [forward, displacement] : {std::pair{1.0, 0.0}, {37.5, 0.0}, {0.0996365, 1.499}, {0.03, 1.0}})
+    {
+        for (int j : {-8, -2, -1, 0, 1, 2, 8})
+        {
+            Real strike = forward;
+            for (int k = 0; k < std::abs(j); ++k)
+                strike = std::nextafter(strike, j > 0 ? 2.0 * forward : 0.0);
+            for (Real s : {2.0e-16, 1.17e-16, 1.0e-17, 1.0e-20})
+            {
+                const bool near = std::fabs(forward - strike) < 0.5 * s * (forward + displacement);
+                for (Option::Type type : {Option::Call, Option::Put})
+                {
+                    for (Real factor : {1.0, 1.3, 0.8})
+                    {
+                        if (factor != 1.0 && !near)
+                            continue;
+                        BOOST_TEST_CONTEXT(type << " struck " << j << " ulps from a forward of "
+                                                << std::setprecision(17) << forward << " beside a displacement of "
+                                                << displacement << ", stdDev " << s << ", the price at the forward at "
+                                                << factor << " times it")
+                        {
+                            const Real approximation = blackFormulaImpliedStdDevChambers(
+                                type, strike, forward, price(type, strike, forward, s, displacement),
+                                price(type, forward, forward, factor * s, displacement), discount, displacement);
+                            BOOST_CHECK_LE(std::fabs(approximation / s - 1.0), factor == 1.0 ? 1.0e-14 : 1.0e-3);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // a price at the forward of 0 leaves s0 at 0, where the density's form isn't defined
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        for (Real strike : {0.9, 1.0, 1.1})
+        {
+            BOOST_TEST_CONTEXT(type << " struck at " << strike << " without volatility")
+            {
+                const Real intrinsicValue = blackFormula(type, strike, 1.0, 0.0);
+                BOOST_CHECK_EQUAL(blackFormulaImpliedStdDevChambers(type, strike, 1.0, intrinsicValue, 0.0), 0.0);
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()
