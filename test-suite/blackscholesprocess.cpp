@@ -14,7 +14,12 @@
 
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
+#include <ql/exercise.hpp>
+#include <ql/instruments/europeanoption.hpp>
 #include <ql/math/interpolations/cubicinterpolation.hpp>
+#include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
+#include <ql/pricingengines/vanilla/fdblackscholesvanillaengine.hpp>
+#include <ql/pricingengines/vanilla/mceuropeanengine.hpp>
 #include <ql/processes/blackscholesprocess.hpp>
 #include <ql/quotes/simplequote.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
@@ -24,6 +29,7 @@
 #include <ql/time/calendars/target.hpp>
 #include <ql/time/daycounters/actual360.hpp>
 #include <ql/time/daycounters/actual365fixed.hpp>
+#include <ql/time/daycounters/actualactual.hpp>
 #include <cstring>
 #include <functional>
 #include <iomanip>
@@ -357,6 +363,68 @@ BOOST_AUTO_TEST_CASE(testLocalVolAfterItsBlackVolChangesKindAndBack)
         checkLocalVolAgainstNewProcess(*process, history);
         if (name == "curve" && !curveLocalVol)
             curveLocalVol = process->localVolatility().currentLink();
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testStructuresOnADayCounterThatCountsInMonths)
+{
+    BOOST_TEST_MESSAGE("Testing a Black-Scholes process with a structure on a day counter that counts in months...");
+
+    // Actual/Actual (ISMA) without reference periods gives all dates of a month or so one time, but gave some a
+    // rounding less than the day before. A volatility on it then had steps with a variance below 0, so that Monte Carlo
+    // prices were NaN, and the finite-difference engine refused a volatility or a dividend curve on it, whose times
+    // were in the wrong order (#782).
+    const LocalVolMarket market;
+    const DayCounter isma = ActualActual(ActualActual::ISMA);
+    const Handle<YieldTermStructure> dividendOnIsma(ext::make_shared<FlatForward>(market.today, 0.01, isma));
+    const Handle<BlackVolTermStructure> volatility(market.constant(0.20)),
+        volatilityOnIsma(ext::make_shared<BlackConstantVol>(market.today, market.calendar, 0.20, isma));
+    const Handle<Quote> spot(market.spot);
+    const std::pair<const char*, ext::shared_ptr<GeneralizedBlackScholesProcess>> processes[] = {
+        {"the volatility", ext::make_shared<GeneralizedBlackScholesProcess>(spot, market.dividendYield, market.riskFree,
+                                                                            volatilityOnIsma)},
+        {"the dividend curve",
+         ext::make_shared<GeneralizedBlackScholesProcess>(spot, dividendOnIsma, market.riskFree, volatility)}};
+    for (const auto& [structure, process] : processes)
+    {
+        BOOST_TEST_CONTEXT(structure << " on " << isma)
+        {
+            // each day's step
+            Size below = 0, notANumber = 0;
+            for (Integer days = 0; days < 400; ++days)
+            {
+                const Time t = process->time(market.today + days), dt = process->time(market.today + days + 1) - t;
+                if (process->variance(t, 100.0, dt) < 0.0)
+                    ++below;
+                if (!std::isfinite(process->evolve(t, 100.0, dt, 0.5)))
+                    ++notANumber;
+            }
+            BOOST_CHECK_EQUAL(below, 0);
+            BOOST_CHECK_EQUAL(notANumber, 0);
+
+            // a year's call, on weekly steps and on twice as many
+            EuropeanOption option(ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                                  ext::make_shared<EuropeanExercise>(market.today + 365));
+            const auto value = [&](const ext::shared_ptr<PricingEngine>& engine) -> Real
+            {
+                option.setPricingEngine(engine);
+                try
+                {
+                    return option.NPV();
+                }
+                catch (const std::exception& e)
+                {
+                    BOOST_ERROR(e.what());
+                    return Null<Real>();
+                }
+            };
+            const Real expected = value(ext::make_shared<AnalyticEuropeanEngine>(process));
+            BOOST_CHECK_SMALL(value(ext::make_shared<FdBlackScholesVanillaEngine>(process, 104, 200)) - expected, 0.01);
+            const Real simulated =
+                value(MakeMCEuropeanEngine<PseudoRandom>(process).withSteps(52).withSamples(4095).withSeed(42));
+            BOOST_CHECK_MESSAGE(std::fabs(simulated - expected) < 0.75,
+                                "the Monte Carlo price, " << simulated << ", isn't near " << expected);
+        }
     }
 }
 

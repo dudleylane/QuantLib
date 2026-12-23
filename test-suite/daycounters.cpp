@@ -1864,6 +1864,64 @@ BOOST_AUTO_TEST_CASE(testYearFraction2DateRounding)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testNoDateCountsLessThanTheDayBefore)
+{
+    BOOST_TEST_MESSAGE("Testing that no date counts less than the day before...");
+
+    // On Actual/Actual (ISMA) without reference periods, and on Simple, some dates counted a rounding less than the day
+    // before them, so that a step of a process between two of them had a variance below 0 (#782).
+    const std::vector<DayCounter> dayCounters = {Actual360(),
+                                                 Actual360(true),
+                                                 Actual364(),
+                                                 Actual36525(),
+                                                 Actual36525(true),
+                                                 Actual365Fixed(),
+                                                 Actual365Fixed(Actual365Fixed::NoLeap),
+                                                 Actual366(),
+                                                 Actual366(true),
+                                                 ActualActual(ActualActual::ISDA),
+                                                 ActualActual(ActualActual::AFB),
+                                                 ActualActual(ActualActual::ISMA),
+                                                 Business252(),
+                                                 OneDayCounter(),
+                                                 SimpleDayCounter(),
+                                                 Thirty360(Thirty360::USA),
+                                                 Thirty360(Thirty360::BondBasis),
+                                                 Thirty360(Thirty360::European),
+                                                 Thirty360(Thirty360::Italian),
+                                                 Thirty360(Thirty360::ISDA),
+                                                 Thirty360(Thirty360::NASD),
+                                                 Thirty365()};
+    for (const DayCounter& dc : dayCounters)
+    {
+        for (const Date& start : {Date(1, January, 2023), Date(16, March, 2023), Date(31, January, 2024),
+                                  Date(29, February, 2024), Date(10, November, 2026)})
+        {
+            Size falls = 0;
+            Date first;
+            Time before = 0.0;
+            for (Integer days = 1; days <= 1100; ++days)
+            {
+                const Time t = dc.yearFraction(start, start + days);
+                if (t < before && falls++ == 0)
+                    first = start + days;
+                before = t;
+            }
+            BOOST_CHECK_MESSAGE(falls == 0, falls << " of 1100 dates from " << start
+                                                  << " count less than the day before on " << dc.name()
+                                                  << ", the first one " << first);
+        }
+    }
+
+    // a whole reference period counts its months to the last digit
+    const Date start(1, January, 2023);
+    for (Integer months : {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 24})
+    {
+        const Date end = start + months * Months;
+        BOOST_CHECK_EQUAL(ActualActual(ActualActual::ISMA).yearFraction(start, end, start, end), months / 12.0);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()
