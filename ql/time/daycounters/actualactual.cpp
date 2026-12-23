@@ -257,6 +257,11 @@ namespace QuantLib
                 // [maybe the equality should be enforced, since
                 // refPeriodStart < d1 <= d2 < refPeriodEnd
                 // could give wrong results] ???
+
+                // The whole period to the last digit: without a reference period every date is the end of its own, and
+                // a rounding here would count some dates less than the day before (#782).
+                if (d1 == refPeriodStart && d2 == refPeriodEnd)
+                    return period;
                 return period * Real(daysBetween(d1, d2)) / daysBetween(refPeriodStart, refPeriodEnd);
             }
             else

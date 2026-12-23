@@ -44,7 +44,9 @@ namespace QuantLib
             (dm1 < dm2 && Date::isEndOfMonth(d1)))
         {
 
-            return (d2.year() - d1.year()) + (Integer(d2.month()) - Integer(d1.month())) / 12.0;
+            // Rounded once, as the fallback's year fraction is, so that no date counts less than the day before (#782).
+            const Integer months = 12 * (d2.year() - d1.year()) + (Integer(d2.month()) - Integer(d1.month()));
+            return months / 12.0;
         }
         else
         {
