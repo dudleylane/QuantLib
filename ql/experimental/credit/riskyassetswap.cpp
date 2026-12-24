@@ -227,11 +227,15 @@ namespace QuantLib
         initializeDates();
     }
 
-    void AssetSwapHelper::update()
+    void AssetSwapHelper::refreshDates()
     {
         if (evaluationDate_ != Settings::instance().evaluationDate())
             initializeDates();
+    }
 
+    void AssetSwapHelper::update()
+    {
+        refreshDates();
         DefaultProbabilityHelper::update();
     }
 

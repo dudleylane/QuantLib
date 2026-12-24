@@ -235,6 +235,9 @@ namespace QuantLib
     template <class Curve>
     void IterativeBootstrap<Curve>::calculate() const
     {
+        // the helpers might not have been told yet of a new evaluation date
+        for (const auto& helper : ts_->instruments_)
+            helper->refreshDates();
 
         // we might have to call initialize even if the curve is initialized
         // and not moving, just because helpers might be date relative and change

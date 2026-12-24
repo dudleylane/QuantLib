@@ -338,6 +338,12 @@ namespace QuantLib
         // the main one, because calculate() is never triggered for them
         ts_->setCalculated(true);
 
+        // the helpers might not have been told yet of a new evaluation date
+        for (const auto& helper : ts_->instruments_)
+            helper->refreshDates();
+        for (const auto& helper : additionalHelpers_)
+            helper->refreshDates();
+
         // we might have to call initialize even if the curve is initialized
         // and not moving, just because helpers might be date relative and change
         // with evaluation date change.
