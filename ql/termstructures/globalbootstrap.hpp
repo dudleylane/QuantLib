@@ -155,7 +155,7 @@ namespace QuantLib
         ext::shared_ptr<AdditionalBootstrapVariables> additionalVariables_;
         mutable std::vector<Real> instrumentWeights_;
         mutable std::vector<Real> aliveInstrumentWeights_;
-        mutable bool initialized_ = false, validCurve_ = false;
+        mutable bool validCurve_ = false;
         mutable ext::shared_ptr<MultiCurveBootstrap> parentBootstrapper_ = nullptr;
     };
 
@@ -326,7 +326,6 @@ namespace QuantLib
             ts_->data_ = std::vector<Real>(dates.size(), Traits::initialValue(ts_));
             validCurve_ = false;
         }
-        initialized_ = true;
     }
 
     template <class Curve>
@@ -344,13 +343,9 @@ namespace QuantLib
         for (const auto& helper : additionalHelpers_)
             helper->refreshDates();
 
-        // we might have to call initialize even if the curve is initialized
-        // and not moving, just because helpers might be date relative and change
-        // with evaluation date change.
-        // anyway it makes little sense to use date relative helpers with a
-        // non-moving curve if the evaluation date changes
-        if (!initialized_ || ts_->moving_)
-            initialize();
+        // Each time, and not only where the curve's reference date moves: the helpers of a curve from a fixed date can
+        // still follow the evaluation date, and its nodes stayed where they had been (#800).
+        initialize();
 
         // setup helpers
         for (auto const& helper : aliveInstruments_)
