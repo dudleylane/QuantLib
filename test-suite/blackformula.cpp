@@ -2697,6 +2697,77 @@ BOOST_AUTO_TEST_CASE(testChambersBelowQlEpsilonNearTheForward)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testImpliedStdDevAtTheValueWithoutVariance)
+{
+    BOOST_TEST_MESSAGE("Testing implied standard deviations of prices that are their value without variance...");
+
+    // #677: in the money, a price within its rounding of the option's value at a standard deviation of 0 can lie on
+    // either side of it. Below it both solvers answered 0. Above it put-call parity leaves the other option that
+    // rounding for a price, which from about e^36 in the money can be more than that option can be worth, so
+    // blackFormulaImpliedStdDev refused such prices with "root not bracketed", and blackFormulaImpliedStdDevLiRS as at
+    // or above the most the option can be worth. Where it is less, the price itself can round to the most, where LiRS's
+    // guess was infinite: "max iterations exceeded". Calls and puts e^36 to e^700 in the money, half of them beside a
+    // displacement, priced from 8 ulps below that value to 32 above it, within the rounding both solvers allow a price
+    // below it: both answer, at accuracies of 1e-6, 1e-9 and 1e-14, a standard deviation that prices the option within
+    // 2 ulps as closely as 0 does, and from e^45 in the money 0 itself. A price 1e-12 of itself above that value is
+    // still refused, as no standard deviation gives it.
+    const Real discount = 0.97;
+    for (Real logRatio : {36.0, 38.0, 45.0, 100.0, 268.0, 700.0})
+    {
+        for (Real higher : {0.7, 1.0, 13.7})
+        {
+            // the lower of the forward and the strike, and a displacement of 0 or of 0.4 of it: beside one far above it
+            // the lower one's digits would be lost
+            const Real lower = higher * std::exp(-logRatio);
+            for (Real displacement : {0.0, 0.4 * lower})
+            {
+                for (Option::Type type : {Option::Call, Option::Put})
+                {
+                    const Real forward = type == Option::Call ? higher : lower;
+                    const Real strike = type == Option::Call ? lower : higher;
+                    const Real value = blackFormula(type, strike, forward, 0.0, discount, displacement);
+                    const Real ulp = std::nextafter(value, QL_MAX_REAL) - value;
+                    for (int ulps : {-8, -1, 0, 1, 2, 3, 8, 32})
+                    {
+                        const Real price = value + ulps * ulp;
+                        for (Real accuracy : {1.0e-6, 1.0e-9, 1.0e-14})
+                        {
+                            BOOST_TEST_CONTEXT(type << " e^" << logRatio << " in the money on " << higher
+                                                    << " beside a displacement of " << displacement << ", priced "
+                                                    << ulps << " ulps above its value without variance, accuracy "
+                                                    << accuracy)
+                            {
+                                Real newton = Null<Real>(), lirs = Null<Real>();
+                                BOOST_CHECK_NO_THROW(newton = blackFormulaImpliedStdDev(type, strike, forward, price,
+                                                                                        discount, displacement,
+                                                                                        Null<Real>(), accuracy));
+                                BOOST_CHECK_NO_THROW(lirs = blackFormulaImpliedStdDevLiRS(type, strike, forward, price,
+                                                                                          discount, displacement,
+                                                                                          Null<Real>(), 1.0, accuracy));
+                                for (Real answer : {newton, lirs})
+                                {
+                                    if (answer == Null<Real>())
+                                        continue;
+                                    if (logRatio >= 45.0)
+                                        BOOST_CHECK_EQUAL(answer, 0.0);
+                                    const Real again =
+                                        blackFormula(type, strike, forward, answer, discount, displacement);
+                                    BOOST_CHECK_LE(std::fabs(again - price), (std::abs(ulps) + 2) * ulp);
+                                }
+                            }
+                        }
+                    }
+                    const Real above = value * (1.0 + 1.0e-12);
+                    BOOST_CHECK_THROW(blackFormulaImpliedStdDev(type, strike, forward, above, discount, displacement),
+                                      Error);
+                    BOOST_CHECK_THROW(
+                        blackFormulaImpliedStdDevLiRS(type, strike, forward, above, discount, displacement), Error);
+                }
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()
