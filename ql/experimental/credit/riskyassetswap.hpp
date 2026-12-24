@@ -106,6 +106,7 @@ namespace QuantLib
                         const Period& integrationStepSize = Period());
         Real impliedQuote() const override;
         void setTermStructure(DefaultProbabilityTermStructure*) override;
+        void refreshDates() override;
 
       private:
         void update() override;

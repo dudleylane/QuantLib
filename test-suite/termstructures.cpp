@@ -20,24 +20,48 @@
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
 #include <ql/currency.hpp>
+#include <ql/experimental/credit/riskyassetswap.hpp>
+#include <ql/indexes/ibor/euribor.hpp>
 #include <ql/indexes/iborindex.hpp>
+#include <ql/instruments/vanillaswap.hpp>
 #include <ql/math/comparison.hpp>
 #include <ql/math/interpolation.hpp>
 #include <ql/math/interpolations/backwardflatinterpolation.hpp>
+#include <ql/math/interpolations/convexmonotoneinterpolation.hpp>
 #include <ql/math/interpolations/forwardflatinterpolation.hpp>
+#include <ql/math/interpolations/linearinterpolation.hpp>
+#include <ql/math/interpolations/loginterpolation.hpp>
+#include <ql/models/shortrate/onefactormodels/hullwhite.hpp>
+#include <ql/pricingengines/swap/treeswapengine.hpp>
+#include <ql/quotes/simplequote.hpp>
+#include <ql/termstructures/credit/defaultprobabilityhelpers.hpp>
+#include <ql/termstructures/credit/piecewisedefaultcurve.hpp>
+#include <ql/termstructures/globalbootstrap.hpp>
+#include <ql/termstructures/localbootstrap.hpp>
 #include <ql/termstructures/yield/compositezeroyieldstructure.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
 #include <ql/termstructures/yield/forwardspreadedtermstructure.hpp>
 #include <ql/termstructures/yield/impliedtermstructure.hpp>
 #include <ql/termstructures/yield/piecewiseforwardspreadedtermstructure.hpp>
 #include <ql/termstructures/yield/piecewiseyieldcurve.hpp>
+#include <ql/termstructures/yield/piecewisezerospreadedtermstructure.hpp>
 #include <ql/termstructures/yield/ratehelpers.hpp>
 #include <ql/termstructures/yield/zerospreadedtermstructure.hpp>
 #include <ql/time/calendars/nullcalendar.hpp>
 #include <ql/time/calendars/target.hpp>
+#include <ql/time/calendars/weekendsonly.hpp>
 #include <ql/time/daycounters/actual360.hpp>
+#include <ql/time/daycounters/actual365fixed.hpp>
 #include <ql/time/daycounters/thirty360.hpp>
 #include <ql/utilities/dataformatters.hpp>
+#include <array>
+#include <cstddef>
+#include <functional>
+#include <memory>
+#include <new>
+#include <string>
+#include <utility>
+#include <vector>
 
 using namespace QuantLib;
 using namespace boost::unit_test_framework;
@@ -786,6 +810,350 @@ BOOST_AUTO_TEST_CASE(testRangeAfterFrozenRecalculation)
                     << "    timeFromReference(maxDate()): " << expected);
 
     curve->unfreeze();
+}
+
+namespace
+{
+    // does what it was given to do as soon as it's told, as a program that shows live figures might
+    class EagerObserver : public Observer
+    {
+      public:
+        EagerObserver(const ext::shared_ptr<Observable>& subject, std::function<void()> whenTold)
+        : whenTold_(std::move(whenTold))
+        {
+            registerWith(subject);
+        }
+        void update() override { whenTold_(); }
+
+      private:
+        std::function<void()> whenTold_;
+    };
+
+    // By default, observers are told in the order of their addresses.  The cases below make their curves and helpers in
+    // numbered slots of one block, so that either can be told first.
+    class Slots
+    {
+      public:
+        template <class T, class... Args>
+        ext::shared_ptr<T> make(Size slot, Args&&... args)
+        {
+            static_assert(sizeof(T) <= size);
+            QL_REQUIRE((slot + 1) * size <= memory_.size(), "there is no slot " << slot);
+            return ext::shared_ptr<T>(new (&memory_[slot * size]) T(std::forward<Args>(args)...),
+                                      [](T* object) { object->~T(); });
+        }
+
+      private:
+        static constexpr Size size = 4096;
+        alignas(std::max_align_t) std::array<std::byte, 48 * size> memory_;
+    };
+
+    // the instruments of the curves below, in the slots from the given one on
+    typedef std::vector<ext::shared_ptr<RateHelper>> RateHelpers;
+
+    RateHelpers deposits(Slots& slots, Size slot)
+    {
+        RateHelpers helpers;
+        for (const Integer months : {1, 3, 6, 12})
+            helpers.push_back(slots.make<DepositRateHelper>(slot++, 0.03 + 0.0005 * months, months * Months, 2,
+                                                            TARGET(), Following, false, Actual360()));
+        return helpers;
+    }
+
+    RateHelpers depositsAndSwaps(Slots& slots, Size slot)
+    {
+        RateHelpers helpers = deposits(slots, slot);
+        slot += helpers.size();
+        for (const Integer years : {2, 3, 6})
+            helpers.push_back(slots.make<SwapRateHelper>(slot++, 0.036 + 0.001 * years, years * Years, TARGET(), Annual,
+                                                         Unadjusted, Thirty360(Thirty360::BondBasis),
+                                                         ext::make_shared<Euribor6M>()));
+        return helpers;
+    }
+
+    RateHelpers futures(Slots& slots, Size slot)
+    {
+        RateHelpers helpers;
+        for (const Date& start : {Date(17, March, 2027), Date(16, June, 2027), Date(15, September, 2027)})
+            helpers.push_back(
+                slots.make<FuturesRateHelper>(slot++, 96.5, start, 3, TARGET(), ModifiedFollowing, true, Actual360()));
+        return helpers;
+    }
+
+    // Moves the evaluation date under a curve that an observer reads as soon as it's told, and compares its nodes with
+    // those of a curve made after the move.  make() takes the slots, the curve's own one and the first one of its
+    // helpers.
+    template <class MakeCurve>
+    void checkCurveReadWhenTold(const std::string& name, const MakeCurve& make, Real tolerance = 1e-10)
+    {
+        const Date today(10, December, 2026);
+        for (const Integer days : {1, 21})
+            for (const Size slot : {0, 23})
+            {
+                BOOST_TEST_CONTEXT(name << ", " << days << " days on, the curve " << (slot == 0 ? "before" : "after")
+                                        << " its helpers in memory")
+                {
+                    Settings::instance().evaluationDate() = today;
+                    const auto slots = std::make_unique<Slots>();
+                    const auto curve = make(*slots, slot, 1);
+                    curve->nodes();
+                    const EagerObserver observer(curve, [&]() { curve->nodes(); });
+
+                    BOOST_CHECK_NO_THROW(Settings::instance().evaluationDate() = today + days);
+
+                    const auto nodes = curve->nodes(), expected = make(*slots, 24, 25)->nodes();
+                    BOOST_REQUIRE_EQUAL(nodes.size(), expected.size());
+                    for (Size i = 0; i < nodes.size(); ++i)
+                    {
+                        BOOST_CHECK_EQUAL(nodes[i].first, expected[i].first);
+                        BOOST_CHECK_SMALL(nodes[i].second / expected[i].second - 1.0, tolerance);
+                    }
+                }
+            }
+    }
+}
+
+// A piecewise curve used to tell its observers of a new evaluation date before it dropped the reference date (#792), so
+// one that read it at once bootstrapped it from the old date, and left it so for everybody.  And its helpers are told
+// of the new date in no particular order with the curve, which was then built on those still on the old one (#793).
+BOOST_AUTO_TEST_CASE(testCurveReadWhenToldOfANewDate)
+{
+    BOOST_TEST_MESSAGE("Testing piecewise curves read by an observer told of a new evaluation date...");
+
+    typedef PiecewiseYieldCurve<Discount, LogLinear> Curve;
+    const std::vector<std::pair<std::string, std::function<RateHelpers(Slots&, Size)>>> instruments = {
+        {"deposits", deposits}, {"deposits and swaps", depositsAndSwaps}, {"futures", futures}};
+    for (const auto& [name, makeHelpers] : instruments)
+    {
+        checkCurveReadWhenTold(
+            name, [&](Slots& slots, Size slot, Size firstHelper)
+            { return slots.make<Curve>(slot, 0, TARGET(), makeHelpers(slots, firstHelper), Actual360()); });
+        checkCurveReadWhenTold(name + " on a curve from a fixed date",
+                               [&](Slots& slots, Size slot, Size firstHelper)
+                               {
+                                   return slots.make<Curve>(slot, Date(10, December, 2026),
+                                                            makeHelpers(slots, firstHelper), Actual360());
+                               });
+    }
+
+    typedef PiecewiseYieldCurve<ForwardRate, ConvexMonotone, LocalBootstrap> LocalCurve;
+    checkCurveReadWhenTold(
+        "deposits and swaps, bootstrapped locally", [](Slots& slots, Size slot, Size firstHelper)
+        { return slots.make<LocalCurve>(slot, 0, TARGET(), depositsAndSwaps(slots, firstHelper), Actual360()); }, 1e-9);
+
+    // a deposit of nine months among the additional helpers, with a node on its pillar and its error as a penalty
+    typedef PiecewiseYieldCurve<SimpleZeroYield, Linear, GlobalBootstrap> GlobalCurve;
+    checkCurveReadWhenTold(
+        "deposits, bootstrapped globally",
+        [](Slots& slots, Size slot, Size firstHelper)
+        {
+            const RateHelpers helpers = deposits(slots, firstHelper);
+            const ext::shared_ptr<RateHelper> another = slots.make<DepositRateHelper>(
+                firstHelper + helpers.size(), 0.034, 9 * Months, 2, TARGET(), Following, false, Actual360());
+            return slots.make<GlobalCurve>(slot, 0, TARGET(), helpers, Actual360(), Linear(),
+                                           GlobalCurve::bootstrap_type(
+                                               {another}, [=]() { return std::vector<Date>{another->pillarDate()}; },
+                                               [=]() { return Array(1, another->quoteError()); }, 1e-12));
+        },
+        1e-9);
+}
+
+BOOST_AUTO_TEST_CASE(testDefaultCurveReadWhenToldOfANewDate)
+{
+    BOOST_TEST_MESSAGE("Testing piecewise default curves read by an observer told of a new evaluation date...");
+
+    // as above, on credit default swaps and on asset swaps, whose helper follows the evaluation date by itself
+    const RelinkableHandle<YieldTermStructure> discountCurve(
+        ext::make_shared<FlatForward>(Date(10, December, 2026), 0.03, Actual365Fixed()));
+    typedef PiecewiseDefaultCurve<SurvivalProbability, LogLinear> Curve;
+    typedef std::vector<ext::shared_ptr<DefaultProbabilityHelper>> Helpers;
+    checkCurveReadWhenTold("credit default swaps",
+                           [&](Slots& slots, Size slot, Size firstHelper)
+                           {
+                               Helpers helpers;
+                               for (const Integer years : {1, 3, 5})
+                                   helpers.push_back(slots.make<SpreadCdsHelper>(
+                                       firstHelper++, 0.01 + 0.002 * years, years * Years, 1, WeekendsOnly(), Quarterly,
+                                       Following, DateGeneration::CDS2015, Actual360(), 0.4, discountCurve));
+                               return slots.make<Curve>(slot, 0, WeekendsOnly(), helpers, Actual365Fixed());
+                           });
+    checkCurveReadWhenTold("asset swaps",
+                           [&](Slots& slots, Size slot, Size firstHelper)
+                           {
+                               Helpers helpers;
+                               for (const Integer years : {1, 3, 5})
+                                   helpers.push_back(slots.make<AssetSwapHelper>(
+                                       firstHelper++,
+                                       Handle<Quote>(ext::make_shared<SimpleQuote>(0.01 + 0.002 * years)),
+                                       years * Years, 2, TARGET(), 1 * Years, Following, Actual365Fixed(), 6 * Months,
+                                       Following, Actual360(), 0.4, discountCurve));
+                               return slots.make<Curve>(slot, 0, TARGET(), helpers, Actual365Fixed());
+                           });
+}
+
+BOOST_AUTO_TEST_CASE(testSpreadedCurvesFollowTheDateOfAPiecewiseCurve)
+{
+    BOOST_TEST_MESSAGE("Testing spreaded curves on a piecewise curve whose reference date moves...");
+
+    // They work out their spreads' times from the curve's reference date as soon as they're told, so they kept the ones
+    // from the date before (#792).  Reading that date doesn't bootstrap the curve, so they have to be told of the new
+    // one also where nobody has asked the curve anything else.
+    const Date today(10, November, 2026);
+    const std::vector<Date> dates = {today + 91, today + 182, today + 365};
+    std::vector<Handle<Quote>> spreads;
+    for (const Spread spread : {0.001, 0.003, 0.006})
+        spreads.emplace_back(ext::make_shared<SimpleQuote>(spread));
+
+    for (const bool ofZeroRates : {true, false})
+        for (const bool readBefore : {true, false})
+            for (const Integer days : {1, 21})
+            {
+                const auto slots = std::make_unique<Slots>();
+                const auto makeCurve = [&](Size slot) -> ext::shared_ptr<YieldTermStructure>
+                {
+                    const Handle<YieldTermStructure> curve(ext::make_shared<PiecewiseYieldCurve<Discount, LogLinear>>(
+                        0, TARGET(), deposits(*slots, slot), Actual360()));
+                    if (ofZeroRates)
+                        return ext::make_shared<PiecewiseZeroSpreadedTermStructure>(curve, spreads, dates);
+                    return ext::make_shared<InterpolatedPiecewiseForwardSpreadedTermStructure<Linear>>(curve, spreads,
+                                                                                                       dates);
+                };
+
+                Settings::instance().evaluationDate() = today;
+                const auto curve = makeCurve(0);
+                if (readBefore)
+                    curve->discount(today + 60);
+                Settings::instance().evaluationDate() = today + days;
+
+                const auto expected = makeCurve(10);
+                for (const Integer day : {60, 120, 270})
+                    BOOST_TEST_CONTEXT("spreads on " << (ofZeroRates ? "zero" : "forward") << " rates, the curve "
+                                                     << (readBefore ? "" : "not ") << "read before the move by " << days
+                                                     << " days, to day " << day)
+                    {
+                        BOOST_CHECK_SMALL(curve->discount(today + day) / expected->discount(today + day) - 1.0, 1e-10);
+                    }
+            }
+}
+
+BOOST_AUTO_TEST_CASE(testWhatAPiecewiseCurveTellsItsObserversOf)
+{
+    BOOST_TEST_MESSAGE("Testing what a piecewise curve tells its observers of, calculated and not...");
+
+    const auto check = [](const std::string& name, const auto& curve, SimpleQuote& quote)
+    {
+        BOOST_TEST_CONTEXT(name)
+        {
+            curve->forwardFirstNotificationOnly();
+            Size told = 0;
+            bool reads = true;
+            Date date = curve->referenceDate();
+            const EagerObserver observer(curve,
+                                         [&]()
+                                         {
+                                             ++told;
+                                             if (reads)
+                                                 date = curve->referenceDate();
+                                         });
+
+            // not calculated, it tells once of a new evaluation date and not of a quote: the reference date is all that
+            // anybody has read
+            quote.setValue(quote.value() + 0.0001);
+            BOOST_CHECK_EQUAL(told, 0);
+            Settings::instance().evaluationDate() = Date(11, November, 2026);
+            BOOST_CHECK_EQUAL(told, 1);
+            BOOST_CHECK_EQUAL(date, Date(11, November, 2026));
+            quote.setValue(quote.value() + 0.0001);
+            BOOST_CHECK_EQUAL(told, 1);
+
+            // calculated, it tells of both, once each
+            curve->nodes();
+            quote.setValue(quote.value() + 0.0001);
+            BOOST_CHECK_EQUAL(told, 2);
+            curve->nodes();
+            Settings::instance().evaluationDate() = Date(12, November, 2026);
+            BOOST_CHECK_EQUAL(told, 3);
+            BOOST_CHECK_EQUAL(date, Date(12, November, 2026));
+            quote.setValue(quote.value() + 0.0001);
+            BOOST_CHECK_EQUAL(told, 3);
+
+            // frozen, it tells nobody of anything until it's released
+            curve->freeze();
+            Settings::instance().evaluationDate() = Date(13, November, 2026);
+            BOOST_CHECK_EQUAL(told, 3);
+            curve->unfreeze();
+            BOOST_CHECK_EQUAL(told, 4);
+            BOOST_CHECK_EQUAL(date, Date(13, November, 2026));
+
+            // and it doesn't tell again of a date that nobody has read
+            reads = false;
+            Settings::instance().evaluationDate() = Date(14, November, 2026);
+            BOOST_CHECK_EQUAL(told, 5);
+            Settings::instance().evaluationDate() = Date(16, November, 2026);
+            BOOST_CHECK_EQUAL(told, 5);
+            BOOST_CHECK_EQUAL(curve->referenceDate(), Date(16, November, 2026));
+            Settings::instance().evaluationDate() = Date(17, November, 2026);
+            BOOST_CHECK_EQUAL(told, 6);
+        }
+    };
+
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const auto rate = ext::make_shared<SimpleQuote>(0.03);
+    const RateHelpers helpers = {ext::make_shared<DepositRateHelper>(Handle<Quote>(rate), 3 * Months, 2, TARGET(),
+                                                                     Following, false, Actual360())};
+    check("yield curve", ext::make_shared<PiecewiseYieldCurve<Discount, LogLinear>>(0, TARGET(), helpers, Actual360()),
+          *rate);
+
+    Settings::instance().evaluationDate() = Date(10, November, 2026);
+    const auto spread = ext::make_shared<SimpleQuote>(0.01);
+    const std::vector<ext::shared_ptr<DefaultProbabilityHelper>> creditHelpers = {ext::make_shared<SpreadCdsHelper>(
+        Handle<Quote>(spread), 5 * Years, 1, TARGET(), Quarterly, Following, DateGeneration::CDS2015, Actual360(), 0.4,
+        Handle<YieldTermStructure>(ext::make_shared<FlatForward>(Date(10, November, 2026), 0.03, Actual365Fixed())))};
+    check("default curve",
+          ext::make_shared<PiecewiseDefaultCurve<SurvivalProbability, LogLinear>>(0, TARGET(), creditHelpers,
+                                                                                  Actual365Fixed()),
+          *spread);
+}
+
+BOOST_AUTO_TEST_CASE(testLatticeEngineOnACurveWhoseDateMoves)
+{
+    BOOST_TEST_MESSAGE("Testing a lattice engine on a piecewise curve whose reference date moves...");
+
+    // Given its times, here one a day, the engine builds its tree as soon as it's told.  On a curve of deposits and
+    // swaps told before its helpers, moving the evaluation date threw (#793), and otherwise the tree was the old date's
+    // (#792).
+    const Date today(10, December, 2026), start = today + 30;
+    const auto makeSwap = [&](Slots& slots, Size slot, Size firstHelper)
+    {
+        const Handle<YieldTermStructure> curve(slots.make<PiecewiseYieldCurve<Discount, LogLinear>>(
+            slot, 0, TARGET(), depositsAndSwaps(slots, firstHelper), Actual365Fixed()));
+        const auto schedule = [&](Frequency frequency)
+        {
+            return Schedule(start, start + 6 * Months, Period(frequency), TARGET(), ModifiedFollowing,
+                            ModifiedFollowing, DateGeneration::Backward, false);
+        };
+        const auto swap = ext::make_shared<VanillaSwap>(Swap::Payer, 1000000.0, schedule(Annual), 0.04,
+                                                        Thirty360(Thirty360::BondBasis), schedule(Semiannual),
+                                                        ext::make_shared<Euribor6M>(curve), 0.0, Actual360());
+        swap->setPricingEngine(
+            ext::make_shared<TreeVanillaSwapEngine>(ext::make_shared<HullWhite>(curve), TimeGrid(250.0 / 365.0, 250)));
+        return swap;
+    };
+
+    for (const Size slot : {0, 23})
+    {
+        const auto slots = std::make_unique<Slots>();
+        Settings::instance().evaluationDate() = today;
+        const auto swap = makeSwap(*slots, slot, 1);
+        swap->NPV();
+        for (const Integer days : {1, 21})
+            BOOST_TEST_CONTEXT(days << " days on, the curve " << (slot == 0 ? "before" : "after")
+                                    << " its helpers in memory")
+            {
+                BOOST_CHECK_NO_THROW(Settings::instance().evaluationDate() = today + days);
+                BOOST_CHECK_SMALL(swap->NPV() - makeSwap(*slots, 24, 25)->NPV(), 1e-4);
+            }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(testForwardRateRefusalNamesBothTimes)

@@ -139,6 +139,10 @@ namespace QuantLib
         validCurve_ = false;
         Size nInsts = ts_->instruments_.size();
 
+        // the helpers might not have been told yet of a new evaluation date
+        for (const auto& helper : ts_->instruments_)
+            helper->refreshDates();
+
         // ensure rate helpers are sorted
         std::sort(ts_->instruments_.begin(), ts_->instruments_.end(), detail::BootstrapHelperSorter());
 

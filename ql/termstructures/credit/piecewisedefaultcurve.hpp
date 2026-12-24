@@ -30,6 +30,7 @@
 #include <ql/models/shortrate/onefactormodel.hpp>
 #include <ql/patterns/lazyobject.hpp>
 #include <ql/quote.hpp>
+#include <ql/settings.hpp>
 #include <ql/termstructures/credit/probabilitytraits.hpp>
 #include <ql/termstructures/iterativebootstrap.hpp>
 #include <utility>
@@ -185,6 +186,8 @@ namespace QuantLib
         // data members
         std::vector<ext::shared_ptr<typename Traits::helper>> instruments_;
         Real accuracy_;
+        // the evaluation date that the curve has last been told of
+        Date evaluationDate_ = Settings::instance().evaluationDate();
 
         // bootstrapper classes are declared as friend to manipulate
         // the curve data. They might be passed the data instead, but
@@ -235,14 +238,30 @@ namespace QuantLib
     template <class C, class I, template <class> class B>
     inline void PiecewiseDefaultCurve<C, I, B>::update()
     {
-        // it dispatches notifications only if (!calculated_ && !frozen_)
-        LazyObject::update();
-
         // do not use base_curve::update() as it would always notify observers
 
-        // TermStructure::update() update part
+        // TermStructure::update() update part.  It comes first, so that whoever reads the curve when told of a new
+        // evaluation date gets the reference date that goes with it (#792).
+        bool dateWasRead = false;
         if (this->moving_)
-            this->updated_ = false;
+        {
+            const Date today = Settings::instance().evaluationDate();
+            if (today != evaluationDate_)
+            {
+                evaluationDate_ = today;
+                dateWasRead = this->updated_;
+                this->updated_ = false;
+            }
+        }
+
+        // it notifies the observers only where the curve has been calculated since they were last told
+        const bool notifies = this->calculated_ || this->failed_ || this->alwaysForward_;
+        LazyObject::update();
+
+        // The reference date is read without calculating the curve, so elsewhere whoever has read the old one has still
+        // to be told.
+        if (dateWasRead && !notifies && !this->frozen_)
+            this->notifyObservers();
     }
 
     template <class C, class I, template <class> class B>

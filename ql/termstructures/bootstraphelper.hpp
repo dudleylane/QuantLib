@@ -108,6 +108,16 @@ namespace QuantLib
         /*! equal to pillarDate()
          */
         virtual Date latestDate() const;
+
+        //! bring dates that follow the evaluation date up to it
+        /*! A curve is told of a new evaluation date in no particular
+            order with its helpers.  The bootstrap calls this method
+            before it reads their dates, so that a curve read while
+            the others are still being told is built from helpers on
+            the new date.  It doesn't notify the observers, which
+            update() does.  By default, it does nothing.
+        */
+        virtual void refreshDates() {}
         //@}
         //! \name Observer interface
         //@{
@@ -134,15 +144,22 @@ namespace QuantLib
       public:
         explicit RelativeDateBootstrapHelper(const std::variant<Spread, Handle<Quote>>& quote, bool updateDates = true);
 
-        //! \name Observer interface
+        //! \name BootstrapHelper interface
         //@{
-        void update() override
+        void refreshDates() override
         {
             if (updateDates_ && evaluationDate_ != Settings::instance().evaluationDate())
             {
                 evaluationDate_ = Settings::instance().evaluationDate();
                 initializeDates();
             }
+        }
+        //@}
+        //! \name Observer interface
+        //@{
+        void update() override
+        {
+            refreshDates();
             BootstrapHelper<TS>::update();
         }
         //@}
