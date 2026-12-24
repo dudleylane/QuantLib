@@ -368,6 +368,7 @@ no longer checks them, and no CI job builds any of them.
 | #677 | `ql/pricingengines/blackformula.cpp` | `blackFormulaImpliedStdDev` and `blackFormulaImpliedStdDevLiRS` answer 0, or a standard deviation that prices the option as closely, for a price within its rounding above the option's value without variance, where from about e^35 in the money they refused some; below that value they answered 0 already |
 | #675 | `ql/pricingengines/blackformula.cpp` | `blackFormulaImpliedStdDevApproximationRS` stays finite where its terms leave a double's range, from \|log(F / K)\| of about 555.3, where it returned 0 or infinity and `blackFormulaImpliedStdDevLiRS` answered 0 for options worth up to about half the most they can be; where F / K isn't a normal double both refuse a price above 0 |
 | #792, #793 | `ql/termstructures/yield/piecewiseyieldcurve.hpp`, `ql/termstructures/credit/piecewisedefaultcurve.hpp`, `ql/termstructures/*bootstrap*.hpp` | Whoever reads a moving piecewise curve when told of a new evaluation date gets the curve on that date: spreaded curves and lattice engines with their own `TimeGrid` kept the old one, or setting the date threw |
+| #803 | `ql/time/daycounters/business252.cpp` | A Business/252 year fraction takes 491 instructions, from 9,184 on Brazil's settlement calendar, as its calendar is asked about each day once: a ten-year swap on such a curve prices in a tenth of the instructions |
 
 ### New in this fork
 
