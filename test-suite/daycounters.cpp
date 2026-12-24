@@ -888,11 +888,10 @@ BOOST_AUTO_TEST_CASE(testBusiness252WithCalendarsBuiltAlike)
 
     // A joint calendar built for each count, as for each instrument, on the
     // same calendars: their business days are the same, so after the first
-    // count they share its figures for whole months and years, and a count
-    // asks only about the 17 days from 15 to 31 January 2030 and the 14 from
-    // 1 to 14 June 2032 (#226).  Before, each filled its own figures, asking
-    // about every day of the span.  The passes outnumber the calendars kept
-    // per thread.
+    // count they share its figures (#226), and a count asks about no day.
+    // Until #803 it asked about those in the span's first and last months.
+    // Before #226, each filled its own figures, asking about every day of the
+    // span.  The passes outnumber the calendars kept per thread.
     const Business252CountingCalendar counting;
     const Date d1(15, January, 2030), d2(15, June, 2032);
     for (Size i = 0; i < 12; ++i)
@@ -905,9 +904,75 @@ BOOST_AUTO_TEST_CASE(testBusiness252WithCalendarsBuiltAlike)
         BOOST_CHECK_MESSAGE(counted == walked, "pass " << i << ": Business252 counts " << counted
                                                        << " business days, the calendar " << walked);
         if (i > 0)
-            BOOST_CHECK_MESSAGE(asked == 31, "pass " << i << ": Business252 asked about " << asked
-                                                     << " days, where the shared figures leave 31");
+            BOOST_CHECK_MESSAGE(asked == 0, "pass " << i << ": Business252 asked about " << asked
+                                                    << " days, where the shared figures leave none");
     }
+}
+
+BOOST_AUTO_TEST_CASE(testBusiness252AsksAboutEachDayOnce)
+{
+    BOOST_TEST_MESSAGE("Testing that a business/252 day counter asks its calendar about each day once...");
+
+    // Every count asked the calendar about each day of the span's first and
+    // last months, or about each of its days where it was backwards or in
+    // one month, so a year fraction took a hundred times the instructions of
+    // one on Actual/360 (#803).  Dates about the ends of months, a leap
+    // year's February among them, each against each.
+    const Business252CountingCalendar counting;
+    const DayCounter dayCounter = Business252(counting);
+    std::vector<Date> dates;
+    for (Year year : {2027, 2028, 2031})
+    {
+        for (Month month : {January, February, March, June, December})
+        {
+            const Date end = Date::endOfMonth(Date(1, month, year));
+            dates.insert(dates.end(), {Date(1, month, year), Date(15, month, year), end - 1, end});
+        }
+    }
+    const auto check = [&](const Date& d1, const Date& d2)
+    {
+        const Size before = counting.asked();
+        const Date::serial_type counted = dayCounter.dayCount(d1, d2);
+        const Size asked = counting.asked() - before;
+        const Date::serial_type walked = counting.businessDaysBetween(d1, d2);
+        BOOST_CHECK_MESSAGE(counted == walked, "from " << d1 << " to " << d2 << ": Business252 counts " << counted
+                                                       << " business days, the calendar " << walked);
+        return asked;
+    };
+    const Size days = Date(1, January, 2032) - Date(1, January, 2027);
+    for (const Size expected : {days, Size(0)})
+    {
+        Size asked = 0;
+        for (const Date& d1 : dates)
+            for (const Date& d2 : dates)
+                asked += check(d1, d2);
+        BOOST_CHECK_MESSAGE(asked == expected, "Business252 asked about " << asked << " days, not " << expected);
+    }
+
+    // to the first and the last dates there are, and in their months
+    const Date first = Date::minDate(), last = Date::maxDate();
+    for (const auto& [d1, d2] :
+         std::vector<std::pair<Date, Date>>{{first, last}, {last, first}, {last - 3, last}, {first + 3, first}})
+        check(d1, d2);
+
+#ifdef QL_HIGH_RESOLUTION_DATE
+    // The calendar goes on to the last date where that is later in its day
+    // than the first, in one month and over several.
+    const std::vector<Date> times = {Date(8, January, 2027, 9, 0, 0),
+                                     Date(8, January, 2027, 15, 0, 0),
+                                     Date(12, January, 2027, 12, 0, 0),
+                                     Date(12, March, 2027, 9, 0, 0),
+                                     Date(12, March, 2027, 15, 0, 0),
+                                     Date(14, March, 2027, 15, 0, 0),
+                                     Date(15, March, 2028)};
+    for (const Date& d1 : times)
+        for (const Date& d2 : times)
+            check(d1, d2);
+#endif
+
+    // a null date is refused either way
+    BOOST_CHECK_EXCEPTION(dayCounter.dayCount(Date(), last), Error, ExpectedErrorMessage("null date"));
+    BOOST_CHECK_EXCEPTION(dayCounter.dayCount(last, Date()), Error, ExpectedErrorMessage("null date"));
 }
 
 BOOST_AUTO_TEST_CASE(testBusiness252WithEqualCalendarsOneOfWhichChanges)
@@ -965,10 +1030,10 @@ BOOST_AUTO_TEST_CASE(testBusiness252AfterChangesToOtherCalendars)
     // A change to a calendar's holidays or weekend leaves in use the
     // figures of the calendars it doesn't change (#226): building a bespoke
     // calendar, which sets its weekend, and adding a holiday to another
-    // calendar leave a count asking only about the 31 days of the span's
-    // part-months.  A change keys don't show, recorded through
-    // detail::recordCalendarChange, drops the figures, and the next count
-    // asks about all 882 days of the span again.
+    // calendar leave a count asking about no day (#803).  A change keys don't
+    // show, recorded through detail::recordCalendarChange, drops the figures,
+    // and the next count asks again about all 912 days of the months the span
+    // touches.
     Business252CountingCalendar counting;
     const DayCounter dayCounter = Business252(counting);
     const Date d1(15, January, 2030), d2(15, June, 2032);
@@ -983,17 +1048,17 @@ BOOST_AUTO_TEST_CASE(testBusiness252AfterChangesToOtherCalendars)
         BOOST_CHECK_MESSAGE(asked == expected, when << ": Business252 asked about " << asked << " days, where "
                                                     << expected << " were due");
     };
-    check("first count", 882);
-    check("second count", 31);
+    check("first count", 912);
+    check("second count", 0);
     BespokeCalendar other("Business252 other");
     other.addWeekend(Sunday);
-    check("after building a bespoke calendar", 31);
+    check("after building a bespoke calendar", 0);
     NullCalendar another;
     another.addHoliday(Date(14, March, 2031));
-    check("after a holiday on another calendar", 31);
+    check("after a holiday on another calendar", 0);
     counting.takeFridaysOff();
-    check("after a change keys don't show", 882);
-    check("a count after that", 31);
+    check("after a change keys don't show", 912);
+    check("a count after that", 0);
 }
 
 // A calendar on another, with Wednesdays off too.  Its business days depend
