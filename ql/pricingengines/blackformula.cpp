@@ -460,6 +460,13 @@ namespace QuantLib
         K = K + displacement;
 
         const Real ey = F / K;
+        // Where F / K leaves the normal doubles, so do the approximation's terms: it was 0 or infinite there, or not a
+        // number, whatever the price (#675). A price of 0 is still the value of no variance.
+        if (!std::isnormal(ey))
+        {
+            QL_REQUIRE(marketValue == 0.0, "forward over strike (" << ey << ") is beyond a double's range");
+            return 0.0;
+        }
         const Real y = logForwardOverStrike(F, K, difference);
         const Real alpha = marketValue / (K * df);
         // The other option's value by put-call parity, on the same scale.
@@ -479,9 +486,18 @@ namespace QuantLib
         const Real B = 16.0 * (std::sinh(0.5 * y) * std::sinh((0.5 - c) * y) + std::cosh(c * y) * w);
         // (ey + 1)^2 - R^2 has as a factor how far the undiscounted price is from the most it can be.
         const Real toMost = ((type == Option::Call) ? F : K) - marketValue / df;
-        const Real C = std::max(0.0, 8.0 * w * toMost * (ey + 1.0 + alpha + other) / F);
+        // Its product can leave a double's range where C doesn't: from y of about 709.1 ey and other overflow added up,
+        // and on prices near the largest double so do the other factors. There it is taken over K, then over ey (#675).
+        Real C = 8.0 * w * toMost * (ey + 1.0 + alpha + other) / F;
+        if (!std::isfinite(C))
+            C = 8.0 * w * (toMost / K) * (1.0 + (1.0 + alpha + other) / ey);
+        C = std::max(0.0, C);
 
-        const Real D = std::sqrt(B * B + 4 * A * C);
+        // B^2 leaves a double's range from |y| of about 555.3, where B and D don't: D was infinite, and the
+        // approximation 0 or infinite (#675). There D is the hypotenuse of B and sqrt(4 A C) = 4 |sinh(c y)| sqrt(C).
+        const Real radicand = B * B + 4 * A * C;
+        const Real D =
+            std::isfinite(radicand) ? std::sqrt(radicand) : std::hypot(B, 4.0 * std::fabs(sinhA) * std::sqrt(C));
         const Real beta = 2 * C / (B + D);
         Real gamma;
         if (beta < 0.5)

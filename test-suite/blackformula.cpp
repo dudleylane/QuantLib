@@ -2476,8 +2476,9 @@ BOOST_AUTO_TEST_CASE(testImpliedStdDevOfPutsFarBelowTheirForward)
     // e^(c s) times that, and calls the other way round, worth what the put is, at c = d1 - s / 2 for d1 from 36 to 44
     // and s from 1.5 to 23, discount 0.97, priced by blackFormula() and taken back by both from their default guesses
     // at the default accuracy: within it of s, where the price fixes s to a tenth of it. LiRS returns its guess, RS's
-    // approximation, where that is 0: from |log(F / K)| of about 555.3 (#675), and below it where P / (K df) or RS's
-    // beta underflows (#709). So LiRS is checked only where the guess is above 0.
+    // approximation, where that is 0, as it is where P / (K df) or RS's beta underflows (#709), and from
+    // |log(F / K)| of about 604 its own iteration leaves out a term (#735). So LiRS is checked only below 600, and
+    // where the guess is above 0.
     const Real discount = 0.97, accuracy = 1.0e-6;
     for (Real limit : {1.0e-200, 1.0e-20, 1.0})
     {
@@ -2505,7 +2506,7 @@ BOOST_AUTO_TEST_CASE(testImpliedStdDevOfPutsFarBelowTheirForward)
                         BOOST_CHECK_NO_THROW(newton =
                                                  blackFormulaImpliedStdDev(type, strike, forward, price, discount));
                         BOOST_CHECK_LE(std::fabs(newton - s), accuracy);
-                        if (std::fabs(std::log(forward / strike)) < 555.0 &&
+                        if (std::fabs(std::log(forward / strike)) < 600.0 &&
                             blackFormulaImpliedStdDevApproximationRS(type, strike, forward, price, discount) > 0.0)
                         {
                             Real lirs = Null<Real>();
@@ -2764,6 +2765,159 @@ BOOST_AUTO_TEST_CASE(testImpliedStdDevAtTheValueWithoutVariance)
                         blackFormulaImpliedStdDevLiRS(type, strike, forward, above, discount, displacement), Error);
                 }
             }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testImpliedStdDevApproximationRSFarFromTheStrike)
+{
+    BOOST_TEST_MESSAGE("Testing the RS implied-standard-deviation approximation far from the strike...");
+
+    // #675: D = sqrt(B^2 + 4 A C) left a double's range from |y| of about 555.3, y = log(F / K), where B, about
+    // 4 exp(2 |y| / pi), doesn't, and the approximation was 0 or infinite there: LiRS, which takes it as its guess,
+    // answered 0 for options worth up to about half the most they can be worth, and refused others. Puts struck at 1
+    // on forwards of e^y and calls on e^-y, y from 300 to 709.7, and options on forwards near the largest double,
+    // each priced at 700 digits and rounded: the approximation against its formula at 700 digits on the same doubles,
+    // within 1.0e-12 relatively, and LiRS, up to y = 650, against the standard deviation where half an ulp of the
+    // price fixes it to 1e-9 of itself, within 1.0e-9. Where the price rounds to the most the option can be worth
+    // the formula is infinite, and LiRS refuses the price.
+    struct Case
+    {
+        Option::Type type;
+        Real strike, forward, price, stdDev, expected;
+        bool fixesStdDev;
+    };
+    const Real discount = 0.5;
+    const Option::Type call = Option::Call, put = Option::Put;
+    const Case cases[] = {
+        // the issue's rows: puts on e^y, calls on e^-y, at 0.8, 1 and 1.25 times sqrt(2 y)
+        {put, 1, 1.9424263952412558e+130, 6.890573999948571e-09, 19.595917942265427, 19.901219450936356, true},
+        {call, 1, 5.148200222412013e-131, 3.547405459908167e-139, 19.595917942265427, 19.901219450936356, true},
+        {put, 1, 1.9424263952412558e+130, 0.24187012979116695, 24.49489742783178, 24.454163447114272, true},
+        {call, 1, 5.148200222412013e-131, 1.2451958559857082e-131, 24.49489742783178, 24.454163447114272, true},
+        {put, 1, 1.9424263952412558e+130, 0.49999998908617715, 30.618621784789724, 30.06348634100956, true},
+        {call, 1, 5.148200222412013e-131, 2.5741000550194617e-131, 30.618621784789724, 30.063486341437237, true},
+        {put, 1, 5.221469689764144e+173, 3.8122556717148384e-11, 22.627416997969522, 23.01965202533962, true},
+        {call, 1, 1.9151695967140057e-174, 7.301116157368788e-185, 22.627416997969522, 23.01965202533962, true},
+        {put, 1, 5.221469689764144e+173, 0.24295641281473737, 28.284271247461902, 28.248974978213496, true},
+        {call, 1, 1.9151695967140057e-174, 4.6530273514948206e-175, 28.284271247461902, 28.248974978213496, true},
+        {put, 1, 5.221469689764144e+173, 0.49999999993981453, 35.35533905932738, 34.679043850484355, false},
+        {call, 1, 1.9151695967140057e-174, 9.575847982417374e-175, 35.35533905932738, 34.67904380664873, false},
+        {put, 1, 1.4035922178528375e+217, 2.1706014293378248e-13, 25.298221281347036, 25.766372611345446, true},
+        {call, 1, 7.124576406741286e-218, 1.5464615731899178e-230, 25.298221281347036, 25.766372611345446, true},
+        {put, 1, 1.4035922178528375e+217, 0.24369845769672163, 31.622776601683793, 31.591196118737976, true},
+        {call, 1, 7.124576406741286e-218, 1.7362482820653023e-218, 31.622776601683793, 31.591196118737976, true},
+        {put, 1, 1.4035922178528375e+217, 0.499999999999658, 39.52847075210474, 38.74423146256648, false},
+        {call, 1, 7.124576406741286e-218, 3.562288203368206e-218, 39.52847075210474, 38.74423560670272, false},
+        {put, 1, 7.277212331783397e+238, 1.650006930862872e-14, 26.532998322843202, 27.03602891629505, true},
+        {call, 1, 1.374152566130957e-239, 2.2673612581790803e-253, 26.532998322843202, 27.03602891629505, true},
+        {put, 1, 7.277212331783397e+238, 0.24399117151560853, 33.166247903554, 33.13613343700937, true},
+        {call, 1, 1.374152566130957e-239, 3.352810944514719e-240, 33.166247903554, 33.13613343700937, true},
+        {put, 1, 7.277212331783397e+238, 0.499999999999974, 41.4578098794425, 40.62348130546065, false},
+        {call, 1, 1.374152566130957e-239, 6.870762830654428e-240, 41.4578098794425, 40.62348853486457, false},
+        {put, 1, 7.980432343958154e+241, 1.1506711756795952e-14, 26.70131082924582, 27.209085272935482, true},
+        {call, 1, 1.2530649429752794e-242, 1.4418657111362495e-256, 26.70131082924582, 27.209085272935482, true},
+        {put, 1, 7.980432343958154e+241, 0.24402898043307655, 33.37663853655727, 33.34671344057619, true},
+        {call, 1, 1.2530649429752794e-242, 3.0578416045068865e-243, 33.37663853655727, 33.34671344057619, true},
+        {put, 1, 7.980432343958154e+241, 0.4999999999999819, 41.72079817069659, 40.87978139581521, false},
+        {call, 1, 1.2530649429752794e-242, 6.26532471487617e-243, 41.72079817069659, 40.87972445519292, false},
+        {put, 1, 1.315750855486709e+242, 1.1214280435259105e-14, 26.713292571302404, 27.221404622131804, true},
+        {call, 1, 7.600223065255696e-243, 8.523103282430194e-257, 26.713292571302404, 27.221404622131804, true},
+        {put, 1, 1.315750855486709e+242, 0.24403165383736228, 33.391615714128, 33.36170400830144, true},
+        {call, 1, 7.600223065255696e-243, 1.8546950041472143e-243, 33.391615714128, 33.36170400830144, true},
+        {put, 1, 1.315750855486709e+242, 0.49999999999998235, 41.73951964266, 40.897891526037455, false},
+        {call, 1, 7.600223065255696e-243, 3.800111532627714e-243, 41.73951964266, 40.89781202769483, false},
+        {put, 1, 2.1693064223828275e+242, 1.092928500061566e-14, 26.72526894158411, 27.233718435516927, true},
+        {call, 1, 4.6097683097327105e-243, 5.038147164387511e-257, 26.72526894158411, 27.233718435516927, true},
+        {put, 1, 2.1693064223828275e+242, 0.24403432365395997, 33.406586176980134, 33.37668784334962, true},
+        {call, 1, 4.6097683097327105e-243, 1.1249416916670803e-243, 33.406586176980134, 33.37668784334962, true},
+        {put, 1, 2.1693064223828275e+242, 0.4999999999999828, 41.75823272122517, 40.91608112268813, false},
+        {call, 1, 4.6097683097327105e-243, 2.304884154866276e-243, 41.75823272122517, 40.916045313708544, false},
+        {put, 1, 1.6029126850757262e+243, 9.859949888149487e-15, 26.773120849090418, 27.28291847954071, true},
+        {call, 1, 6.238642998528377e-244, 6.151270733554445e-258, 26.773120849090418, 27.28291847954071, true},
+        {put, 1, 1.6029126850757262e+243, 0.24404496720343496, 33.46640106136302, 33.436556037732394, true},
+        {call, 1, 6.238642998528377e-244, 1.522509425969797e-244, 33.46640106136302, 33.436556037732394, true},
+        {put, 1, 1.6029126850757262e+243, 0.49999999999998446, 41.83300132670378, 40.98874033597576, false},
+        {call, 1, 6.238642998528377e-244, 3.1193214992640915e-244, 41.83300132670378, 40.98882559080771, false},
+        {put, 1, 3.7730203009299397e+260, 1.2590615856859878e-15, 27.712812921102042, 28.249043923756922, true},
+        {call, 1, 2.6503965530043108e-261, 3.337012486722284e-276, 27.712812921102042, 28.249043923756922, true},
+        {put, 1, 3.7730203009299397e+260, 0.2442465507587028, 34.64101615137755, 34.6121808253797, true},
+        {call, 1, 2.6503965530043108e-261, 6.473502162140583e-262, 34.64101615137755, 34.6121808253797, true},
+        {put, 1, 3.7730203009299397e+260, 0.499999999999998, 43.30127018922194, 42.41787275073065, false},
+        {call, 1, 2.6503965530043108e-261, 1.3251982765021502e-261, 43.30127018922194, 42.420585180107445, false},
+        {put, 1, 1.956199921370272e+282, 9.6384602397588e-17, 28.844410203711917, 29.412371955616585, true},
+        {call, 1, 5.111951948651156e-283, 4.927134560463169e-299, 28.844410203711917, 29.412371955616585, true},
+        {put, 1, 1.956199921370272e+282, 0.24447191182789008, 36.05551275463989, 36.027806295357145, true},
+        {call, 1, 5.111951948651156e-283, 1.2497286660590562e-283, 36.05551275463989, 36.027806295357145, true},
+        {put, 1, 1.956199921370272e+282, 0.49999999999999983, 45.069390943299865, 44.12909434180325, false},
+        {call, 1, 5.111951948651156e-283, 2.555975974325577e-283, 45.069390943299865, 44.11423493230401, false},
+        {put, 1, 1.0142320547350045e+304, 7.398897192671705e-18, 29.933259094191534, 30.531651927538118, false},
+        {put, 1, 1.0142320547350045e+304, 0.2446727093253536, 37.416573867739416, 37.38987329394509, false},
+        {call, 1, 9.85967654375977e-305, 2.412393773033341e-305, 37.416573867739416, 37.38987329394509, false},
+        {put, 1, 1.0142320547350045e+304, 0.5, 46.77071733467427, Null<Real>(), false},
+        {call, 1, 9.85967654375977e-305, 4.929838271879885e-305, 46.77071733467427, Null<Real>(), false},
+        // puts from y = 705 to 709.7 at 0.8 and 1 times sqrt(2 y), and calls at -705 at 1 and 1.05 times it
+        {put, 1, 1.505253833063194e+306, 5.724563603101385e-18, 30.039973368829738, 30.64134344584985, false},
+        {put, 1, 1.505253833063194e+306, 0.24469160724491573, 37.54996671103717, 37.523360808364174, false},
+        {put, 1, 3.023383144276055e+307, 4.907864147218958e-18, 30.103820355562846, 30.70697127515091, false},
+        {put, 1, 3.023383144276055e+307, 0.2447028499160402, 37.62977544445356, 37.60322586336022, false},
+        {put, 1, 4.984716099444166e+307, 4.783560224374762e-18, 30.11444835954994, 30.717895687403203, false},
+        {put, 1, 4.984716099444166e+307, 0.24470471675867816, 37.64306044943742, 37.616520220544636, false},
+        {put, 1, 8.218407461554972e+307, 4.662405695179304e-18, 30.12507261402037, 30.728816236518007, false},
+        {put, 1, 8.218407461554972e+307, 0.2447065816289436, 37.656340767525464, 37.62980988095712, false},
+        {put, 1, 1.3549863193146328e+308, 4.544320736902058e-18, 30.13569312293978, 30.73973292658438, false},
+        {put, 1, 1.3549863193146328e+308, 0.24470844453030344, 37.66961640367472, 37.64309484957208, false},
+        {put, 1, 1.6549840276802644e+308, 4.497928739690971e-18, 30.139940278640236, 30.744098522991955, false},
+        {put, 1, 1.6549840276802644e+308, 0.2447091891403306, 37.67492534830029, 37.64840752442737, false},
+        {call, 1, 6.643397797997952e-307, 1.6255836847594527e-307, 37.54996671103717, 37.523360808364174, false},
+        {call, 1, 6.643397797997952e-307, 3.204131852486489e-307, 39.427465046589035, 39.36003201358994, false},
+        // options on 1.7e308 struck at 1e308, where C's product leaves a double's range
+        {put, 1e+308, 1.7e+308, 2.3651870514645665e+306, 0.5, 0.4877539906511332, true},
+        {call, 1e+308, 1.7e+308, 3.7365187051464564e+307, 0.5, 0.48775399065113323, true},
+        {put, 1e+308, 1.7e+308, 1.1523755027870328e+307, 1.0, 0.9919840826832204, true},
+        {call, 1e+308, 1.7e+308, 4.652375502787032e+307, 1.0, 0.9919840826832201, true},
+        {put, 1e+308, 1.7e+308, 2.969198271533031e+307, 2.0, 1.9827683817161952, true},
+        {call, 1e+308, 1.7e+308, 6.46919827153303e+307, 2.0, 1.9827683817161947, true},
+    };
+    for (const Case& c : cases)
+    {
+        BOOST_TEST_CONTEXT(c.type << " struck at " << c.strike << " on a forward of " << c.forward << ", price "
+                                  << c.price << ", stdDev " << c.stdDev)
+        {
+            if (c.expected != Null<Real>())
+            {
+                const Real approx =
+                    blackFormulaImpliedStdDevApproximationRS(c.type, c.strike, c.forward, c.price, discount);
+                BOOST_CHECK_SMALL(approx / c.expected - 1.0, 1.0e-12);
+            }
+            if (c.fixesStdDev)
+            {
+                Real stdDev = Null<Real>();
+                BOOST_CHECK_NO_THROW(stdDev =
+                                         blackFormulaImpliedStdDevLiRS(c.type, c.strike, c.forward, c.price, discount));
+                BOOST_CHECK_SMALL(stdDev / c.stdDev - 1.0, 1.0e-9);
+            }
+            else if (c.expected == Null<Real>())
+            {
+                BOOST_CHECK_THROW(blackFormulaImpliedStdDevLiRS(c.type, c.strike, c.forward, c.price, discount), Error);
+            }
+        }
+    }
+
+    // Where F / K leaves the normal doubles, so do the approximation's terms: it was 0 or infinite there whatever the
+    // price, or not a number. Both refuse a price above 0, here one that a standard deviation of 35 gives an option at
+    // F / K of 1e320, and a price of 0 is the value of no variance.
+    const Real price = 8.6094828064501e-25;
+    for (auto [type, strike, forward] :
+         {std::tuple{Option::Put, 1.0e-20, 1.0e300}, std::tuple{Option::Call, 1.0e300, 1.0e-30},
+          std::tuple{Option::Call, 1.0e300, 1.0e-20}})
+    {
+        BOOST_TEST_CONTEXT(type << " struck at " << strike << " on a forward of " << forward)
+        {
+            BOOST_CHECK_THROW(blackFormulaImpliedStdDevApproximationRS(type, strike, forward, price, discount), Error);
+            BOOST_CHECK_THROW(blackFormulaImpliedStdDevLiRS(type, strike, forward, price, discount), Error);
+            BOOST_CHECK_EQUAL(blackFormulaImpliedStdDevApproximationRS(type, strike, forward, 0.0, discount), 0.0);
+            BOOST_CHECK_EQUAL(blackFormulaImpliedStdDevLiRS(type, strike, forward, 0.0, discount), 0.0);
         }
     }
 }
