@@ -680,8 +680,8 @@ namespace QuantLib
         QL_REQUIRE(blackPrice >= 0.0, "option price (" << blackPrice << ") must be non-negative");
         // check the price of the "other" option implied by put-call paity
         Real otherOptionPrice = blackPrice - Integer(optionType) * (forward - strike) * discount;
-        if (otherOptionPrice < 0.0 &&
-            otherOptionPrice >= -discount * roundingOfIntrinsicValue(strike + displacement, forward + displacement))
+        const Real rounding = discount * roundingOfIntrinsicValue(strike + displacement, forward + displacement);
+        if (otherOptionPrice < 0.0 && otherOptionPrice >= -rounding)
             otherOptionPrice = 0.0;
         QL_REQUIRE(otherOptionPrice >= 0.0, "negative "
                                                 << Option::Type(-1 * optionType) << " price (" << otherOptionPrice
@@ -692,14 +692,11 @@ namespace QuantLib
         // solve for the out-of-the-money option which has
         // greater vega/price ratio, i.e.
         // it is numerically more robust for implied vol calculations
-        if (optionType == Option::Put && strike > forward)
+        const bool inTheMoney =
+            (optionType == Option::Put && strike > forward) || (optionType == Option::Call && strike < forward);
+        if (inTheMoney)
         {
-            optionType = Option::Call;
-            blackPrice = otherOptionPrice;
-        }
-        if (optionType == Option::Call && strike < forward)
-        {
-            optionType = Option::Put;
+            optionType = Option::Type(-Integer(optionType));
             blackPrice = otherOptionPrice;
         }
 
@@ -714,6 +711,12 @@ namespace QuantLib
         NewtonSafe solver;
         solver.setMaxEvaluations(maxIterations);
         Real minSdtDev = 0.0, maxStdDev = 24.0; // 24 = 300% * sqrt(60)
+        // In the money, a price within its rounding of the value at a standard deviation of 0 can lie on either side of
+        // it. Below it 0 is the answer. Above it parity leaves the other option that rounding for a price, which far
+        // enough in the money is more than that option can be worth, and the solver found no root (#677): there 0 is
+        // the answer too.
+        if (inTheMoney && blackPrice > 0.0 && blackPrice <= rounding && f(maxStdDev) < 0.0)
+            return 0.0;
         // The solver's steps don't shrink below an ulp of the root, so at an accuracy of less than a few of its ulps
         // it can run out of evaluations: from a root of about 1 up, below an ulp of it (#672). The first solve takes
         // at least 16 QL_EPSILON times the bracket's end, 16 ulps of any root in it or more; an accuracy that isn't
@@ -866,14 +869,29 @@ namespace QuantLib
                    "option price (" << blackPrice << ") is below its intrinsic value");
         if (timeValue <= 0.0)
             return 0.0;
+        // In the money, a time value within the price's rounding can also be more than the option's can be, far enough
+        // from the forward: 0 is the answer there too (#677).
+        const bool inTheMoney = Integer(optionType) * (forwardBefore - strikeBefore) > 0.0;
+        const Real mostTimeValue = std::min(forward, strike);
+        if (inTheMoney && timeValue >= mostTimeValue && timeValue <= roundingOfIntrinsicValue(strike, forward))
+            return 0.0;
 
         if (guess == Null<Real>())
         {
             // On the forward and the strike before the displacement where it's one the approximation takes (#651).
-            guess = displacement >= 0.0 ?
-                        blackFormulaImpliedStdDevApproximationRS(optionType, strikeBefore, forwardBefore, blackPrice,
-                                                                 discount, displacement) :
-                        blackFormulaImpliedStdDevApproximationRS(optionType, strike, forward, blackPrice, discount);
+            const auto approximation = [&](Option::Type type, Real price)
+            {
+                return displacement >= 0.0 ?
+                           blackFormulaImpliedStdDevApproximationRS(type, strikeBefore, forwardBefore, price, discount,
+                                                                    displacement) :
+                           blackFormulaImpliedStdDevApproximationRS(type, strike, forward, price, discount);
+            };
+            guess = approximation(optionType, blackPrice);
+            // In the money the price can round to the most the option can be worth, where the approximation is infinite
+            // and the iteration ran out, while its time value is still less than the other option's most: it takes the
+            // approximation for the other option there (#677).
+            if (std::isinf(guess) && inTheMoney && timeValue < mostTimeValue)
+                guess = approximation(Option::Type(-Integer(optionType)), timeValue * discount);
             // Too low to tell from no variance, and the iteration can't start from it.
             if (guess == 0.0)
                 return 0.0;
