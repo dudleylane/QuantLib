@@ -122,7 +122,7 @@ namespace QuantLib
         Size n_ = 0;
         Brent firstSolver_;
         FiniteDifferenceNewtonSafe solver_;
-        mutable bool initialized_ = false, validCurve_ = false, loopRequired_;
+        mutable bool validCurve_ = false, loopRequired_;
         mutable Size firstAliveHelper_ = 0, alive_ = 0;
         // each pass's bounds and attempts at each pillar, and the data before it where the bootstrap
         // loops, kept from one rebuild to the next so that a rebuild reuses their storage (#90)
@@ -229,7 +229,6 @@ namespace QuantLib
             ts_->data_ = std::vector<Real>(alive_ + 1, Traits::initialValue(ts_));
             validCurve_ = false;
         }
-        initialized_ = true;
     }
 
     template <class Curve>
@@ -239,13 +238,9 @@ namespace QuantLib
         for (const auto& helper : ts_->instruments_)
             helper->refreshDates();
 
-        // we might have to call initialize even if the curve is initialized
-        // and not moving, just because helpers might be date relative and change
-        // with evaluation date change.
-        // anyway it makes little sense to use date relative helpers with a
-        // non-moving curve if the evaluation date changes
-        if (!initialized_ || ts_->moving_)
-            initialize();
+        // Each time, and not only where the curve's reference date moves: the helpers of a curve from a fixed date can
+        // still follow the evaluation date, and its nodes stayed where they had been (#800).
+        initialize();
 
         // setup helpers
         for (Size j = firstAliveHelper_; j < n_; ++j)
@@ -358,7 +353,7 @@ namespace QuantLib
                         // inside multiple nested for loops, we need
                         // to re-initialize...), so we invalidate the
                         // curve, make a recursive call and then exit.
-                        validCurve_ = initialized_ = false;
+                        validCurve_ = false;
                         calculate();
                         return;
                     }

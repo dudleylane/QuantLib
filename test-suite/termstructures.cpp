@@ -679,11 +679,10 @@ BOOST_AUTO_TEST_CASE(testLazyObjectWithFixedReferenceDate)
 
     std::vector<ext::shared_ptr<RateHelper>> instruments = relativeDateInstruments(calendar, settlementDays);
 
-    // Fixed reference date, so TermStructure::moving_ is false while the helpers above remain date-relative.
-    // IterativeBootstrap::calculate() re-runs initialize() only when !initialized_ || ts_->moving_, so after the
-    // evaluation date moves, the first solve still uses the old pillars and fails: the 30Y swap now ends past
-    // them.  A failed solve on top of a previous valid curve makes the bootstrap discard that state, re-initialise
-    // and try again, and the pillars then move to the helpers' new dates.  The reference date stays put.
+    // Fixed reference date, so TermStructure::moving_ is false while the helpers above remain date-relative.  The
+    // pillars move to the helpers' new dates, and the reference date stays put.  Until #800 they did so because the
+    // first solve after the move failed on the old pillars, as the 30Y swap then ended past them, and the bootstrap's
+    // second attempt took them again.
     //
     // This is the Python test recovered in #23, as upstream's bindings still run it.  Until #34 the fork's stale
     // maxTime() cache made the retry fail too, and this case asserted that recalculate() threw.
@@ -1154,6 +1153,113 @@ BOOST_AUTO_TEST_CASE(testLatticeEngineOnACurveWhoseDateMoves)
                 BOOST_CHECK_SMALL(swap->NPV() - makeSwap(*slots, 24, 25)->NPV(), 1e-4);
             }
     }
+}
+
+BOOST_AUTO_TEST_CASE(testCurveFromAFixedDateFollowsItsHelpers)
+{
+    BOOST_TEST_MESSAGE("Testing piecewise curves from a fixed date on helpers that follow the evaluation date...");
+
+    // Unless its reference date moves too, a curve took its pillars again only where the first solve failed, as it does
+    // where the last helper ends past the last node.  The five-year swap below ends on the same Monday a day on, and a
+    // curve that extrapolates doesn't fail, so the nodes stayed where they were; and the global bootstrap threw (#800).
+    const Date today(10, December, 2026), start(14, December, 2026);
+    const auto swap =
+        [](Integer years, const ext::shared_ptr<SimpleQuote>& quote, Pillar::Choice pillar = Pillar::LastRelevantDate)
+    {
+        return ext::make_shared<SwapRateHelper>(Handle<Quote>(quote), years * Years, TARGET(), Annual, Unadjusted,
+                                                Thirty360(Thirty360::BondBasis), ext::make_shared<Euribor6M>(),
+                                                Handle<Quote>(), 0 * Days, Handle<YieldTermStructure>(),
+                                                Null<Natural>(), pillar, Date(1, December, 2031));
+    };
+    const auto helpers = [&](const ext::shared_ptr<SimpleQuote>& lastQuote = ext::make_shared<SimpleQuote>(0.041),
+                             Pillar::Choice lastPillar = Pillar::LastRelevantDate)
+    {
+        RateHelpers result;
+        for (const Integer months : {3, 6, 12})
+            result.push_back(ext::make_shared<DepositRateHelper>(0.03 + 0.0005 * months, months * Months, 2, TARGET(),
+                                                                 Following, false, Actual360()));
+        result.push_back(swap(2, ext::make_shared<SimpleQuote>(0.038)));
+        result.push_back(swap(3, ext::make_shared<SimpleQuote>(0.039)));
+        result.push_back(swap(5, lastQuote, lastPillar));
+        return result;
+    };
+    const auto checkNodes = [](const auto& curve, const auto& expectedCurve, Real tolerance)
+    {
+        std::vector<std::pair<Date, Real>> nodes;
+        BOOST_CHECK_NO_THROW(nodes = curve.nodes());
+        const auto expected = expectedCurve.nodes();
+        BOOST_CHECK_EQUAL(nodes.size(), expected.size());
+        if (nodes.size() != expected.size())
+            return;
+        for (Size i = 0; i < nodes.size(); ++i)
+        {
+            BOOST_CHECK_EQUAL(nodes[i].first, expected[i].first);
+            BOOST_CHECK_SMALL(nodes[i].second / expected[i].second - 1.0, tolerance);
+        }
+        BOOST_CHECK_EQUAL(curve.maxDate(), expectedCurve.maxDate());
+    };
+    const auto check = [&](const std::string& name, const auto& make, Real tolerance)
+    {
+        for (const bool extrapolates : {true, false})
+            for (const Integer days : {1, 7})
+                BOOST_TEST_CONTEXT(name << (extrapolates ? ", extrapolating, " : ", ") << days << " days on")
+                {
+                    Settings::instance().evaluationDate() = today;
+                    const auto curve = make();
+                    curve->enableExtrapolation(extrapolates);
+                    curve->nodes();
+
+                    Settings::instance().evaluationDate() = today + days;
+                    checkNodes(*curve, *make(), tolerance);
+                }
+    };
+
+    typedef PiecewiseYieldCurve<Discount, LogLinear> Curve;
+    check("iterative bootstrap", [&]() { return ext::make_shared<Curve>(start, helpers(), Actual360()); }, 1e-10);
+    // the last node stays, or the only one, and the curve's last date moves
+    check(
+        "iterative bootstrap, the last pillar on a given date",
+        [&]()
+        {
+            return ext::make_shared<Curve>(start, helpers(ext::make_shared<SimpleQuote>(0.041), Pillar::CustomDate),
+                                           Actual360());
+        },
+        1e-10);
+    check(
+        "iterative bootstrap, one swap with its pillar on a given date",
+        [&]()
+        {
+            const RateHelpers one{swap(5, ext::make_shared<SimpleQuote>(0.041), Pillar::CustomDate)};
+            return ext::make_shared<Curve>(start, one, Actual360());
+        },
+        1e-10);
+    typedef PiecewiseYieldCurve<ForwardRate, ConvexMonotone, LocalBootstrap> LocalCurve;
+    check("local bootstrap", [&]() { return ext::make_shared<LocalCurve>(start, helpers(), Actual360()); }, 1e-9);
+
+    // a curve that couldn't meet a quote when the date moved kept its pillars, and threw with the quote put right too
+    BOOST_TEST_CONTEXT("a quote put right after the date moved")
+    {
+        const auto quote = ext::make_shared<SimpleQuote>(0.041);
+        Settings::instance().evaluationDate() = today;
+        const Curve curve(start, helpers(quote), Actual360());
+        curve.nodes();
+        quote->setValue(10.0);
+        BOOST_CHECK_THROW(curve.nodes(), Error);
+        Settings::instance().evaluationDate() = today + 7;
+        BOOST_CHECK_THROW(curve.nodes(), Error);
+        quote->setValue(0.041);
+        checkNodes(curve, Curve(start, helpers(), Actual360()), 1e-10);
+    }
+
+    typedef PiecewiseYieldCurve<SimpleZeroYield, Linear, GlobalBootstrap> GlobalCurve;
+    check(
+        "global bootstrap",
+        [&]()
+        {
+            return ext::make_shared<GlobalCurve>(start, helpers(), Actual360(), Linear(),
+                                                 GlobalCurve::bootstrap_type(1e-12));
+        },
+        1e-9);
 }
 
 BOOST_AUTO_TEST_CASE(testForwardRateRefusalNamesBothTimes)
