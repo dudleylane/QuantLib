@@ -366,6 +366,7 @@ no longer checks them, and no CI job builds any of them.
 | #777 | `ql/termstructures/volatility/equityfx/blackvolsurfacedelta.{hpp,cpp}` | `BlackVolatilitySurfaceDelta` has a volatility on its reference date, the one at the spot, and a variance of 0, where both were NaN: most engines refused every option on such a surface, and Levy's Asian engine priced NaN |
 | #782 | `ql/time/daycounters/{actualactual,simpledaycounter}.cpp` | No date counts less than the day before on Actual/Actual (ISMA) without reference periods and on Simple, where some counted one rounding less: a volatility on the first priced NaN by Monte Carlo, and the finite-difference engines refused it |
 | #677 | `ql/pricingengines/blackformula.cpp` | `blackFormulaImpliedStdDev` and `blackFormulaImpliedStdDevLiRS` answer 0, or a standard deviation that prices the option as closely, for a price within its rounding above the option's value without variance, where from about e^35 in the money they refused some; below that value they answered 0 already |
+| #675 | `ql/pricingengines/blackformula.cpp` | `blackFormulaImpliedStdDevApproximationRS` stays finite where its terms leave a double's range, from \|log(F / K)\| of about 555.3, where it returned 0 or infinity and `blackFormulaImpliedStdDevLiRS` answered 0 for options worth up to about half the most they can be; where F / K isn't a normal double both refuse a price above 0 |
 
 ### New in this fork
 
