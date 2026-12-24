@@ -34,9 +34,10 @@ namespace QuantLib
 {
 
     //! Business/252 day count convention
-    /*! A count across months adds up figures for the whole months and
-        years in it, kept per thread for at most eight calendars at a
-        time.  Calendars known to have the same business days share
+    /*! A count goes by figures for the months and years it touches, for
+        which the calendar is asked about each of their days once.  They
+        are kept per thread for at most eight calendars at a time.
+        Calendars known to have the same business days share
         figures: copies of a calendar, a market's calendars built alike,
         which for most markets share an implementation, and joint, null
         and bespoke calendars built alike (the same calendars joined by

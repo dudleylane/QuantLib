@@ -18,10 +18,12 @@
  FOR A PARTICULAR PURPOSE.  See the license for more details.
 */
 
+#include <ql/errors.hpp>
 #include <ql/time/daycounters/business252.hpp>
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstdint>
-#include <map>
 #include <vector>
 
 namespace QuantLib
@@ -30,17 +32,26 @@ namespace QuantLib
     namespace
     {
 
-        typedef std::map<Year, std::map<Month, Date::serial_type>> Cache;
-        typedef std::map<Year, Date::serial_type> OuterCache;
+        // The business days of a calendar year.  A month's are a mask of its
+        // days, the 1st in the lowest place, so that a part of a month is
+        // counted without asking the calendar about each of its days again
+        // (#803).
+        struct YearFigures
+        {
+            // 0 until the calendar is asked
+            std::array<std::uint32_t, 12> months = {};
+            // the number in the whole year, -1 until it's needed
+            Date::serial_type total = -1;
+        };
 
-        // The business days in whole months and in whole years of calendars
-        // with a given key (detail::appendBusinessDaysKey).  Calendars with
-        // the same key share them, such as joint calendars built alike for
-        // each instrument (#226); others don't, even under the same name
-        // (#122).  The key is the one the calendar kept had when the entry
-        // was made, and the copy keeps its implementation, and the ones in
-        // the key, alive, so that no other calendar can be given their
-        // addresses while the figures are kept.
+        // The business days, year by year, of calendars with a given key
+        // (detail::appendBusinessDaysKey).  Calendars with the same key share
+        // them, such as joint calendars built alike for each instrument
+        // (#226); others don't, even under the same name (#122).  The key is
+        // the one the calendar kept had when the entry was made, and the copy
+        // keeps its implementation, and the ones in the key, alive, so that no
+        // other calendar can be given their addresses while the figures are
+        // kept.
         struct CalendarFigures
         {
             const void* implementation; // the calendar kept's
@@ -49,8 +60,9 @@ namespace QuantLib
             // detail::calendarChangeCount() when the calendar kept was last
             // found to have the key; only a lookup of that calendar sets it.
             unsigned long long checked;
-            Cache monthly;
-            OuterCache yearly;
+            // one year after another, from the first
+            Year firstYear;
+            std::vector<YearFigures> years;
         };
 
         // A calendar's added holidays are kept in its implementation, and
@@ -99,7 +111,7 @@ namespace QuantLib
                     if (calendarFigures_.size() == maxCalendarFigures)
                         calendarFigures_.pop_back();
                     calendarFigures_.insert(calendarFigures_.begin(),
-                                            CalendarFigures{implementation, calendar, std::move(key), changes, {}, {}});
+                                            CalendarFigures{implementation, calendar, std::move(key), changes, 0, {}});
                     return calendarFigures_.front();
                 }
                 // Figures are those of their key, whoever has it now; but
@@ -113,41 +125,44 @@ namespace QuantLib
             return calendarFigures_.front();
         }
 
-        bool sameYear(const Date& d1, const Date& d2)
+        // the figures of the years from the first to the last, the first's first
+        YearFigures* yearFigures(CalendarFigures& figures, Year first, Year last)
         {
-            return d1.year() == d2.year();
-        }
-
-        bool sameMonth(const Date& d1, const Date& d2)
-        {
-            return d1.year() == d2.year() && d1.month() == d2.month();
-        }
-
-        Date::serial_type businessDays(Cache& cache, const Calendar& calendar, Month month, Year year)
-        {
-            if (cache[year][month] == 0)
+            std::vector<YearFigures>& years = figures.years;
+            if (years.empty())
+                figures.firstYear = first;
+            if (first < figures.firstYear)
             {
-                // calculate and store.
-                Date d1 = Date(1, month, year);
-                Date d2 = d1 + 1 * Months;
-                cache[year][month] = calendar.businessDaysBetween(d1, d2);
+                years.insert(years.begin(), figures.firstYear - first, YearFigures());
+                figures.firstYear = first;
             }
-            return cache[year][month];
+            if (static_cast<std::size_t>(last - figures.firstYear) >= years.size())
+                years.resize(last - figures.firstYear + 1);
+            return years.data() + (first - figures.firstYear);
         }
 
-        Date::serial_type businessDays(OuterCache& outerCache, Cache& cache, const Calendar& calendar, Year year)
+        // asks the calendar about each day of a month
+        std::uint32_t daysAsked(const Calendar& calendar, Integer month, Year year)
         {
-            if (outerCache[year] == 0)
+            const Date first(1, Month(month), year);
+            const Day length = Date::endOfMonth(first).dayOfMonth();
+            std::uint32_t days = 0;
+            for (Day i = 0; i < length; ++i)
             {
-                // calculate and store.
-                Date::serial_type total = 0;
-                for (Integer i = 1; i <= 12; ++i)
-                {
-                    total += businessDays(cache, calendar, Month(i), year);
-                }
-                outerCache[year] = total;
+                if (calendar.isBusinessDay(first + i))
+                    days |= std::uint32_t(1) << i;
             }
-            return outerCache[year];
+            return days;
+        }
+
+        // the number of business days among the first ones of a month
+        Date::serial_type
+        businessDays(YearFigures& figures, const Calendar& calendar, Integer month, Year year, Day firstOnes = 31)
+        {
+            std::uint32_t& days = figures.months[month - 1];
+            if (days == 0)
+                days = daysAsked(calendar, month, year);
+            return std::popcount(days & ((std::uint32_t(1) << firstOnes) - 1));
         }
 
     }
@@ -161,67 +176,47 @@ namespace QuantLib
 
     Date::serial_type Business252::Impl::dayCount(const Date& d1, const Date& d2) const
     {
-        if (sameMonth(d1, d2) || d1 >= d2)
+        if (d1 == d2)
+            return 0;
+        QL_REQUIRE(d1 != Date() && d2 != Date(), "null date");
+
+        // As in Calendar::businessDaysBetween, d1 counts and d2 doesn't, and
+        // from a later date to an earlier one the number is negative.
+        const bool forwards = d1 < d2;
+        const Date &from = forwards ? d1 : d2, &to = forwards ? d2 : d1;
+        const Year firstYear = from.year(), lastYear = to.year(), years = lastYear - firstYear;
+        const Integer firstMonth = from.month(), lastMonth = to.month();
+        YearFigures* const figures = yearFigures(figuresFor(calendar_), firstYear, lastYear);
+
+        // the whole months from the first date's to before the last one's...
+        Date::serial_type total = 0;
+        for (Integer m = firstMonth; m < (years == 0 ? lastMonth : 13); ++m)
+            total += businessDays(figures[0], calendar_, m, firstYear);
+        for (Year i = 1; i < years; ++i)
         {
-            // we treat the case of d1 > d2 here, since we'd need a
-            // second cache to get it right (our cached figures are
-            // for first included, last excluded and might have to be
-            // changed going the other way.)
-            return calendar_.businessDaysBetween(d1, d2);
+            if (figures[i].total < 0)
+            {
+                Date::serial_type wholeYear = 0;
+                for (Integer m = 1; m <= 12; ++m)
+                    wholeYear += businessDays(figures[i], calendar_, m, firstYear + i);
+                figures[i].total = wholeYear;
+            }
+            total += figures[i].total;
         }
-        else if (sameYear(d1, d2))
-        {
-            Cache& cache = figuresFor(calendar_).monthly;
-            Date::serial_type total = 0;
-            Date d;
-            // first, we get to the beginning of next month.
-            d = Date(1, d1.month(), d1.year()) + 1 * Months;
-            total += calendar_.businessDaysBetween(d1, d);
-            // then, we add any whole months (whose figures might be
-            // cached already) in the middle of our period.
-            while (!sameMonth(d, d2))
-            {
-                total += businessDays(cache, calendar_, d.month(), d.year());
-                d += 1 * Months;
-            }
-            // finally, we get to the end of the period.
-            total += calendar_.businessDaysBetween(d, d2);
-            return total;
-        }
-        else
-        {
-            CalendarFigures& figures = figuresFor(calendar_);
-            Cache& cache = figures.monthly;
-            OuterCache& outerCache = figures.yearly;
-            Date::serial_type total = 0;
-            Date d;
-            // first, we get to the beginning of next year.
-            // The first bit gets us to the end of this month...
-            d = Date(1, d1.month(), d1.year()) + 1 * Months;
-            total += calendar_.businessDaysBetween(d1, d);
-            // ...then we add any remaining months, possibly cached
-            for (Integer m = Integer(d1.month()) + 1; m <= 12; ++m)
-            {
-                total += businessDays(cache, calendar_, Month(m), d.year());
-            }
-            // then, we add any whole year in the middle of our period.
-            d = Date(1, January, d1.year() + 1);
-            while (!sameYear(d, d2))
-            {
-                total += businessDays(outerCache, cache, calendar_, d.year());
-                d += 1 * Years;
-            }
-            // finally, we get to the end of the period.
-            // First, we add whole months...
-            for (Integer m = 1; m < Integer(d2.month()); ++m)
-            {
-                total += businessDays(cache, calendar_, Month(m), d2.year());
-            }
-            // ...then the last bit.
-            d = Date(1, d2.month(), d2.year());
-            total += calendar_.businessDaysBetween(d, d2);
-            return total;
-        }
+        for (Integer m = 1; years > 0 && m < lastMonth; ++m)
+            total += businessDays(figures[years], calendar_, m, lastYear);
+        // ...and the days before each date in its own month, or up to it
+        // backwards.
+        const Day before = forwards ? 1 : 0;
+        total += businessDays(figures[years], calendar_, lastMonth, lastYear, to.dayOfMonth() - before) -
+                 businessDays(figures[0], calendar_, firstMonth, firstYear, from.dayOfMonth() - before);
+#ifdef QL_HIGH_RESOLUTION_DATE
+        // The calendar goes from day to day at the first date's time, and so
+        // on to the last date where that is later in its day.
+        if (to.fractionOfDay() > from.fractionOfDay() && calendar_.isBusinessDay(to))
+            ++total;
+#endif
+        return forwards ? total : -total;
     }
 
     Time Business252::Impl::yearFraction(const Date& d1, const Date& d2, const Date&, const Date&) const
