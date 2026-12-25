@@ -31,8 +31,8 @@ carry AGPL-3.0+ file-level copyright notices.
 ## Toolchain floor raised
 
 - **GCC ≥ 15.2.1**, **C++ ≥ 23**, **Boost ≥ 1.83.0**, enforced in
-  `CMakeLists.txt` and `acinclude.m4`. Upstream still compiles on GCC
-  9 / C++17 / Boost 1.58.
+  `CMakeLists.txt` and `acinclude.m4`. Upstream still accepts C++17 and
+  Boost 1.58, and its CI builds with GCC 8.3 at the oldest.
 - The autotools build has checked the GCC version since 2026-10-16
   ([#29](https://github.com/dudleylane/QuantLib/pull/29), `f9bb2ed25`), through
   `QL_CHECK_GCC_VERSION`. Until then `acinclude.m4` checked only for

@@ -53,8 +53,9 @@ Enforced at configure time in `CMakeLists.txt` and `acinclude.m4`:
 - **C++ ≥ 23**
 - **Boost ≥ 1.83.0**
 
-Upstream still accepts GCC 9+, C++17, and Boost 1.58. This fork will
-refuse to configure on an older toolchain.
+Upstream still accepts C++17 and Boost 1.58, and its CI builds with GCC
+8.3 at the oldest. This fork will refuse to configure on an older
+toolchain.
 
 ### Supported platform
 
