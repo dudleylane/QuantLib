@@ -34,7 +34,9 @@ namespace QuantLib
 
     bool PathMultiAssetOption::isExpired() const
     {
-        return detail::hasOccurred(fixingDates().back());
+        const std::vector<Date> dates = fixingDates();
+        QL_REQUIRE(!dates.empty(), "no dates given");
+        return detail::hasOccurred(dates.back());
     }
 
     void PathMultiAssetOption::setupExpired() const
