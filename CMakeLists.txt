@@ -200,7 +200,9 @@ if (QL_ENABLE_AAD)
         include(FetchContent)
         FetchContent_Declare(codipack
             GIT_REPOSITORY https://github.com/SciCompKL/CoDiPack.git
-            GIT_TAG        v3.1.0)
+            # v3.1.0, by its commit: CI's non-default job reads this line
+            # and builds against what it names, and a tag can be moved.
+            GIT_TAG        0da8b199419150f9c5666a2a94ccf07a35e06f68)
         FetchContent_MakeAvailable(codipack)
         set(CODIPACK_INCLUDE_DIR "${codipack_SOURCE_DIR}/include"
             CACHE PATH "CoDi-Pack include directory" FORCE)

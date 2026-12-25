@@ -50,8 +50,9 @@ concurrency:
 # hashed the runner's path and the release build reused only what its own runner had compiled.
 # ccache now rewrites the paths under the workspace relative to the compile's directory, in its
 # hash and on the compiler's line, so dependency files and __FILE__ hold relative paths too.  The
-# autotools jobs compile with relative paths and already share across runners, so their first
-# steps leave it out; a CMake job added later wants it.
+# non-default job sets it too, since #50: its compile lines have CoDiPack's absolute path in the
+# workspace.  The other autotools jobs compile with relative paths and already share across
+# runners, so their first steps leave it out; a CMake job added later wants it.
 #
 # Time limits: each job's is about twice the longest successful run, from 2026-11-11 (four
 # runners) to 11-21, of the jobs it replaces.  GitHub's clock starts when a runner picks the job
@@ -173,11 +174,12 @@ jobs:
   # the std-classes flips (std::shared_ptr, boost::any, boost::optional) and OpenMP, which it built
   # as separate variants.  With the release job's defaults, both sides of each of these switches
   # are built and tested, and --enable-tracing, --enable-extra-safety-checks, --enable-error-lines
-  # and --enable-error-functions are built nowhere else.  Left out: --disable-json-marketdata,
-  # which the Benchmark workflow builds by hand; --enable-std-classes (all three std flips at
-  # once), --enable-parallel-unit-test-runner and C++26 mode, which CI no longer builds; and
-  # --enable-aad, which it never has.  Under --enable-indexed-coupons four cases can't hold and
-  # skip (tools/check_no_skipped_tests.py lists them).
+  # and --enable-error-functions are built nowhere else.  Nor is --enable-aad (#50), which needs
+  # CoDiPack: the job fetches the commit that CMakeLists.txt pins, so what CMake fetches for a user
+  # is what is tested.  Left out: --disable-json-marketdata, which the Benchmark workflow builds by
+  # hand; and --enable-std-classes (all three std flips at once), --enable-parallel-unit-test-runner
+  # and C++26 mode, which CI no longer builds.  Under --enable-indexed-coupons four cases can't hold
+  # and skip (tools/check_no_skipped_tests.py lists them).
   nondefault:
     name: Non-default configuration (autotools)
     runs-on: [self-hosted, Linux, X64, quantlib-dev]
@@ -197,9 +199,19 @@ jobs:
             echo "CCACHE_DIR=${HOME:?}/.cache/ccache-quantlib-ci"
             echo "CCACHE_MAXSIZE=10G"
             echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+            echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE:?}"
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v7
+
+      - name: Fetch CoDiPack at CMakeLists.txt's pin
+        shell: bash
+        run: |
+          commit=$(sed -n '/FetchContent_Declare(codipack/,/)/s/^ *GIT_TAG *\([0-9a-f]\{40\}\).*/\1/p' CMakeLists.txt)
+          git init -q codipack
+          git -C codipack fetch -q --depth 1 https://github.com/SciCompKL/CoDiPack.git "${commit:?CMakeLists.txt pins no commit}"
+          git -C codipack checkout -q --detach FETCH_HEAD
+          git -C codipack log -1 --format='CoDiPack %H of %cs'
 
       - name: Compiler version
         shell: bash
@@ -218,9 +230,9 @@ jobs:
             --enable-intraday --disable-faster-lazy-objects \
             --enable-throwing-in-cycles --enable-null-as-functions \
             --enable-std-pointers --disable-std-any --disable-std-optional \
-            --enable-openmp \
+            --enable-openmp --enable-aad \
             CC="ccache gcc" CXX="ccache g++" \
-            CPPFLAGS="-Wall -Wno-unknown-pragmas -Wno-array-bounds -Werror" \
+            CPPFLAGS="-Wall -Wno-unknown-pragmas -Wno-array-bounds -Werror -isystem $GITHUB_WORKSPACE/codipack/include" \
             CXXFLAGS="-O2 -g0"
           cat ql/config.hpp
           make -j"$(nproc)"
@@ -257,9 +269,10 @@ jobs:
           echo "#include <ql/quantlib.hpp>" > test2.cpp
           make install
           export PATH="$GITHUB_WORKSPACE/install/bin:$PATH"
-          # Unquoted on purpose: quantlib-config prints several words.
+          # Unquoted on purpose: quantlib-config prints several words.  CoDiPack's path isn't among
+          # them: a program built with AAD on needs codi.hpp on its own include path.
           # shellcheck disable=SC2046
-          g++ -O2 -g0 -Wall -Wno-unknown-pragmas -Werror \
+          g++ -O2 -g0 -Wall -Wno-unknown-pragmas -Werror -isystem "$GITHUB_WORKSPACE/codipack/include" \
             $(quantlib-config --cflags) test1.cpp test2.cpp $(quantlib-config --libs)
 
   # The default configuration through autotools, compiled a directory at a time (the test suite in
