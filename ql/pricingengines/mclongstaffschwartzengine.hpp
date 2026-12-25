@@ -199,6 +199,8 @@ namespace QuantLib
                     requiredTimes.push_back(t);
             }
         }
+        QL_REQUIRE(!requiredTimes.empty() && requiredTimes.back() > 0.0,
+                   "no exercise date after the process's reference date");
         if (this->timeSteps_ != Null<Size>())
         {
             return TimeGrid(requiredTimes.begin(), requiredTimes.end(), this->timeSteps_);
