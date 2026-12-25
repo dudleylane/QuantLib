@@ -373,6 +373,7 @@ no longer checks them, and no CI job builds any of them.
 | #800 | `ql/termstructures/iterativebootstrap.hpp`, `ql/termstructures/globalbootstrap.hpp` | A piecewise curve from a fixed date follows helpers that move with the evaluation date: it kept its old pillars where it extrapolates, and threw where it's bootstrapped globally |
 | #571 | `ql/pricingengines/` and `ql/experimental/variancegamma/`, twelve files | Eleven analytic engines, among them `IntegralEngine`, the Margrabe engines, `StulzEngine` and the spread and basket engines, price an option with no variance to its exercise, as one exercised today, at its discounted payoff on the forwards: they gave NaN, threw or, for some puts, gave 0 |
 | PR #857 | `ql/pricingengines/vanilla/analyticgjrgarchengine.cpp` | `AnalyticGJRGARCHEngine` takes its moments over the days to the exercise. Where there are none, as on the day the process starts, it now returns the payoff at the forward, discounted; it returned NaN (#571). It refuses an exercise before that day. |
+| PR #862 | `ql/utilities/dataparsers.cpp` | `PeriodParser::parse()` takes the periods of a string such as 1Y6M one after the other and adds them up. It refuses a string that doesn't end with a unit, and one whose lengths, taken without their signs, add up past an integer. `DateParser::parseFormatted()` says which text isn't a date in the format it is given. |
 
 ### New in this fork
 
