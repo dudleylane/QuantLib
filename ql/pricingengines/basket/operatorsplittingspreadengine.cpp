@@ -20,6 +20,7 @@
 #include <ql/math/distributions/normaldistribution.hpp>
 #include <ql/math/functional.hpp>
 #include <ql/pricingengines/basket/operatorsplittingspreadengine.hpp>
+#include <ql/pricingengines/blackformula.hpp>
 #include <utility>
 
 namespace QuantLib
@@ -48,6 +49,13 @@ namespace QuantLib
 
         const Real vol1 = std::sqrt(variance1);
         const Real vol2 = std::sqrt(variance2);
+
+        // Without variance the second asset ends at its forward, and the option is Black's on the first, struck at
+        // f2 + k, or, where that is below 0, a call that is always exercised.  The terms below divide by vol2 (#571).
+        if (variance2 == 0.0)
+            return f2 + k > 0.0 ? blackFormula(optionType, f2 + k, f1, vol1, df) :
+                                  callPutParityPrice(df * (f1 - f2 - k));
+
         const Real sig2 = vol2 * f2 / (f2 + k);
         const Real sig_m = std::sqrt(variance1 + sig2 * (sig2 - 2 * rho_ * vol1));
 

@@ -81,6 +81,21 @@ namespace QuantLib
 
         const auto* baseResults = dynamic_cast<const VanillaOption::results*>(baseEngine.getResults());
 
+        // Without time to the exercise no jump comes, and the terms below, which take rates and volatilities per year
+        // of it, are 0 / 0: the option is the one on the process without jumps (#571).
+        if (t == 0.0)
+        {
+            baseEngine.calculate();
+            results_.value = baseResults->value;
+            results_.delta = baseResults->delta;
+            results_.gamma = baseResults->gamma;
+            results_.theta = baseResults->theta;
+            results_.vega = baseResults->vega;
+            results_.rho = baseResults->rho;
+            results_.dividendRho = baseResults->dividendRho;
+            return;
+        }
+
         results_.value = 0.0;
         results_.delta = 0.0;
         results_.gamma = 0.0;
@@ -110,9 +125,11 @@ namespace QuantLib
             results_.value += weight * baseResults->value;
             results_.delta += weight * baseResults->delta;
             results_.gamma += weight * baseResults->gamma;
-            results_.vega += weight * (std::sqrt(variance / t) / v) * baseResults->vega;
+            // A term whose own variance is 0 has none from jumps, so it moves with the process's volatility alone; both
+            // quotients by v are 0 / 0 there (#571).
+            results_.vega += weight * (v > 0.0 ? Real(std::sqrt(variance / t) / v) : 1.0) * baseResults->vega;
             // theta modified
-            theta_correction = baseResults->vega * ((i * jumpSquareVol) / (2.0 * v * t * t)) +
+            theta_correction = (v > 0.0 ? Real(baseResults->vega * ((i * jumpSquareVol) / (2.0 * v * t * t))) : 0.0) +
                                baseResults->rho * i * muPlusHalfSquareVol / (t * t);
             results_.theta += weight * (baseResults->theta + theta_correction + lambda * baseResults->value);
             if (i != 0)

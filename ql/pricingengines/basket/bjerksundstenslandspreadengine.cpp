@@ -44,7 +44,12 @@ namespace QuantLib
         const Real sigma1 = std::sqrt(variance1);
         const Real sigma2 = std::sqrt(variance2);
 
-        const Real stdev = std::sqrt(variance1 + b * b * variance2 - 2 * rho_ * b * sigma1 * sigma2);
+        const Real variance = variance1 + b * b * variance2 - 2 * rho_ * b * sigma1 * sigma2;
+        // Without variance the option is worth its payoff on the forwards, the limit of the terms below, which at the
+        // money are 0 / 0 (#571).
+        if (variance <= 0.0)
+            return df * std::max<Real>(0.0, cp * (f1 - f2 - k));
+        const Real stdev = std::sqrt(variance);
 
         const Real lfa = std::log(f1 / a);
 

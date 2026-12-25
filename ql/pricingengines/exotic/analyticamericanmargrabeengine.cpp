@@ -25,6 +25,7 @@
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
 #include <ql/time/calendars/nullcalendar.hpp>
+#include <ql/time/daycounters/actual365fixed.hpp>
 #include <utility>
 
 namespace QuantLib
@@ -63,6 +64,20 @@ namespace QuantLib
 
         Real s1 = process1_->stateVariable()->value();
         Real s2 = process2_->stateVariable()->value();
+
+        // The rates and the volatility below are per year of t.  On its last day the option is worth exchanging the
+        // assets now; a later date that the day counter counts as no time is timed on Actual365Fixed, since the flat
+        // process gives the same discounts and variance to the exercise date on any day counter (#571).
+        if (arguments_.exercise->lastDate() == today)
+        {
+            results_.value = std::max<Real>(0.0, arguments_.Q1 * s1 - arguments_.Q2 * s2);
+            return;
+        }
+        if (t == 0.0)
+        {
+            rfdc = Actual365Fixed();
+            t = rfdc.yearFraction(today, arguments_.exercise->lastDate());
+        }
 
         ext::shared_ptr<SimpleQuote> spot(new SimpleQuote(arguments_.Q1 * s1));
 

@@ -47,6 +47,19 @@ namespace QuantLib
             Real stdDev1 = std::sqrt(variance1);
             Real stdDev2 = std::sqrt(variance2);
 
+            // An asset without variance, by whose standard deviation the formulas below divide, ends at its forward and
+            // caps the minimum there: above the strike the minimum's call is the other asset's call less its call
+            // struck at that forward, and otherwise it is worth nothing (#571).
+            if (variance1 == 0.0 || variance2 == 0.0)
+            {
+                const Real cap = variance1 == 0.0 ? forward1 : forward2, other = variance1 == 0.0 ? forward2 : forward1;
+                const Real otherStdDev = variance1 == 0.0 ? stdDev2 : stdDev1;
+                if (cap <= strike)
+                    return 0.0;
+                return blackFormula(Option::Call, strike, other, otherStdDev, riskFreeDiscount) -
+                       blackFormula(Option::Call, cap, other, otherStdDev, riskFreeDiscount);
+            }
+
             Real variance = variance1 + variance2 - 2 * rho * stdDev1 * stdDev2;
             Real stdDev = std::sqrt(variance);
 
