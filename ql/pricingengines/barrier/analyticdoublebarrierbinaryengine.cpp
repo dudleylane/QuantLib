@@ -434,7 +434,11 @@ namespace QuantLib
         // From the clock's start, where the structures start, so that what a dividend curve or a volatility that
         // starts before the risk-free curve runs before it is counted where it runs (#557).
         Time residualTime = detail::clockTime(*process_, arguments_.exercise->lastDate());
-        QL_REQUIRE(residualTime > 0.0, "expiration time must be > 0");
+        QL_REQUIRE(residualTime >= 0.0, "negative expiration time not allowed");
+        // The formulas take the rates and the variance only over the whole of it, so any time does where the clock
+        // counts none, as today (#571).
+        if (residualTime == 0.0)
+            residualTime = 1.0;
         QL_REQUIRE(variance >= 0.0, "negative variance not allowed");
         Real cash = payoff->cashPayoff();
         // the risk-free rate from its own reference date, none before it, per year of residualTime

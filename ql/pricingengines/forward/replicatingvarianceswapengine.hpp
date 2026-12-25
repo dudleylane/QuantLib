@@ -40,7 +40,8 @@ namespace QuantLib
         "A Guide to Volatility and Variance Swaps", 1999
 
         The fair variance, and so the variance strike it is compared with, is per year of the volatility's day
-        counter: the variance the options replicate, over the span to maturity in years of that day counter.
+        counter: the variance the options replicate, over the span to maturity in years of that day counter.  A swap
+        with no such span to its maturity is refused.
 
         \ingroup forwardengines
 
@@ -184,6 +185,11 @@ namespace QuantLib
     // calculate variance via replicating portfolio
     inline void ReplicatingVarianceSwapEngine::calculate() const
     {
+        // Over no time there is no variance per year, nor a limit to take: at strikes a step apart the options' value
+        // over the time grows without bound as the time goes to 0 (#571).  A maturity before every structure starts is
+        // refused by the options' engine.
+        QL_REQUIRE(varianceTime() != 0.0, "no time to maturity, so no fair variance per year");
+
         weights_type optionWeigths;
         computeOptionWeights(callStrikes_, Option::Call, optionWeigths);
         computeOptionWeights(putStrikes_, Option::Put, optionWeigths);

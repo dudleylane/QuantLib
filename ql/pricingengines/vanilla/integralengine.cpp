@@ -74,6 +74,15 @@ namespace QuantLib
         DiscountFactor dividendDiscount =
             detail::discountOnClock(process_->dividendYield(), arguments_.exercise->lastDate());
         DiscountFactor riskFreeDiscount = detail::riskFreeDiscountOnClock(*process_, arguments_.exercise->lastDate());
+
+        // without variance the underlying ends at its forward (#571)
+        if (variance == 0.0)
+        {
+            const Real forward = process_->stateVariable()->value() * dividendDiscount / riskFreeDiscount;
+            results_.value = riskFreeDiscount * (*payoff)(forward);
+            return;
+        }
+
         Rate drift = std::log(dividendDiscount / riskFreeDiscount) - 0.5 * variance;
 
         Integrand f(arguments_.payoff, process_->stateVariable()->value(), drift, variance);

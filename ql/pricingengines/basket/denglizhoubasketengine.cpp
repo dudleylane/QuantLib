@@ -25,6 +25,7 @@
 #include <ql/math/matrixutilities/pseudosqrt.hpp>
 #include <ql/pricingengines/basket/denglizhoubasketengine.hpp>
 #include <ql/pricingengines/basket/vectorbsmprocessextractor.hpp>
+#include <ql/pricingengines/blackformula.hpp>
 
 namespace QuantLib
 {
@@ -166,7 +167,27 @@ namespace QuantLib
                 nRho[i + 1][j + 1] = rho[idx][std::get<1>(p[M + j])];
         }
 
-        const Real callValue = DengLiZhouBasketEngine::calculate_vanilla_call(Log(_s), dr0, _dq, _v, nRho, strike);
+        Real callValue;
+        if (_v[0] <= 0.0)
+        {
+            // Without variance the assets with positive weights end at their forward, and the formula, which divides by
+            // their standard deviation, gives NaN, which std::max below took as 0.  The option is then a put on the
+            // others' sum, struck at that forward less the strike, with the sum mapped onto one log-normal process as
+            // the positive weights' is above: exact for one asset, and the payoff on the forwards without variance
+            // (#571).
+            const Real putStrike = _s[0] * _dq[0] / dr0 - strike;
+            const Array f = _s * _dq / dr0;
+            const Real forward = std::accumulate(f.begin() + 1, f.end(), Real(0.0));
+            Real variance = 0.0;
+            for (Size i = 1; i <= N; ++i)
+                for (Size j = 1; j <= N; ++j)
+                    variance += std::sqrt(_v[i] * _v[j]) * f[i] * f[j] * nRho[i][j];
+            variance = std::max<Real>(variance, 0.0) / (forward * forward);
+            callValue =
+                putStrike > 0.0 ? blackFormula(Option::Put, putStrike, forward, std::sqrt(variance), dr0) : Real(0.0);
+        }
+        else
+            callValue = DengLiZhouBasketEngine::calculate_vanilla_call(Log(_s), dr0, _dq, _v, nRho, strike);
 
         if (payoff->optionType() == Option::Call)
             results_.value = std::max(0.0, callValue);

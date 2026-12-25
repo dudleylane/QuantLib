@@ -70,9 +70,22 @@ namespace QuantLib
         Real stdDev1 = std::sqrt(variance1);
         Real stdDev2 = std::sqrt(variance2);
         Real variance = variance1 + variance2 - 2 * rho_ * stdDev1 * stdDev2;
-        Real stdDev = std::sqrt(variance);
-        Real d1 = (std::log((quantity1 * forward1) / (quantity2 * forward2)) + 0.5 * variance) / stdDev;
-        Real d2 = d1 - stdDev;
+        Real stdDev = 0.0, d1, d2;
+        if (variance <= 0.0)
+        {
+            // Without variance the assets end in the ratio of their forwards: exercise is certain, or certain not to
+            // come, or worth nothing, where the probabilities are taken as 1/2, as BlackCalculator takes them at the
+            // forward (#571).  Compared, not subtracted: a compiler may fuse the difference of the two products, which
+            // is then a rounding where they are equal.
+            const Real received = quantity1 * forward1, paid = quantity2 * forward2;
+            d1 = d2 = received > paid ? QL_MAX_REAL : received < paid ? QL_MIN_REAL : 0.0;
+        }
+        else
+        {
+            stdDev = std::sqrt(variance);
+            d1 = (std::log((quantity1 * forward1) / (quantity2 * forward2)) + 0.5 * variance) / stdDev;
+            d2 = d1 - stdDev;
+        }
         Real Nd1, Nd2, nd1, nd2;
         CumulativeNormalDistribution cum;
         NormalDistribution norm;
@@ -91,10 +104,21 @@ namespace QuantLib
         // Greeks
         results_.delta1 = riskFreeDiscount * (quantity1 * forward1 * Nd1) / s1;
         results_.delta2 = -riskFreeDiscount * (quantity2 * forward2 * Nd2) / s2;
-        results_.gamma1 = (riskFreeDiscount * (quantity1 * forward1 * nd1) / s1) / (s1 * stdDev);
-        results_.gamma2 = (-riskFreeDiscount * (quantity2 * forward2 * nd2) / s2) / (-s2 * stdDev);
+        if (stdDev == 0.0)
+        {
+            // as BlackCalculator's without volatility
+            results_.gamma1 = results_.gamma2 = 0.0;
+        }
+        else
+        {
+            results_.gamma1 = (riskFreeDiscount * (quantity1 * forward1 * nd1) / s1) / (s1 * stdDev);
+            results_.gamma2 = (-riskFreeDiscount * (quantity2 * forward2 * nd2) / s2) / (-s2 * stdDev);
+        }
         Real vega = riskFreeDiscount * (quantity1 * forward1 * nd1) * sqt;
-        results_.theta = -((stdDev * vega / sqt) / (2 * t) - (q1 * s1 * results_.delta1) - (q2 * s2 * results_.delta2));
+        // 0 without time to the exercise, as BlackCalculator's
+        results_.theta =
+            t > 0.0 ? -((stdDev * vega / sqt) / (2 * t) - (q1 * s1 * results_.delta1) - (q2 * s2 * results_.delta2)) :
+                      0.0;
         results_.rho = 0.0;
     }
 

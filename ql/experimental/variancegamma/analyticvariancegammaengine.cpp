@@ -325,6 +325,13 @@ namespace QuantLib
         DayCounter rfdc = process_->riskFreeRate()->dayCounter();
         Time t = rfdc.yearFraction(process_->riskFreeRate()->referenceDate(), arguments_.exercise->lastDate());
 
+        // without time to the exercise the gamma time is 0, and the underlying ends at its forward (#571)
+        if (t == 0.0)
+        {
+            results_.value = riskFreeDiscount * (*payoff)(s0 * dividendDiscount / riskFreeDiscount);
+            return;
+        }
+
         Integrand f(payoff, process_->x0(), t, riskFreeDiscount, dividendDiscount, process_->sigma(), process_->nu(),
                     process_->theta());
 

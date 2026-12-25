@@ -30,6 +30,7 @@
 #include <ql/pricingengines/basket/choibasketengine.hpp>
 #include <ql/pricingengines/basket/singlefactorbsmbasketengine.hpp>
 #include <ql/pricingengines/basket/vectorbsmprocessextractor.hpp>
+#include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/quotes/simplequote.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
 #include <boost/math/special_functions/sign.hpp>
@@ -166,8 +167,9 @@ namespace QuantLib
             quotes.push_back(ext::make_shared<SimpleQuote>(fwd[i]));
 
             const Handle<BlackVolTermStructure> bv = processes_[i]->blackVolatility();
-            const Volatility vol =
-                vStar1[i] / std::sqrt(bv->dayCounter().yearFraction(bv->referenceDate(), maturityDate));
+            // no volatility where the asset's own has no time to the exercise, today or before it starts (#571)
+            const Time t = detail::ownTime(**bv, maturityDate);
+            const Volatility vol = t > 0.0 ? Volatility(vStar1[i] / std::sqrt(t)) : 0.0;
             p.push_back(ext::make_shared<BlackProcess>(
                 Handle<Quote>(quotes[i]), processes_[i]->riskFreeRate(),
                 Handle<BlackVolTermStructure>(ext::make_shared<BlackConstantVol>(
