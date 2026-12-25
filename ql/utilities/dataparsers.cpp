@@ -29,6 +29,7 @@
 #    include <boost/date_time/gregorian/gregorian.hpp>
 #endif
 #include <cctype>
+#include <cmath>
 #include <locale>
 #include <string>
 #if defined(BOOST_NO_STDC_NAMESPACE)
@@ -45,24 +46,27 @@ namespace QuantLib
     {
         QL_REQUIRE(str.length() > 1, "period string length must be at least 2");
 
-        std::vector<std::string> subStrings;
-        std::string reducedString = str;
+        // one period after the other, each up to its unit; so the string ends with one
+        const char* const units = "DdWwMmYy";
+        QL_REQUIRE(str.find_last_of(units) == str.length() - 1, "unknown '" << str << "' unit");
 
-        Size iPos, reducedStringDim = 100000, max_iter = 0;
-        while (reducedStringDim > 0)
+        Size end = str.find_first_of(units) + 1;
+        Period result = parseOnePeriod(str.substr(0, end));
+        while (end < str.length())
         {
-            iPos = reducedString.find_first_of("DdWwMmYy");
-            Size subStringDim = iPos + 1;
-            reducedStringDim = reducedString.length() - subStringDim;
-            subStrings.push_back(reducedString.substr(0, subStringDim));
-            reducedString = reducedString.substr(iPos + 1, reducedStringDim);
-            ++max_iter;
-            QL_REQUIRE(max_iter < str.length(), "unknown '" << str << "' unit");
+            const Size begin = end;
+            end = str.find_first_of(units, begin) + 1;
+            const Period next = parseOnePeriod(str.substr(begin, end - begin));
+            // added to months, years count as months, and weeks added to days as days
+            const bool alike = result.units() == next.units() || result.length() == 0 || next.length() == 0;
+            const auto length = [alike](const Period& p)
+            {
+                return double(p.length()) * (alike ? 1 : p.units() == Years ? 12 : p.units() == Weeks ? 7 : 1);
+            };
+            QL_REQUIRE(std::fabs(length(result)) + std::fabs(length(next)) <= QL_MAX_INTEGER,
+                       "period '" << str << "' too long");
+            result += next;
         }
-
-        Period result = parseOnePeriod(subStrings[0]);
-        for (Size i = 1; i < subStrings.size(); ++i)
-            result += parseOnePeriod(subStrings[i]);
         return result;
     }
 
@@ -108,6 +112,7 @@ namespace QuantLib
         std::istringstream is(str);
         is.imbue(std::locale(std::locale(), new date_input_facet(fmt)));
         is >> boostDate;
+        QL_REQUIRE(!boostDate.is_special(), "'" << str << "' is not a date in the format '" << fmt << "'");
         date_duration noDays = boostDate - date(1901, 1, 1);
         return Date(1, January, 1901) + noDays.days();
 #else
