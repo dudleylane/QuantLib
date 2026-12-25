@@ -47,10 +47,13 @@ namespace QuantLib
     class ChoiBasketEngine : public BasketOption::engine
     {
       public:
-        // lambda controls the integration order and the precision of the result. With controlVariate, each forward's
-        // integrand is divided by its integral by the rule, relative to the rule's integral of 1, so that the rule
-        // takes each forward's mean as the forward. calcfwdDelta, or controlVariate, adds each asset's forward delta
-        // to the additional results as "forwardDelta k".
+        // lambda controls the integration order and the precision of the result. The rule takes at most 10,000 nodes in
+        // a direction and maxNrIntegrationSteps in all, and lambda falls until it does. Without a maximum lambda stays
+        // as it is, and a rule of more than 10,000 nodes in a direction or 10 million in all is refused.
+        //
+        // With controlVariate, each forward's integrand is divided by its integral by the rule, relative to the rule's
+        // integral of 1, so that the rule takes each forward's mean as the forward. calcfwdDelta, or controlVariate,
+        // adds each asset's forward delta to the additional results as "forwardDelta k".
         ChoiBasketEngine(std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>> processes,
                          Matrix rho,
                          Real lambda = 10.0,
