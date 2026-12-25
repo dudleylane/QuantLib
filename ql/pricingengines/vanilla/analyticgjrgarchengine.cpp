@@ -57,7 +57,15 @@ namespace QuantLib
         QL_REQUIRE(spotPrice > 0.0, "negative or null underlying given");
         const Real strikePrice = payoff->strike();
         const Real term = process->time(arguments_.exercise->lastDate());
-        Size T = Size(std::lround(process->daysPerYear() * term));
+        const long days = std::lround(process->daysPerYear() * term);
+        QL_REQUIRE(days >= 0, "negative time to expiry (" << term << ") given");
+        if (days == 0)
+        {
+            // no day left over which the variance can move the spot: the payoff at the forward, discounted
+            results_.value = riskFreeDiscount * (*payoff)(spotPrice * dividendDiscount / riskFreeDiscount);
+            return;
+        }
+        Size T = Size(days);
         Real r = -std::log(riskFreeDiscount / dividendDiscount) / (process->daysPerYear() * term);
         Real h1 = process->v0();
         Real b0 = process->omega();
