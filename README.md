@@ -370,6 +370,7 @@ no longer checks them, and no CI job builds any of them.
 | #792, #793 | `ql/termstructures/yield/piecewiseyieldcurve.hpp`, `ql/termstructures/credit/piecewisedefaultcurve.hpp`, `ql/termstructures/*bootstrap*.hpp` | Whoever reads a moving piecewise curve when told of a new evaluation date gets the curve on that date: spreaded curves and lattice engines with their own `TimeGrid` kept the old one, or setting the date threw |
 | #803 | `ql/time/daycounters/business252.cpp` | A Business/252 year fraction takes 491 instructions, from 9,184 on Brazil's settlement calendar, as its calendar is asked about each day once: a ten-year swap on such a curve prices in a tenth of the instructions |
 | #800 | `ql/termstructures/iterativebootstrap.hpp`, `ql/termstructures/globalbootstrap.hpp` | A piecewise curve from a fixed date follows helpers that move with the evaluation date: it kept its old pillars where it extrapolates, and threw where it's bootstrapped globally |
+| #571 | `ql/pricingengines/` and `ql/experimental/variancegamma/`, twelve files | Eleven analytic engines, among them `IntegralEngine`, the Margrabe engines, `StulzEngine` and the spread and basket engines, price an option with no variance to its exercise, as one exercised today, at its discounted payoff on the forwards: they gave NaN, threw or, for some puts, gave 0 |
 
 ### New in this fork
 
