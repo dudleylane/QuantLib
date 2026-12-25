@@ -134,7 +134,9 @@ ready for the common 80%.
   from a caller-supplied EPE / ENE profile plus default curves and
   spreads. Plugs on top of either `CurveBucketer` (bump-and-reprice
   exposures) or a user-built MC forward-valuation path.
-- `cvaswapengine` (upstream) for single-trade CVA on vanilla swaps.
+- `cvaswapengine` (upstream) for single-trade CVA on vanilla swaps at
+  the money. Off the money it still gives the adjustment of a swap at
+  the money, up to six times too small (#872).
 - Greek infrastructure: rich analytic Greeks on European options;
   bump-and-reprice for American, Asian, barrier.
 
