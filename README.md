@@ -380,6 +380,7 @@ no longer checks them, and no CI job builds any of them.
 | PR #894 | `ql/experimental/exoticoptions/continuousarithmeticasianvecerengine.cpp` | `ContinuousArithmeticAsianVecerEngine` interpolates the option's value on its mesh. At the mesh's upper end it now does so over the last interval. |
 | PR #896 | `ql/methods/finitedifferences/meshers/fdmblackscholesmesher.cpp` | `FdmBlackScholesMesher` lays its nodes over what the process runs to a maturity. It now checks that the maturity isn't below 0, as it checks the underlying's value, and says so. |
 | PR #897 | `ql/methods/finitedifferences/schemes/methodoflinesscheme.cpp`, `ql/methods/finitedifferences/utilities/fdmtimedepdirichletboundary.cpp` | A scheme tells its boundary conditions the time of each step, so that a condition that changes with time takes that time's value. `MethodOfLinesScheme` now does so too, and `FdmTimeDepDirichletBoundary` refuses to be applied before its first time is set. |
+| #846 | `ql/time/calendars/`, `ql/time/ecb.cpp` | 2027's holidays in China, Hong Kong, Taiwan, India, Indonesia and Thailand, and the ECB's maintenance periods to 2028. Argentina follows its laws and the days its exchange traded, Japan the government's list since 1955 and Hong Kong the government's since 2007; South Korea and the settlement calendars of Australia and Poland gain holidays. Schedules on those dates move |
 
 ### New in this fork
 
