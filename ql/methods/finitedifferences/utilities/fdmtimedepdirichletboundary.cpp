@@ -36,7 +36,7 @@ namespace QuantLib
                                                              Size direction,
                                                              Side side)
     : indices_(FdmIndicesOnBoundary(mesher->layout(), direction, side).getIndices()),
-      valueOnBoundary_(std::move(valueOnBoundary)), values_(indices_.size())
+      valueOnBoundary_(std::move(valueOnBoundary))
     {
     }
 
@@ -45,7 +45,7 @@ namespace QuantLib
                                                              Size direction,
                                                              Side side)
     : indices_(FdmIndicesOnBoundary(mesher->layout(), direction, side).getIndices()),
-      valuesOnBoundary_(std::move(valuesOnBoundary)), values_(indices_.size())
+      valuesOnBoundary_(std::move(valuesOnBoundary))
     {
     }
 
@@ -53,6 +53,9 @@ namespace QuantLib
     {
         if (valueOnBoundary_)
         {
+            // no values until the first time is set, so that applyAfterApplying() refuses a condition without one
+            if (values_.empty())
+                values_ = Array(indices_.size());
             std::fill(values_.begin(), values_.end(), valueOnBoundary_(t));
         }
         else if (valuesOnBoundary_)
