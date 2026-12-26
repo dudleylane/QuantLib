@@ -41,14 +41,26 @@ jobs:
 
       - uses: actions/checkout@v7
 
-      # The compiler line doesn't name ccache: coverage was left out of the compile cache until it
-      # is checked separately (#31).
+      # Through the compile cache since #889, as in every other job that compiles.  An object built
+      # with -fprofile-arcs holds the path of its .gcda file, so ccache counts that path among the
+      # compile's inputs: each runner's workspace has entries of its own, and what one stored is
+      # never used in another.
       - name: Compile
         shell: bash
         run: |
           ./autogen.sh
-          ./configure --disable-shared CXXFLAGS='-O1 -fprofile-arcs -ftest-coverage' LDFLAGS='-lgcov'
+          ./configure --disable-shared CC="ccache $CC" CXX="ccache $CXX" \
+            CXXFLAGS='-O1 -fprofile-arcs -ftest-coverage' LDFLAGS='-lgcov'
           make -j"$(nproc)"
+
+      - name: Show compile cache statistics
+        if: always()
+        shell: bash
+        run: |
+          stats=$(ccache --show-log-stats)
+          printf '%s\n' "$stats"
+          printf '### ccache\n\n~~~\n%s\n~~~\n' "$stats" >> "$GITHUB_STEP_SUMMARY"
+          if [ -d "$CCACHE_DIR" ]; then du -sh "$CCACHE_DIR" || echo "du exited $? (#401)"; fi
 
       - name: Capture baseline
         shell: bash
