@@ -1656,7 +1656,7 @@ nothing ordered the three stores that published the cache.
     from the clock, in the last digits of a few figures. actionlint
     1.7.12 passes on the five workflow files, and automake reads the new
     rule without a warning.
-  - **Not changed.** asan's suite stays one process: as two or four
+  - **Not changed** until #714 (below). asan's suite stayed one process: as two or four
     processes, which took 1,285 and 707 s, they took 6.95 and 9.60 GiB
     together, over the 6 and 8 GiB set beforehand as what the host can
     spare beside the other jobs' builds
@@ -1699,6 +1699,46 @@ nothing ordered the three stores that published the cache.
   pull request; `testDisabledPathThrows`, which needs AAD off, runs in
   the other jobs. The job sets `CCACHE_BASEDIR`, as CoDi-Pack's path
   on its compile lines is absolute.
+
+- The three longest jobs run each top-level suite in a process of its own
+  (2026-12-25,
+  [PR #890](https://github.com/dudleylane/QuantLib/pull/890),
+  `23f9b2f39`; [#714](https://github.com/dudleylane/QuantLib/issues/714)).
+  asan's job was the last to end in 39 of CI's 40 runs up to 2026-12-25,
+  21 minutes after the next one on average: its test suite ran as one
+  process on one CPU and took 43 to 86 minutes.
+  - **The change.** `tools/run_test_suites.py` runs each top-level suite
+    that the binary lists in a process of its own, several at a time,
+    the longest first: three for asan, and four for ubsan and Build &
+    Test's non-default job. A process that ends with its suite gives its
+    memory back, so nothing builds up, as it did in the two or four
+    processes that
+    [#710](https://github.com/dudleylane/QuantLib/issues/710) measured.
+    The step's log has each suite's exit status, time and memory, and
+    names the running ones every minute.
+    `tools/check_no_skipped_tests.py` reads all their JUnit logs and
+    fails the job unless each case ran in exactly one process.
+  - **OpenMP's threads sleep where they wait** in the non-default job
+    (`OMP_WAIT_POLICY=passive`), since four processes with eight threads
+    each now share the CPUs. So its suites take 1,631 s of CPU time,
+    against 4,773 s with threads that spin, the default.
+  - **Evidence.** On copies of the three jobs' builds every case passed,
+    three suites at a time in asan's (17 minutes) and four in ubsan's (7
+    minutes) and the non-default one, where the four cases that don't
+    apply under indexed coupons skip as before. In asan's no suite takes
+    more than 1.94 GiB, and the three largest take 5.7 together; the
+    whole suite as one process takes 4.2. The pull request's own run
+    took 36 minutes, where the thirteen before it took 60 to 122.
+    In it asan's test step took 29 minutes, ubsan's 15
+    and the non-default job's 11. asan's is more than the 25
+    set for it beforehand, as the other two jobs' suites now run several
+    at a time beside it.
+  - **What stops being checked.** Under the two sanitizers and the
+    non-default flags a suite no longer runs after the suites before it
+    in one process, so what one leaves behind, in a singleton, a static
+    or a cache, doesn't reach the next. Build & Test's release job and
+    Coverage still run the whole suite as one process, in the default
+    configuration.
 
 ## Sibling repositories
 
