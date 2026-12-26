@@ -145,20 +145,39 @@ namespace QuantLib
             std::transform(U.column_begin(i), U.column_end(i), v.column_begin(i),
                            [i, &sv](Real x) -> Real { return sv[i] * x; });
 
+        // With a maximum from the caller lambda falls until the rule is within these limits. Without one it stays as it
+        // is, and a larger rule is refused.
+        constexpr Size maxOrder = 10000;
+        const bool rescaleLambda = maxNrIntegrationSteps_ != std::numeric_limits<Size>::max();
+        const Real maxNodes = rescaleLambda ? Real(maxNrIntegrationSteps_) : 1e7;
+
         std::vector<Size> nIntOrder(n_ - 1);
         Real lambda = lambda_;
         const Real alpha = 1 / std::abs(DotProduct(g, vStar1));
+        bool fits;
         do
         {
             const Real intScale = lambda * alpha;
+            fits = true;
             for (Size i = 0; i < n_ - 1; ++i)
-                nIntOrder[i] = Size(std::lround(1 + intScale * sv[i]));
+            {
+                const Real order = 1 + intScale * sv[i];
+                if (order <= Real(maxOrder))
+                    nIntOrder[i] = Size(std::lround(order));
+                else
+                    fits = false;
+            }
+            fits = fits && std::accumulate(nIntOrder.begin(), nIntOrder.end(), 1.0, std::multiplies<>()) <= maxNodes;
+
+            QL_REQUIRE(fits || rescaleLambda,
+                       "the integration needs more than "
+                           << maxOrder << " nodes in a direction or " << maxNodes
+                           << " in all; give a maximum number of integration steps to price with fewer");
 
             lambda *= 0.9;
 
             QL_REQUIRE(lambda / lambda_ > 1e-10, "can not rescale lambda to fit max integration order");
-        } while (std::accumulate(nIntOrder.begin(), nIntOrder.end(), 1.0, std::multiplies<>()) >
-                 Real(maxNrIntegrationSteps_));
+        } while (!fits);
 
         std::vector<ext::shared_ptr<SimpleQuote>> quotes;
         std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>> p;
