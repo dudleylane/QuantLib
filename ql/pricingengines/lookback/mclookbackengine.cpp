@@ -166,15 +166,16 @@ namespace QuantLib
         QL_REQUIRE(!path.empty(), "the path cannot be empty");
 
         const TimeGrid& timeGrid = path.timeGrid();
-        Size startIndex = timeGrid.closestIndex(lookbackStart_);
+        // the prices after the one nearest the lookback's start, or the last price where that is the nearest
+        const Size firstIndex = std::min(timeGrid.closestIndex(lookbackStart_) + 1, path.length() - 1);
         Real underlying;
         switch (payoff_.optionType())
         {
             case Option::Put:
-                underlying = *std::min_element(path.begin() + startIndex + 1, path.end());
+                underlying = *std::min_element(path.begin() + firstIndex, path.end());
                 break;
             case Option::Call:
-                underlying = *std::max_element(path.begin() + startIndex + 1, path.end());
+                underlying = *std::max_element(path.begin() + firstIndex, path.end());
                 break;
             default:
                 QL_FAIL("unknown option type");
