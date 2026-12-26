@@ -1228,7 +1228,7 @@ nothing ordered the three stores that published the cache.
     jobs from seven definitions. CodeQL stays out, because its tracer
     extracts each file by watching the compiler run, and a cache hit
     skips the compiler. Coverage and clang-tidy stay out until they are
-    checked separately.
+    checked separately; Coverage is in since #889 (below).
   - **`TMPDIR`.** gcc writes its intermediate files to `$TMPDIR`, else
     `/tmp`, which is on the root filesystem here. That filesystem was
     down to 847 MB free on 2026-10-17, and the runner's temporary
@@ -1739,6 +1739,27 @@ nothing ordered the three stores that published the cache.
     or a cache, doesn't reach the next. Build & Test's release job and
     Coverage still run the whole suite as one process, in the default
     configuration.
+
+- Coverage compiles through the compile cache (2026-12-26,
+  [PR #891](https://github.com/dudleylane/QuantLib/pull/891),
+  `285aaa1a1`; [#889](https://github.com/dudleylane/QuantLib/issues/889)).
+  It was the only job that compiled everything afresh, 29 to 41 minutes
+  at every push to `master`: it was left out until it had been checked
+  by itself (#31, above), which nobody did.
+  - **The change.** `coverage.yml`'s compiler line names ccache, as
+    every other job's does, and the job prints its hits after the build.
+    An object built with `-fprofile-arcs` names its `.gcda` file by its
+    path, and ccache counts that path among the compile's inputs. So an
+    entry serves only the runner whose workspace stored it, and the
+    first push on each of the four runners compiles everything as
+    before.
+  - **Evidence.** A part of the library, 172 objects, was built as the
+    job builds it three times in one folder: by the compiler alone,
+    through an empty cache, and from the cache with no miss. lcov's
+    figures of a program on it are the same each time, line for line.
+  - **The cache stays at 10 GB,** where it is full: what its jobs used
+    in the last 14 days takes 2.6 GB of them, and four runners' objects
+    for Coverage take about 1.
 
 ## Sibling repositories
 
