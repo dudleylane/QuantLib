@@ -46,6 +46,7 @@ namespace QuantLib
     void MethodOfLinesScheme::step(array_type& a, Time t)
     {
         QL_REQUIRE(t - dt_ > -1e-8, "a step towards negative time given");
+        bcSet_.setTime(std::max(0.0, t - dt_));
 
         const std::vector<Real> v = AdaptiveRungeKutta<Real>(eps_, relInitStepSize_ * dt_)(
             [&](Time _t, const std::vector<Real>& _u) { return apply(_t, _u); }, std::vector<Real>(a.begin(), a.end()),
