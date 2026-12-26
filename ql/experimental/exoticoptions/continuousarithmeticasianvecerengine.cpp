@@ -26,6 +26,7 @@
 #include <ql/pricingengines/blackcalculator.hpp>
 #include <ql/pricingengines/riskfreeclock.hpp>
 #include <ql/pricingengines/vanilla/analyticeuropeanengine.hpp>
+#include <algorithm>
 #include <utility>
 
 namespace QuantLib
@@ -182,7 +183,8 @@ namespace QuantLib
             } // End Time Loop
 
             DownRounding Rounding(0);
-            auto lowerI = Integer(Rounding((Z_0 - z_min_) / h));
+            // the last interval at the grid's upper end
+            const Size lowerI = std::min(Size(Rounding((Z_0 - z_min_) / h)), assetSteps_ - 1);
             // Interpolate solution
             Real pv;
 
