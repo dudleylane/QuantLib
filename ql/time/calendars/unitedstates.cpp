@@ -334,7 +334,9 @@ namespace QuantLib
             // Hurricane Sandy
             || (y == 2012 && m == October && d == 30)
             // President Reagan's funeral
-            || (y == 2004 && m == June && d == 11))
+            || (y == 2004 && m == June && d == 11)
+            // September 12, 2001
+            || (y == 2001 && m == September && d == 12))
             return false;
 
         return true;

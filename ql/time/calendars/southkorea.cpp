@@ -68,7 +68,8 @@ namespace QuantLib
             // Arbour Day
             || (d == 5 && m == April && y <= 2005)
             // Labour Day
-            || (d == 1 && m == May)
+            || (d == 1 && m == May) ||
+            (w == Monday && (d == 2 || d == 3) && m == May && y >= 2026)
             // Children's Day
             || (d == 5 && m == May) ||
             (w == Monday && (d == 6 || d == 7) && m == May && y > 2013)
@@ -152,6 +153,7 @@ namespace QuantLib
             || (d == 10 && m == April && y == 2024)    // National Assembly
             || (d == 3 && m == June && y == 2025)      // Presidency
             || (d == 3 && m == June && y == 2026)      // Local election
+            || (d == 12 && m == April && y == 2028)    // National Assembly
             // Buddha's birthday
             || (d == 26 && m == May && y == 2004) || (d == 15 && m == May && y == 2005) ||
             (d == 5 && m == May && y == 2006) || (d == 24 && m == May && y == 2007) ||
@@ -172,7 +174,7 @@ namespace QuantLib
             || (d == 6 && m == May && y == 2033) || (d == 25 && m == May && y == 2034) ||
             (d == 15 && m == May && y == 2035) || (d == 6 && m == May && y == 2036) // Substitute holiday
             || (d == 22 && m == May && y == 2037) || (d == 11 && m == May && y == 2038) ||
-            (d == 2 && m == May && y == 2039) // Substitute holiday
+            ((d == 2 || d == 3) && m == May && y == 2039) // Substitute holidays for it and for Labour Day
             || (d == 18 && m == May && y == 2040) || (d == 7 && m == May && y == 2041) ||
             (d == 26 && m == May && y == 2042) || (d == 18 && m == May && y == 2043) // Substitute holiday
             || (d == 6 && m == May && y == 2044) || (d == 24 && m == May && y == 2045) ||
@@ -184,7 +186,8 @@ namespace QuantLib
             // Special holiday: 70 years from Independence Day
             || (d == 14 && m == August && y == 2015)
             // Special temporary holiday
-            || (d == 17 && m == August && y == 2020) || (d == 2 && m == October && y == 2023) ||
+            || (d == 6 && m == May && y == 2016) || (d == 2 && m == October && y == 2017) ||
+            (d == 17 && m == August && y == 2020) || (d == 2 && m == October && y == 2023) ||
             (d == 1 && m == October && y == 2024) ||
             (d == 27 && m == January && y == 2025)
 
@@ -206,7 +209,6 @@ namespace QuantLib
             ((d == 12 || d == 13 || d == 14) && m == September && y == 2019) ||
             (((d == 30 && m == September) || ((d == 1 || d == 2) && m == October)) && y == 2020) ||
             ((d == 20 || d == 21 || d == 22) && m == September && y == 2021) ||
-            ((d == 9 || d == 10 || d == 11) && m == September && y == 2022) ||
             ((d >= 9 && d <= 12) && m == September && y == 2022) ||
             ((d == 28 || d == 29 || d == 30) && m == September && y == 2023) ||
             ((d == 16 || d == 17 || d == 18) && m == September && y == 2024) ||
@@ -254,13 +256,9 @@ namespace QuantLib
         Day d = date.dayOfMonth();
         Weekday w = date.weekday();
         Month m = date.month();
-        Year y = date.year();
 
         if ( // Year-end closing
             ((((d == 29 || d == 30) && w == Friday) || d == 31) && m == December))
-            return false;
-        if ( // occasional closing days (KRX day)
-            (d == 6 && m == May && y == 2016) || (d == 2 && m == October && y == 2017))
             return false;
 
         return true;

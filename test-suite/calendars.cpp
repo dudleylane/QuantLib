@@ -31,6 +31,8 @@
 #include <ql/errors.hpp>
 #include <ql/indexes/ibor/sofr.hpp>
 #include <ql/time/calendar.hpp>
+#include <ql/time/calendars/argentina.hpp>
+#include <ql/time/calendars/australia.hpp>
 #include <ql/time/calendars/bespokecalendar.hpp>
 #include <ql/time/calendars/botswana.hpp>
 #include <ql/time/calendars/brazil.hpp>
@@ -47,6 +49,7 @@
 #include <ql/time/calendars/jointcalendar.hpp>
 #include <ql/time/calendars/mexico.hpp>
 #include <ql/time/calendars/newzealand.hpp>
+#include <ql/time/calendars/poland.hpp>
 #include <ql/time/calendars/romania.hpp>
 #include <ql/time/calendars/russia.hpp>
 #include <ql/time/calendars/saudiarabia.hpp>
@@ -55,10 +58,12 @@
 #include <ql/time/calendars/southkorea.hpp>
 #include <ql/time/calendars/taiwan.hpp>
 #include <ql/time/calendars/target.hpp>
+#include <ql/time/calendars/thailand.hpp>
 #include <ql/time/calendars/unitedkingdom.hpp>
 #include <ql/time/calendars/unitedstates.hpp>
 #include <algorithm>
 #include <fstream>
+#include <map>
 
 using namespace QuantLib;
 using namespace boost::unit_test_framework;
@@ -82,6 +87,22 @@ void checkHolidays(const std::vector<Date>& calculated, const std::vector<Date>&
         if (calc.find(d) == calc.end())
             BOOST_ERROR(d << " expected but not calculated");
     }
+}
+
+// Dates of one year, each given by its month and day: 1225 is December 25th.
+std::vector<Date> datesOf(Year y, const std::vector<Integer>& monthsAndDays)
+{
+    std::vector<Date> dates;
+    for (Integer n : monthsAndDays)
+        dates.emplace_back(n % 100, Month(n / 100), y);
+    return dates;
+}
+
+// The holidays on weekdays, year by year, against a market's own list of them.
+void checkYears(const Calendar& c, const std::map<Year, std::vector<Integer>>& expected)
+{
+    for (const auto& [y, days] : expected)
+        checkHolidays(c.holidayList(Date(1, January, y), Date(31, December, y)), datesOf(y, days));
 }
 
 BOOST_AUTO_TEST_CASE(testModifiedCalendars)
@@ -278,6 +299,17 @@ BOOST_AUTO_TEST_CASE(testUSGovernmentBondMarket)
 
     Calendar c = UnitedStates(UnitedStates::GovernmentBond);
     checkHolidays(c.holidayList(Date(1, January, 2004), Date(31, December, 2004)), expectedHol);
+}
+
+BOOST_AUTO_TEST_CASE(testUSGovernmentBondMarketInSeptember2001)
+{
+    BOOST_TEST_MESSAGE("Testing the US government bond market's closure in September 2001...");
+
+    // it closed early on the 11th, and opened again on the 13th
+    const Calendar c = UnitedStates(UnitedStates::GovernmentBond);
+    BOOST_CHECK(c.isBusinessDay(Date(11, September, 2001)));
+    BOOST_CHECK(c.isHoliday(Date(12, September, 2001)));
+    BOOST_CHECK(c.isBusinessDay(Date(13, September, 2001)));
 }
 
 BOOST_AUTO_TEST_CASE(testUSNewYorkStockExchange)
@@ -1563,6 +1595,7 @@ BOOST_AUTO_TEST_CASE(testSouthKoreanSettlement)
     expectedHol.emplace_back(1, March, 2016);
     expectedHol.emplace_back(13, April, 2016);
     expectedHol.emplace_back(5, May, 2016);
+    expectedHol.emplace_back(6, May, 2016);
     expectedHol.emplace_back(6, June, 2016);
     expectedHol.emplace_back(15, August, 2016);
     expectedHol.emplace_back(14, September, 2016);
@@ -1578,6 +1611,7 @@ BOOST_AUTO_TEST_CASE(testSouthKoreanSettlement)
     expectedHol.emplace_back(9, May, 2017);
     expectedHol.emplace_back(6, June, 2017);
     expectedHol.emplace_back(15, August, 2017);
+    expectedHol.emplace_back(2, October, 2017);
     expectedHol.emplace_back(3, October, 2017);
     expectedHol.emplace_back(4, October, 2017);
     expectedHol.emplace_back(5, October, 2017);
@@ -1729,6 +1763,7 @@ BOOST_AUTO_TEST_CASE(testSouthKoreanSettlement)
     expectedHol.emplace_back(9, February, 2027);
     expectedHol.emplace_back(1, March, 2027);
     // expectedHol.emplace_back(1, May, 2027);    // Saturday
+    expectedHol.emplace_back(3, May, 2027);
     expectedHol.emplace_back(5, May, 2027);
     expectedHol.emplace_back(13, May, 2027);
     // expectedHol.emplace_back(6, June, 2027);    // Sunday
@@ -1746,6 +1781,7 @@ BOOST_AUTO_TEST_CASE(testSouthKoreanSettlement)
     expectedHol.emplace_back(27, January, 2028);
     expectedHol.emplace_back(28, January, 2028);
     expectedHol.emplace_back(1, March, 2028);
+    expectedHol.emplace_back(12, April, 2028);
     expectedHol.emplace_back(1, May, 2028);
     expectedHol.emplace_back(2, May, 2028);
     expectedHol.emplace_back(5, May, 2028);
@@ -1815,6 +1851,7 @@ BOOST_AUTO_TEST_CASE(testSouthKoreanSettlement)
     expectedHol.emplace_back(12, February, 2032);
     expectedHol.emplace_back(1, March, 2032);
     // expectedHol.emplace_back(1, May, 2032);    // Saturday
+    expectedHol.emplace_back(3, May, 2032);
     expectedHol.emplace_back(5, May, 2032);
     expectedHol.emplace_back(17, May, 2032);
     // expectedHol.emplace_back(6, June, 2032);    // Sunday
@@ -1833,6 +1870,7 @@ BOOST_AUTO_TEST_CASE(testSouthKoreanSettlement)
     expectedHol.emplace_back(2, February, 2033);
     expectedHol.emplace_back(1, March, 2033);
     // expectedHol.emplace_back(1, May, 2033);    // Sunday
+    expectedHol.emplace_back(2, May, 2033);
     expectedHol.emplace_back(5, May, 2033);
     expectedHol.emplace_back(6, May, 2033);
     expectedHol.emplace_back(6, June, 2033);
@@ -1919,6 +1957,7 @@ BOOST_AUTO_TEST_CASE(testSouthKoreanSettlement)
     expectedHol.emplace_back(5, February, 2038);
     expectedHol.emplace_back(1, March, 2038);
     // expectedHol.emplace_back(1, May, 2038);    // Saturday
+    expectedHol.emplace_back(3, May, 2038);
     expectedHol.emplace_back(5, May, 2038);
     expectedHol.emplace_back(11, May, 2038);
     // expectedHol.emplace_back(6, June, 2038);    // Sunday
@@ -1938,6 +1977,7 @@ BOOST_AUTO_TEST_CASE(testSouthKoreanSettlement)
     expectedHol.emplace_back(1, March, 2039);
     // expectedHol.emplace_back(1, May, 2039);    // Sunday
     expectedHol.emplace_back(2, May, 2039);
+    expectedHol.emplace_back(3, May, 2039);
     expectedHol.emplace_back(5, May, 2039);
     expectedHol.emplace_back(6, June, 2039);
     // expectedHol.emplace_back(17, July, 2039);    // Sunday
@@ -2023,6 +2063,7 @@ BOOST_AUTO_TEST_CASE(testSouthKoreanSettlement)
     expectedHol.emplace_back(1, February, 2044);
     expectedHol.emplace_back(1, March, 2044);
     // expectedHol.emplace_back(1, May, 2044);    // Sunday
+    expectedHol.emplace_back(2, May, 2044);
     expectedHol.emplace_back(5, May, 2044);
     expectedHol.emplace_back(6, May, 2044);
     expectedHol.emplace_back(6, June, 2044);
@@ -2109,6 +2150,7 @@ BOOST_AUTO_TEST_CASE(testSouthKoreanSettlement)
     expectedHol.emplace_back(3, February, 2049);
     expectedHol.emplace_back(1, March, 2049);
     // expectedHol.emplace_back(1, May, 2049);    // Saturday
+    expectedHol.emplace_back(3, May, 2049);
     expectedHol.emplace_back(5, May, 2049);
     expectedHol.emplace_back(10, May, 2049);
     // expectedHol.emplace_back(6, June, 2049);    // Sunday
@@ -2127,6 +2169,7 @@ BOOST_AUTO_TEST_CASE(testSouthKoreanSettlement)
     expectedHol.emplace_back(25, January, 2050);
     expectedHol.emplace_back(1, March, 2050);
     // expectedHol.emplace_back(1, May, 2050);    // Sunday
+    expectedHol.emplace_back(2, May, 2050);
     expectedHol.emplace_back(5, May, 2050);
     expectedHol.emplace_back(30, May, 2050);
     expectedHol.emplace_back(6, June, 2050);
@@ -2509,6 +2552,7 @@ BOOST_AUTO_TEST_CASE(testKoreaStockExchange)
     expectedHol.emplace_back(9, February, 2027);
     expectedHol.emplace_back(1, March, 2027);
     // expectedHol.emplace_back(1, May, 2027);    // Saturday
+    expectedHol.emplace_back(3, May, 2027);
     expectedHol.emplace_back(5, May, 2027);
     expectedHol.emplace_back(13, May, 2027);
     // expectedHol.emplace_back(6, June, 2027);    // Sunday
@@ -2527,6 +2571,7 @@ BOOST_AUTO_TEST_CASE(testKoreaStockExchange)
     expectedHol.emplace_back(27, January, 2028);
     expectedHol.emplace_back(28, January, 2028);
     expectedHol.emplace_back(1, March, 2028);
+    expectedHol.emplace_back(12, April, 2028);
     expectedHol.emplace_back(1, May, 2028);
     expectedHol.emplace_back(2, May, 2028);
     expectedHol.emplace_back(5, May, 2028);
@@ -2600,6 +2645,7 @@ BOOST_AUTO_TEST_CASE(testKoreaStockExchange)
     expectedHol.emplace_back(12, February, 2032);
     expectedHol.emplace_back(1, March, 2032);
     // expectedHol.emplace_back(1, May, 2032);    // Saturday
+    expectedHol.emplace_back(3, May, 2032);
     expectedHol.emplace_back(5, May, 2032);
     expectedHol.emplace_back(17, May, 2032);
     // expectedHol.emplace_back(6, June, 2032);    // Sunday
@@ -2619,6 +2665,7 @@ BOOST_AUTO_TEST_CASE(testKoreaStockExchange)
     expectedHol.emplace_back(2, February, 2033);
     expectedHol.emplace_back(1, March, 2033);
     // expectedHol.emplace_back(1, May, 2033);    // Sunday
+    expectedHol.emplace_back(2, May, 2033);
     expectedHol.emplace_back(5, May, 2033);
     expectedHol.emplace_back(6, May, 2033);
     expectedHol.emplace_back(6, June, 2033);
@@ -2710,6 +2757,7 @@ BOOST_AUTO_TEST_CASE(testKoreaStockExchange)
     expectedHol.emplace_back(5, February, 2038);
     expectedHol.emplace_back(1, March, 2038);
     // expectedHol.emplace_back(1, May, 2038);    // Saturday
+    expectedHol.emplace_back(3, May, 2038);
     expectedHol.emplace_back(5, May, 2038);
     expectedHol.emplace_back(11, May, 2038);
     // expectedHol.emplace_back(6, June, 2038);    // Sunday
@@ -2730,6 +2778,7 @@ BOOST_AUTO_TEST_CASE(testKoreaStockExchange)
     expectedHol.emplace_back(1, March, 2039);
     // expectedHol.emplace_back(1, May, 2039);    // Sunday
     expectedHol.emplace_back(2, May, 2039);
+    expectedHol.emplace_back(3, May, 2039);
     expectedHol.emplace_back(5, May, 2039);
     expectedHol.emplace_back(6, June, 2039);
     // expectedHol.emplace_back(17, July, 2039);    // Sunday
@@ -2820,6 +2869,7 @@ BOOST_AUTO_TEST_CASE(testKoreaStockExchange)
     expectedHol.emplace_back(1, February, 2044);
     expectedHol.emplace_back(1, March, 2044);
     // expectedHol.emplace_back(1, May, 2044);    // Sunday
+    expectedHol.emplace_back(2, May, 2044);
     expectedHol.emplace_back(5, May, 2044);
     expectedHol.emplace_back(6, May, 2044);
     expectedHol.emplace_back(6, June, 2044);
@@ -2911,6 +2961,7 @@ BOOST_AUTO_TEST_CASE(testKoreaStockExchange)
     expectedHol.emplace_back(3, February, 2049);
     expectedHol.emplace_back(1, March, 2049);
     // expectedHol.emplace_back(1, May, 2049);    // Saturday
+    expectedHol.emplace_back(3, May, 2049);
     expectedHol.emplace_back(5, May, 2049);
     expectedHol.emplace_back(10, May, 2049);
     // expectedHol.emplace_back(6, June, 2049);    // Sunday
@@ -2930,6 +2981,7 @@ BOOST_AUTO_TEST_CASE(testKoreaStockExchange)
     expectedHol.emplace_back(25, January, 2050);
     expectedHol.emplace_back(1, March, 2050);
     // expectedHol.emplace_back(1, May, 2050);    // Sunday
+    expectedHol.emplace_back(2, May, 2050);
     expectedHol.emplace_back(5, May, 2050);
     expectedHol.emplace_back(30, May, 2050);
     expectedHol.emplace_back(6, June, 2050);
@@ -3211,8 +3263,28 @@ BOOST_AUTO_TEST_CASE(testChinaSSE)
     expectedHol.emplace_back(6, Oct, 2026);
     expectedHol.emplace_back(7, Oct, 2026);
 
+    // China Shanghai Securities Exchange holiday list in the year 2027
+    expectedHol.emplace_back(1, January, 2027);
+    expectedHol.emplace_back(5, February, 2027);
+    expectedHol.emplace_back(8, February, 2027);
+    expectedHol.emplace_back(9, February, 2027);
+    expectedHol.emplace_back(10, February, 2027);
+    expectedHol.emplace_back(11, February, 2027);
+    expectedHol.emplace_back(12, February, 2027);
+    expectedHol.emplace_back(5, April, 2027);
+    expectedHol.emplace_back(3, May, 2027);
+    expectedHol.emplace_back(4, May, 2027);
+    expectedHol.emplace_back(5, May, 2027);
+    expectedHol.emplace_back(9, June, 2027);
+    expectedHol.emplace_back(15, September, 2027);
+    expectedHol.emplace_back(1, October, 2027);
+    expectedHol.emplace_back(4, October, 2027);
+    expectedHol.emplace_back(5, October, 2027);
+    expectedHol.emplace_back(6, October, 2027);
+    expectedHol.emplace_back(7, October, 2027);
+
     Calendar c = China(China::SSE);
-    checkHolidays(c.holidayList(Date(1, January, 2014), Date(31, December, 2026)), expectedHol);
+    checkHolidays(c.holidayList(Date(1, January, 2014), Date(31, December, 2027)), expectedHol);
 }
 
 BOOST_AUTO_TEST_CASE(testChinaIB)
@@ -3327,9 +3399,16 @@ BOOST_AUTO_TEST_CASE(testChinaIB)
     expectedWorkingWeekEnds.emplace_back(20, Sep, 2026);
     expectedWorkingWeekEnds.emplace_back(10, Oct, 2026);
 
+    // China Inter Bank working weekends list in the year 2027
+    expectedWorkingWeekEnds.emplace_back(31, January, 2027);
+    expectedWorkingWeekEnds.emplace_back(14, February, 2027);
+    expectedWorkingWeekEnds.emplace_back(8, May, 2027);
+    expectedWorkingWeekEnds.emplace_back(26, September, 2027);
+    expectedWorkingWeekEnds.emplace_back(9, October, 2027);
+
     Calendar c = China(China::IB);
     Date start(1, Jan, 2014);
-    Date end(31, Dec, 2026);
+    Date end(31, Dec, 2027);
 
     Size k = 0;
 
@@ -3957,6 +4036,41 @@ BOOST_AUTO_TEST_CASE(testHongKongExchangeIn2026)
     checkHolidays(c.holidayList(Date(1, January, 2026), Date(31, December, 2026)), expected);
 }
 
+BOOST_AUTO_TEST_CASE(testHongKongExchangeFrom2007To2027)
+{
+    BOOST_TEST_MESSAGE("Testing the Hong Kong exchange's holidays from 2007 to 2027...");
+
+    // the government's lists of general holidays, on which the exchange doesn't trade
+    const std::map<Year, std::vector<Integer>> listed = {
+        {2007, {101, 219, 220, 405, 406, 409, 501, 524, 619, 702, 926, 1001, 1019, 1225, 1226}},
+        {2008, {101, 207, 208, 321, 324, 404, 501, 512, 609, 701, 915, 1001, 1007, 1225, 1226}},
+        {2009, {101, 126, 127, 128, 410, 413, 501, 528, 701, 1001, 1026, 1225}},
+        {2010, {101, 215, 216, 402, 405, 406, 521, 616, 701, 923, 1001, 1227}},
+        {2011, {203, 204, 405, 422, 425, 502, 510, 606, 701, 913, 1005, 1226, 1227}},
+        {2012, {102, 123, 124, 125, 404, 406, 409, 501, 702, 1001, 1002, 1023, 1225, 1226}},
+        {2013, {101, 211, 212, 213, 329, 401, 404, 501, 517, 612, 701, 920, 1001, 1014, 1225, 1226}},
+        {2014, {101, 131, 203, 418, 421, 501, 506, 602, 701, 909, 1001, 1002, 1225, 1226}},
+        {2015, {101, 219, 220, 403, 406, 407, 501, 525, 701, 903, 928, 1001, 1021, 1225}},
+        {2016, {101, 208, 209, 210, 325, 328, 404, 502, 609, 701, 916, 1010, 1226, 1227}},
+        {2017, {102, 130, 131, 404, 414, 417, 501, 503, 530, 1002, 1005, 1225, 1226}},
+        {2018, {101, 216, 219, 330, 402, 405, 501, 522, 618, 702, 925, 1001, 1017, 1225, 1226}},
+        {2019, {101, 205, 206, 207, 405, 419, 422, 501, 513, 607, 701, 1001, 1007, 1225, 1226}},
+        {2020, {101, 127, 128, 410, 413, 430, 501, 625, 701, 1001, 1002, 1026, 1225}},
+        {2021, {101, 212, 215, 402, 405, 406, 519, 614, 701, 922, 1001, 1014, 1227}},
+        {2022, {201, 202, 203, 405, 415, 418, 502, 509, 603, 701, 912, 1004, 1226, 1227}},
+        {2023, {102, 123, 124, 125, 405, 407, 410, 501, 526, 622, 1002, 1023, 1225, 1226}},
+        {2024, {101, 212, 213, 329, 401, 404, 501, 515, 610, 701, 918, 1001, 1011, 1225, 1226}},
+        {2025, {101, 129, 130, 131, 404, 418, 421, 501, 505, 701, 1001, 1007, 1029, 1225, 1226}},
+        {2026, {101, 217, 218, 219, 403, 406, 407, 501, 525, 619, 701, 1001, 1019, 1225}},
+        {2027, {101, 208, 209, 326, 329, 405, 513, 609, 701, 916, 1001, 1008, 1227}}};
+    const Calendar c = HongKong(HongKong::HKEx);
+    checkYears(c, listed);
+
+    // the day after Christmas and Boxing Day, when one or both fall on a weekend, before those lists
+    BOOST_CHECK(c.isHoliday(Date(27, December, 2004)));
+    BOOST_CHECK(c.isHoliday(Date(27, December, 2005)));
+}
+
 BOOST_AUTO_TEST_CASE(testSingaporeExchangeIn2027)
 {
     BOOST_TEST_MESSAGE("Testing the Singapore exchange's holidays in 2027...");
@@ -4156,6 +4270,16 @@ BOOST_AUTO_TEST_CASE(testTaiwanExchangeIn2025And2026)
     };
     const Calendar c = Taiwan();
     checkHolidays(c.holidayList(Date(1, January, 2025), Date(31, December, 2026)), expected);
+}
+
+BOOST_AUTO_TEST_CASE(testTaiwanExchangeIn2027)
+{
+    BOOST_TEST_MESSAGE("Testing the Taiwan Stock Exchange's holidays of 2027...");
+
+    // from TWSE's holiday schedule, as those of 2025 and 2026
+    checkYears(
+        Taiwan(),
+        {{2027, {101, 202, 203, 204, 205, 208, 209, 210, 301, 405, 406, 430, 609, 915, 928, 1011, 1025, 1224, 1231}}});
 }
 
 BOOST_AUTO_TEST_CASE(testTaiwanMovesHolidaysOffWeekends)
@@ -4459,6 +4583,15 @@ BOOST_AUTO_TEST_CASE(testIndonesiaExchangeAgainstItsSessions)
     BOOST_CHECK(c.isHoliday(Date(1, June, 2029)));
 }
 
+BOOST_AUTO_TEST_CASE(testIndonesiaExchangeIn2027)
+{
+    BOOST_TEST_MESSAGE("Testing the Indonesia Stock Exchange's holidays of 2027...");
+
+    // from the exchange's announcement of September 2026
+    checkYears(Indonesia(), {{2027, {101, 105, 205, 308, 309, 310, 311, 312, 315,  325,
+                                     326, 506, 517, 518, 519, 520, 601, 817, 1224, 1231}}});
+}
+
 BOOST_AUTO_TEST_CASE(testIndonesiaClosuresBefore2015)
 {
     BOOST_TEST_MESSAGE("Testing Indonesia's closures before 2015...");
@@ -4477,6 +4610,22 @@ BOOST_AUTO_TEST_CASE(testIndonesiaClosuresBefore2015)
 
     // and it traded on this one, a Wednesday, which the block for 2007 had closed in place of December 24th
     BOOST_CHECK(c.isBusinessDay(Date(24, October, 2007)));
+}
+
+BOOST_AUTO_TEST_CASE(testIndiaClearingHolidaysIn2027)
+{
+    BOOST_TEST_MESSAGE("Testing India's clearing holidays for 2027 against NSE Clearing's list...");
+
+    // NCL/CMPT/78129
+    const std::vector<Date> expected = {
+        Date(26, January, 2027), Date(19, February, 2027), Date(10, March, 2027), Date(22, March, 2027),
+        Date(26, March, 2027),   Date(1, April, 2027),     Date(7, April, 2027),  Date(14, April, 2027),
+        Date(15, April, 2027),   Date(19, April, 2027),    Date(17, May, 2027),   Date(20, May, 2027),
+        Date(16, June, 2027),    Date(29, October, 2027),
+    };
+
+    const Calendar c = India();
+    checkHolidays(c.holidayList(Date(1, January, 2027), Date(31, December, 2027)), expected);
 }
 
 BOOST_AUTO_TEST_CASE(testIndiaClearingHolidaysIn2026)
@@ -4978,6 +5127,213 @@ BOOST_AUTO_TEST_CASE(testSaudiArabiaAgainstDailySessionsFrom2002To2007)
         const bool closed = weekend || std::find(closures.begin(), closures.end(), d) != closures.end();
         BOOST_CHECK_MESSAGE(c.isHoliday(d) == closed, d << (closed ? " had no session" : " had a session"));
     }
+}
+
+BOOST_AUTO_TEST_CASE(testBuenosAiresAgainstItsSessions)
+{
+    BOOST_TEST_MESSAGE("Testing the Buenos Aires exchange's holidays against the days it traded...");
+
+    // the weekdays with no session: until December 23rd, 2026 those on which four companies' shares didn't trade and,
+    // from 2013 to October 2018, the index has no value, less days missing from that data; after it by the laws
+    const std::map<Year, std::vector<Integer>> closures = {
+        {2005, {324, 325, 525, 620, 815, 1010, 1208, 1230}},
+        {2006, {324, 413, 414, 501, 525, 619, 821, 1016, 1106, 1208, 1225, 1229}},
+        {2007, {101, 402, 405, 406, 501, 525, 618, 709, 820, 1015, 1106, 1224, 1225, 1231}},
+        {2008, {101, 320, 321, 324, 402, 501, 616, 709, 818, 1013, 1106, 1208, 1224, 1225, 1231}},
+        {2009, {101, 324, 402, 409, 410, 501, 525, 615, 709, 710, 817, 1012, 1106, 1208, 1225, 1231}},
+        {2010, {101, 324, 401, 402, 524, 525, 621, 709, 816, 1011, 1027, 1122, 1208, 1224, 1231}},
+        {2011, {307, 308, 324, 325, 421, 422, 525, 620, 822, 1010, 1128, 1208, 1209, 1230}},
+        {2012, {220, 221, 227, 402, 405, 406, 430, 501, 525, 620, 709, 820, 924, 1008, 1106, 1126, 1224, 1225, 1231}},
+        {2013,
+         {101, 131, 211, 212, 220, 328, 329, 401, 402, 501, 620, 621, 709, 819, 1014, 1106, 1125, 1224, 1225, 1231}},
+        {2014,
+         {101, 303, 304, 324, 402, 417, 418, 501, 502, 620, 709, 818, 1013, 1106, 1124, 1208, 1224, 1225, 1226, 1231}},
+        {2015, {101, 216, 217, 323, 324, 402, 403, 501, 525, 709, 817, 1012, 1106, 1127, 1207, 1208, 1224, 1225, 1231}},
+        {2016, {101, 208, 209, 324, 325, 525, 617, 620, 708, 815, 1010, 1128, 1208, 1209, 1230}},
+        {2017, {227, 228, 324, 413, 414, 501, 525, 620, 821, 1016, 1106, 1120, 1208, 1225}},
+        {2018, {101, 212, 213, 329, 330, 402, 430, 501, 525, 620, 709, 820, 1015, 1106, 1119, 1130, 1224, 1225, 1231}},
+        {2019, {101, 304, 305, 402, 418, 419, 501, 617, 620, 708, 709, 819, 1014, 1118, 1224, 1225, 1231}},
+        {2020, {101, 224, 225, 323,  324,  331,  409,  410,  501,  525, 615,
+                709, 710, 817, 1012, 1123, 1207, 1208, 1224, 1225, 1231}},
+        {2021, {101, 215, 216, 324, 401, 402, 524, 525, 621, 709, 816, 1008, 1011, 1122, 1208, 1224, 1231}},
+        {2022, {228, 301, 324, 414, 415, 518, 525, 617, 620, 815, 902, 1007, 1010, 1121, 1208, 1209}},
+        {2023, {220, 221, 324, 406, 407, 501, 525, 526, 619, 620, 821, 1013, 1016, 1106, 1120, 1208, 1225}},
+        {2024, {101, 212, 213, 328, 329, 401, 402, 501, 617, 620, 621, 709, 1011, 1118, 1225, 1231}},
+        {2025, {101, 303, 304, 324, 402, 417, 418, 501, 502, 616, 620, 709, 815, 1010, 1124, 1208, 1225, 1231}},
+        {2026, {101, 216, 217, 324, 402, 403, 501, 525, 615, 709, 817, 1012, 1109, 1110, 1123, 1208, 1225, 1231}},
+        {2027, {101, 208, 209, 324, 325, 326, 402, 525, 621, 709, 816, 1011, 1208, 1231}}};
+    const Calendar c = Argentina(Argentina::Merval);
+    checkYears(c, closures);
+
+    // April 2nd and October 12th moved in these years, the second to a Monday that a decree or a law gives; and the
+    // exchange opened on Christmas Eve and New Year's Eve from 2002 to 2004
+    const std::vector<Date> closed = {
+        {2, April, 2001},  {8, October, 2001},  {1, April, 2002}, {14, October, 2002},
+        {31, March, 2003}, {13, October, 2003}, {5, April, 2004}, {11, October, 2004},
+    };
+    for (const Date& d : closed)
+        BOOST_CHECK_MESSAGE(c.isHoliday(d), d << " should be a holiday");
+    const std::vector<Date> open = {
+        {15, October, 2001},  {24, December, 2002}, {31, December, 2002}, {24, December, 2003},
+        {31, December, 2003}, {24, December, 2004}, {31, December, 2004},
+    };
+    for (const Date& d : open)
+        BOOST_CHECK_MESSAGE(c.isBusinessDay(d), d << " should be a business day");
+}
+
+BOOST_AUTO_TEST_CASE(testJapanAgainstTheGovernmentsList)
+{
+    BOOST_TEST_MESSAGE("Testing Japan's holidays against the government's list from 1955 to 2027...");
+
+    // the Cabinet Office's list of holidays, those on weekdays
+    const std::map<Year, std::vector<Integer>> listed = {
+        {1955, {321, 429, 503, 505, 1103, 1123}},
+        {1956, {321, 503, 1123}},
+        {1957, {101, 115, 321, 429, 503, 923}},
+        {1958, {101, 115, 321, 429, 505, 923, 1103}},
+        {1959, {101, 115, 410, 429, 505, 924, 1103, 1123}},
+        {1960, {101, 115, 429, 503, 505, 923, 1103, 1123}},
+        {1961, {321, 503, 505, 1103, 1123}},
+        {1962, {101, 115, 321, 503, 1123}},
+        {1963, {101, 115, 321, 429, 503, 924}},
+        {1964, {101, 115, 320, 429, 505, 923, 1103, 1123}},
+        {1965, {101, 115, 429, 503, 505, 923, 1103, 1123}},
+        {1966, {321, 429, 503, 505, 915, 923, 1010, 1103, 1123}},
+        {1967, {321, 503, 505, 915, 1010, 1103, 1123}},
+        {1968, {101, 115, 320, 429, 503, 923, 1010}},
+        {1969, {101, 115, 211, 321, 429, 505, 915, 923, 1010, 1103}},
+        {1970, {101, 115, 211, 429, 505, 915, 923, 1103, 1123}},
+        {1971, {101, 115, 211, 429, 503, 505, 915, 924, 1103, 1123}},
+        {1972, {211, 320, 503, 505, 915, 1010, 1103, 1123}},
+        {1973, {101, 115, 321, 430, 503, 924, 1010, 1123}},
+        {1974, {101, 115, 211, 321, 429, 503, 506, 916, 923, 1010, 1104}},
+        {1975, {101, 115, 211, 321, 429, 505, 915, 924, 1010, 1103, 1124}},
+        {1976, {101, 115, 211, 429, 503, 505, 915, 923, 1011, 1103, 1123}},
+        {1977, {211, 321, 429, 503, 505, 915, 923, 1010, 1103, 1123}},
+        {1978, {102, 116, 321, 503, 505, 915, 1010, 1103, 1123}},
+        {1979, {101, 115, 212, 321, 430, 503, 924, 1010, 1123}},
+        {1980, {101, 115, 211, 320, 429, 505, 915, 923, 1010, 1103, 1124}},
+        {1981, {101, 115, 211, 429, 504, 505, 915, 923, 1103, 1123}},
+        {1982, {101, 115, 211, 322, 429, 503, 505, 915, 923, 1011, 1103, 1123}},
+        {1983, {211, 321, 429, 503, 505, 915, 923, 1010, 1103, 1123}},
+        {1984, {102, 116, 320, 430, 503, 924, 1010, 1123}},
+        {1985, {101, 115, 211, 321, 429, 503, 506, 916, 923, 1010, 1104}},
+        {1986, {101, 115, 211, 321, 429, 505, 915, 923, 1010, 1103, 1124}},
+        {1987, {101, 115, 211, 429, 504, 505, 915, 923, 1103, 1123}},
+        {1988, {101, 115, 211, 321, 429, 503, 504, 505, 915, 923, 1010, 1103, 1123}},
+        {1989, {102, 116, 224, 321, 503, 504, 505, 915, 1010, 1103, 1123}},
+        {1990, {101, 115, 212, 321, 430, 503, 504, 924, 1010, 1112, 1123, 1224}},
+        {1991, {101, 115, 211, 321, 429, 503, 506, 916, 923, 1010, 1104, 1223}},
+        {1992, {101, 115, 211, 320, 429, 504, 505, 915, 923, 1103, 1123, 1223}},
+        {1993, {101, 115, 211, 429, 503, 504, 505, 609, 915, 923, 1011, 1103, 1123, 1223}},
+        {1994, {211, 321, 429, 503, 504, 505, 915, 923, 1010, 1103, 1123, 1223}},
+        {1995, {102, 116, 321, 503, 504, 505, 915, 1010, 1103, 1123}},
+        {1996, {101, 115, 212, 320, 429, 503, 506, 916, 923, 1010, 1104, 1223}},
+        {1997, {101, 115, 211, 320, 429, 505, 721, 915, 923, 1010, 1103, 1124, 1223}},
+        {1998, {101, 115, 211, 429, 504, 505, 720, 915, 923, 1103, 1123, 1223}},
+        {1999, {101, 115, 211, 322, 429, 503, 504, 505, 720, 915, 923, 1011, 1103, 1123, 1223}},
+        {2000, {110, 211, 320, 503, 504, 505, 720, 915, 1009, 1103, 1123}},
+        {2001, {101, 108, 212, 320, 430, 503, 504, 720, 924, 1008, 1123, 1224}},
+        {2002, {101, 114, 211, 321, 429, 503, 506, 916, 923, 1014, 1104, 1223}},
+        {2003, {101, 113, 211, 321, 429, 505, 721, 915, 923, 1013, 1103, 1124, 1223}},
+        {2004, {101, 112, 211, 429, 503, 504, 505, 719, 920, 923, 1011, 1103, 1123, 1223}},
+        {2005, {110, 211, 321, 429, 503, 504, 505, 718, 919, 923, 1010, 1103, 1123, 1223}},
+        {2006, {102, 109, 321, 503, 504, 505, 717, 918, 1009, 1103, 1123}},
+        {2007, {101, 108, 212, 321, 430, 503, 504, 716, 917, 924, 1008, 1123, 1224}},
+        {2008, {101, 114, 211, 320, 429, 505, 506, 721, 915, 923, 1013, 1103, 1124, 1223}},
+        {2009, {101, 112, 211, 320, 429, 504, 505, 506, 720, 921, 922, 923, 1012, 1103, 1123, 1223}},
+        {2010, {101, 111, 211, 322, 429, 503, 504, 505, 719, 920, 923, 1011, 1103, 1123, 1223}},
+        {2011, {110, 211, 321, 429, 503, 504, 505, 718, 919, 923, 1010, 1103, 1123, 1223}},
+        {2012, {102, 109, 320, 430, 503, 504, 716, 917, 1008, 1123, 1224}},
+        {2013, {101, 114, 211, 320, 429, 503, 506, 715, 916, 923, 1014, 1104, 1223}},
+        {2014, {101, 113, 211, 321, 429, 505, 506, 721, 915, 923, 1013, 1103, 1124, 1223}},
+        {2015, {101, 112, 211, 429, 504, 505, 506, 720, 921, 922, 923, 1012, 1103, 1123, 1223}},
+        {2016, {101, 111, 211, 321, 429, 503, 504, 505, 718, 811, 919, 922, 1010, 1103, 1123, 1223}},
+        {2017, {102, 109, 320, 503, 504, 505, 717, 811, 918, 1009, 1103, 1123}},
+        {2018, {101, 108, 212, 321, 430, 503, 504, 716, 917, 924, 1008, 1123, 1224}},
+        {2019, {101, 114, 211, 321, 429, 430, 501, 502, 503, 506, 715, 812, 916, 923, 1014, 1022, 1104}},
+        {2020, {101, 113, 211, 224, 320, 429, 504, 505, 506, 723, 724, 810, 921, 922, 1103, 1123}},
+        {2021, {101, 111, 211, 223, 429, 503, 504, 505, 722, 723, 809, 920, 923, 1103, 1123}},
+        {2022, {110, 211, 223, 321, 429, 503, 504, 505, 718, 811, 919, 923, 1010, 1103, 1123}},
+        {2023, {102, 109, 223, 321, 503, 504, 505, 717, 811, 918, 1009, 1103, 1123}},
+        {2024, {101, 108, 212, 223, 320, 429, 503, 506, 715, 812, 916, 923, 1014, 1104}},
+        {2025, {101, 113, 211, 224, 320, 429, 505, 506, 721, 811, 915, 923, 1013, 1103, 1124}},
+        {2026, {101, 112, 211, 223, 320, 429, 504, 505, 506, 720, 811, 921, 922, 923, 1012, 1103, 1123}},
+        {2027, {101, 111, 211, 223, 322, 429, 503, 504, 505, 719, 811, 920, 923, 1011, 1103, 1123}}};
+    const Calendar c = Japan();
+    for (const auto& [y, days] : listed)
+    {
+        // the calendar has the banks' holidays at the turn of the year too
+        std::vector<Date> expected = datesOf(y, days);
+        for (const Date& d : datesOf(y, {102, 103, 1231}))
+        {
+            if (!c.isWeekend(d.weekday()) && std::find(expected.begin(), expected.end(), d) == expected.end())
+                expected.push_back(d);
+        }
+        checkHolidays(c.holidayList(Date(1, January, y), Date(31, December, y)), expected);
+    }
+
+    // equinoxes after 2100, which has no leap day, by the astronomical calculation
+    const std::vector<Date> equinoxes = {
+        {23, September, 2100}, {21, March, 2101},     {23, September, 2101}, {21, March, 2102},     {21, March, 2103},
+        {20, March, 2104},     {23, September, 2104}, {23, September, 2105}, {23, September, 2106},
+    };
+    for (const Date& d : equinoxes)
+        BOOST_CHECK_MESSAGE(c.isHoliday(d), d << " should be a holiday");
+}
+
+BOOST_AUTO_TEST_CASE(testThailandAgainstTheCentralBanksLists)
+{
+    BOOST_TEST_MESSAGE("Testing Thailand's holidays against the Bank of Thailand's lists from 2022 to 2027...");
+
+    // less January 2nd, 2024, which its list gives as cancelled
+    checkYears(
+        Thailand(),
+        {{2022, {103, 216, 406, 413, 414, 415, 502, 504, 516, 603, 713, 728, 729, 812, 1013, 1014, 1024, 1205, 1212}},
+         {2023, {102, 306, 406, 413, 414, 501, 504, 505, 605, 728, 801, 814, 1013, 1023, 1205, 1211, 1229}},
+         {2024, {101, 226, 408, 412, 415, 416, 501, 506, 522, 603, 722, 729, 812, 1014, 1023, 1205, 1210, 1231}},
+         {2025, {101, 212, 407, 414, 415, 501, 505, 512, 602, 603, 710, 728, 811, 812, 1013, 1023, 1205, 1210, 1231}},
+         {2026, {101, 102, 303, 406,  413,  414,  415,  501,  504,  601, 603,
+                 728, 729, 812, 1013, 1016, 1023, 1207, 1210, 1216, 1231}},
+         {2027, {101, 222, 406, 413, 414, 415, 503, 504, 520, 603, 719, 728, 812, 1013, 1025, 1206, 1210, 1231}}});
+}
+
+BOOST_AUTO_TEST_CASE(testAustraliaOnNewSouthWalesHolidays)
+{
+    BOOST_TEST_MESSAGE("Testing Australia's settlement calendar on holidays of New South Wales alone...");
+
+    const Calendar settlement = Australia(Australia::Settlement), exchange = Australia(Australia::ASX);
+
+    // the Monday after an Anzac Day on a Sunday until 2010, and on a weekend in 2026 and 2027; Easter Tuesday, as Anzac
+    // Day was Easter Monday; and the APEC meeting in Sydney
+    const std::vector<Date> closed = {
+        {26, April, 1993},    {26, April, 1999}, {26, April, 2004}, {26, April, 2010},
+        {7, September, 2007}, {26, April, 2011}, {27, April, 2026}, {26, April, 2027},
+    };
+    for (const Date& d : closed)
+        BOOST_CHECK_MESSAGE(settlement.isHoliday(d), d << " should be a holiday");
+
+    // a Saturday until 2025, and a Sunday from 2011 to 2025
+    for (const Date& d : {Date(27, April, 2009), Date(27, April, 2015), Date(27, April, 2020), Date(26, April, 2021)})
+        BOOST_CHECK_MESSAGE(settlement.isBusinessDay(d), d << " should be a business day");
+
+    // the exchange trades on them
+    for (const Date& d : {Date(7, September, 2007), Date(27, April, 2026), Date(26, April, 2027)})
+        BOOST_CHECK_MESSAGE(exchange.isBusinessDay(d), d << " should be a business day on the exchange");
+}
+
+BOOST_AUTO_TEST_CASE(testPolandOnChristmasEve)
+{
+    BOOST_TEST_MESSAGE("Testing that Christmas Eve is a holiday in Poland since 2025...");
+
+    const Calendar settlement = Poland(Poland::Settlement), exchange = Poland(Poland::WSE);
+    for (Year y : {2025, 2026, 2027, 2029})
+        BOOST_CHECK_MESSAGE(settlement.isHoliday(Date(24, December, y)), "December 24th, " << y);
+    BOOST_CHECK(settlement.isBusinessDay(Date(24, December, 2024)));
+
+    // Warsaw's exchange was closed on it before
+    BOOST_CHECK(exchange.isHoliday(Date(24, December, 2024)));
+    BOOST_CHECK(exchange.isHoliday(Date(24, December, 2026)));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

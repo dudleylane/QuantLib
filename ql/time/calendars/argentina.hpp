@@ -30,26 +30,47 @@ namespace QuantLib
 {
 
     //! Argentinian calendars
-    /*! Holidays for the Buenos Aires stock exchange
-        (data from <http://www.merval.sba.com.ar/>):
+    /*! Holidays for the Buenos Aires stock exchange (data from
+        <https://www.byma.com.ar/mercado/calendario-bursatil>, the
+        laws on holidays and, until 2026, the days it traded):
         <ul>
         <li>Saturdays</li>
         <li>Sundays</li>
         <li>New Year's Day, January 1st</li>
+        <li>Carnival Monday and Tuesday (since 2011)</li>
+        <li>Day of Remembrance for Truth and Justice, March 24th (since
+            2006)</li>
         <li>Holy Thursday</li>
         <li>Good Friday</li>
+        <li>Malvinas Day, April 2nd (since 2001; it moved until
+            2006)</li>
         <li>Labour Day, May 1st</li>
         <li>May Revolution, May 25th</li>
-        <li>Death of General Manuel Belgrano, third Monday of June</li>
+        <li>Death of General Martín Miguel de Güemes, June 17th
+            (since 2016; it moves, but not from a Friday)</li>
+        <li>Death of General Manuel Belgrano, June 20th (third Monday
+            of June until 2010)</li>
         <li>Independence Day, July 9th</li>
-        <li>Death of General José de San Martín, third Monday of August</li>
-        <li>Columbus Day, October 12th (moved to preceding Monday if
-            on Tuesday or Wednesday and to following if on Thursday
-            or Friday)</li>
+        <li>Death of General José de San Martín, August 17th (it moves;
+            third Monday of August until 2016)</li>
+        <li>Day of Respect for Cultural Diversity, October 12th (it
+            moves; Columbus Day until 2010, second Monday of October
+            from 2011 to 2016)</li>
+        <li>Bank Workers' Day, November 6th (from 2001 to 2018, and
+            in 2023)</li>
+        <li>National Sovereignty Day, November 20th (it moves; fourth
+            Monday of November from 2010 to 2016)</li>
         <li>Immaculate Conception, December 8th</li>
-        <li>Christmas Eve, December 24th</li>
-        <li>New Year's Eve, December 31th</li>
+        <li>Christmas Eve, December 24th (until 2023)</li>
+        <li>Christmas, December 25th</li>
+        <li>New Year's Eve, December 31st</li>
         </ul>
+        Those that move are kept on the Monday before if on a Tuesday or
+        a Wednesday, and on the Monday after if on a Thursday or a
+        Friday.  On a weekend the government may move them, or not.
+
+        Holidays of a single year, such as those the government adds
+        next to a weekend, are available for 2006-2026 only.
 
         \ingroup calendars
     */

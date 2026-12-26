@@ -38,7 +38,7 @@ namespace QuantLib
         <li>Australia Day, January 26th (possibly moved to Monday)</li>
         <li>Good Friday</li>
         <li>Easter Monday</li>
-        <li>ANZAC Day. April 25th (possibly moved to Monday)</li>
+        <li>ANZAC Day, April 25th</li>
         <li>Queen's Birthday, second Monday in June</li>
         <li>Bank Holiday, first Monday in August</li>
         <li>Labour Day, first Monday in October</li>
@@ -47,6 +47,10 @@ namespace QuantLib
             Tuesday)</li>
         <li>National Day of Mourning for Her Majesty, September 22, 2022</li>
         </ul>
+
+        The settlement calendar has New South Wales' holidays. Its others are the Monday after an ANZAC Day on a
+        Sunday up to 2010, April 26th, 2011, April 27th, 2026, April 26th, 2027 and, for the APEC meeting in
+        Sydney, September 7th, 2007.
 
         \ingroup calendars
     */
