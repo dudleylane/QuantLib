@@ -14,10 +14,22 @@ name: Sanitizers
 # (Examples/Makefile.am has a target for each), with -O, so that each one's output is printed
 # whole when it ends: an example that never ends is the one whose block is missing, and what it
 # had printed may not reach the log.  One at a time, asan's took 8 of its job's 61 minutes in
-# PR #708's run, and asan's job is a pull request's longest.  On this host asan's took 473 s one
-# at a time, 279 s two at a time and 277 s four at a time.  The suite stays one process: run as
-# two or four, asan's processes together took more memory than #710 allowed beside the other
-# jobs' builds (#714).
+# PR #708's run, and asan's job was a pull request's longest.  On this host asan's took 473 s one
+# at a time, 279 s two at a time and 277 s four at a time.
+#
+# Since #714 both run each top-level suite in a process of its own, matrix.suites at a time and
+# the longest first (tools/run_test_suites.py).  As one process, asan's suite took 43 to 86
+# minutes in CI's 40 runs up to 2026-12-25, and its job was the last to end in 39 of them.  As
+# two or four processes with a share of the suites each, asan's grew to between 2.3 and 3.8 GiB
+# apiece, more together than #710 allowed beside the other jobs' builds.  In a process of its own
+# no suite takes more than 1.94 GiB, and the three largest take 5.7 together; the whole suite as
+# one process takes 4.2.  The step's log has each suite's time and memory.
+#
+# What that stopped checking: under these two sanitizers, and under the non-default flags, whose
+# job in Build & Test runs its suites the same way, a suite no longer runs after the suites
+# before it in one process, so what one leaves behind, in a singleton, a static or a cache,
+# doesn't reach the next.  Build & Test's release job and Coverage still run the whole suite as
+# one process, in the default configuration.
 #
 # tsan: ThreadSanitizer, built with Clang, with sessions and the thread-safe observer on.  It
 # reports a data race only where two threads touch the same memory, so it runs only the test
@@ -77,6 +89,8 @@ jobs:
             sanitizer_cxxflags: "-fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer"
             configureflags: ""
             threads_only: false
+            # Suites at a time (the header says why).
+            suites: 3
           # TSan.  Routed through Clang because GCC's TSan refuses to compile
           # std::atomic_thread_fence (gcc bug 93922), and pinned to system GCC 14's libstdc++ with
           # --gcc-install-dir so that Clang doesn't pick up gcc-toolset-15's libstdc++-15
@@ -107,6 +121,7 @@ jobs:
             sanitizer_cxxflags: "-fsanitize=undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
             configureflags: ""
             threads_only: false
+            suites: 4
     steps:
       - name: Set temporary and cache directories
         shell: bash
@@ -182,20 +197,25 @@ jobs:
           if [ -n "${{ matrix.extra_ld }}" ]; then
             export LD_LIBRARY_PATH="${{ matrix.extra_ld }}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           fi
-          filter=()
           if [ "${{ matrix.threads_only }}" = true ]; then
-            filter=(--run_test=@threads)
+            ./test-suite/quantlib-test-suite --run_test=@threads \
+              --logger=JUNIT,error,"$RUNNER_TEMP/junit.xml":HRF,message
+          else
+            # exec: the runner stops a cancelled step by a signal to the step's own process, which is
+            # then the script, so it can end the suites and print what they wrote.
+            exec python3 tools/run_test_suites.py --jobs ${{ matrix.suites }} --out "$RUNNER_TEMP/suites" \
+              -- ./test-suite/quantlib-test-suite
           fi
-          ./test-suite/quantlib-test-suite "${filter[@]}" --logger=JUNIT,error,"$RUNNER_TEMP/junit.xml":HRF,message
 
       - name: No test skipped
         shell: bash
         run: |
-          filtered=()
           if [ "${{ matrix.threads_only }}" = true ]; then
-            filtered=(--filtered "$RUNNER_TEMP/threads.txt")
+            python3 tools/check_no_skipped_tests.py "$RUNNER_TEMP/junit.xml" --config-header ql/config.hpp \
+              --filtered "$RUNNER_TEMP/threads.txt"
+          else
+            python3 tools/check_no_skipped_tests.py "$RUNNER_TEMP"/suites/*.xml --config-header ql/config.hpp
           fi
-          python3 tools/check_no_skipped_tests.py "$RUNNER_TEMP/junit.xml" --config-header ql/config.hpp "${filtered[@]}"
 
       - name: Run examples
         if: ${{ !matrix.threads_only }}

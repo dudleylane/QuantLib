@@ -61,10 +61,11 @@ concurrency:
 #
 # No test skipped: Boost.Test counts a case its precondition turned off neither as a failure nor
 # as an error, so "No errors detected" says nothing about a case that never ran.  Each job that
-# runs the suite writes a JUnit log and tools/check_no_skipped_tests.py fails the job on a skip,
-# except the cases the build's own config header says can't hold (indexed coupons).  Sanitizers'
-# tsan job runs only the cases labelled "threads", and there the check fails unless exactly those
-# ran (sanitizers.yml says why).
+# runs the suite writes a JUnit log, or one for each suite where each has a process of its own
+# (#714), and tools/check_no_skipped_tests.py fails the job on a skip, except the cases the
+# build's own config header says can't hold (indexed coupons).  Sanitizers' tsan job runs only the
+# cases labelled "threads", and there the check fails unless exactly those ran (sanitizers.yml says
+# why).
 
 jobs:
   release:
@@ -179,7 +180,9 @@ jobs:
   # is what is tested.  Left out: --disable-json-marketdata, which the Benchmark workflow builds by
   # hand; and --enable-std-classes (all three std flips at once), --enable-parallel-unit-test-runner
   # and C++26 mode, which CI no longer builds.  Under --enable-indexed-coupons four cases can't hold
-  # and skip (tools/check_no_skipped_tests.py lists them).
+  # and skip (tools/check_no_skipped_tests.py lists them).  Since #714 each top-level suite runs in
+  # a process of its own, four at a time, as in asan's and ubsan's jobs (sanitizers.yml says what
+  # that stopped checking).  OpenMP runs each parallel loop on as many threads as before.
   nondefault:
     name: Non-default configuration (autotools)
     runs-on: [self-hosted, Linux, X64, quantlib-dev]
@@ -248,13 +251,19 @@ jobs:
 
       - name: Run tests
         shell: bash
+        env:
+          # Four processes with eight OpenMP threads each share the CPUs.  By default a thread that
+          # is done with its part of a loop spins until the others are done; here it sleeps.
+          OMP_WAIT_POLICY: passive
         run: |
-          ./test-suite/quantlib-test-suite --logger=JUNIT,error,"$RUNNER_TEMP/junit.xml":HRF,message
+          # exec: sanitizers.yml says why.
+          exec python3 tools/run_test_suites.py --jobs 4 --out "$RUNNER_TEMP/suites" \
+            -- ./test-suite/quantlib-test-suite
 
       - name: No test skipped
         shell: bash
         run: |
-          python3 tools/check_no_skipped_tests.py "$RUNNER_TEMP/junit.xml" --config-header ql/config.hpp
+          python3 tools/check_no_skipped_tests.py "$RUNNER_TEMP"/suites/*.xml --config-header ql/config.hpp
 
       - name: Run examples
         shell: bash
