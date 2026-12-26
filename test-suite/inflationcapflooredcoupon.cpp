@@ -21,6 +21,7 @@
 
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
+#include <ql/cashflows/capflooredinflationcoupon.hpp>
 #include <ql/cashflows/cashflows.hpp>
 #include <ql/cashflows/cashflowvectors.hpp>
 #include <ql/cashflows/inflationcouponpricer.hpp>
@@ -37,15 +38,21 @@
 #include <ql/pricingengines/swap/discountingswapengine.hpp>
 #include <ql/quotes/simplequote.hpp>
 #include <ql/termstructures/inflation/inflationhelpers.hpp>
+#include <ql/termstructures/inflation/interpolatedyoyinflationcurve.hpp>
 #include <ql/termstructures/inflation/piecewiseyoyinflationcurve.hpp>
 #include <ql/termstructures/volatility/inflation/yoyinflationoptionletvolatilitystructure.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
+#include <ql/time/calendars/target.hpp>
 #include <ql/time/calendars/unitedkingdom.hpp>
 #include <ql/time/daycounters/actual360.hpp>
+#include <ql/time/daycounters/actual365fixed.hpp>
 #include <ql/time/daycounters/actualactual.hpp>
 #include <ql/time/daycounters/thirty360.hpp>
 #include <ql/time/schedule.hpp>
 #include <ql/utilities/dataformatters.hpp>
+#include <iomanip>
+#include <string>
+#include <vector>
 
 
 using namespace QuantLib;
@@ -718,6 +725,124 @@ BOOST_AUTO_TEST_CASE(testInstrumentEquality)
     }
     // remove circular refernce
     vars.hy.reset();
+}
+
+BOOST_AUTO_TEST_CASE(testRatesOnOnePricer)
+{
+    BOOST_TEST_MESSAGE("Testing capped and floored year-on-year coupons on one pricer, asked again and after moves...");
+
+    // However often and in whatever order the coupons are asked, and whatever has moved since, each rate is the one of
+    // a coupon made anew on a pricer of its own (#841).
+    const Date today(15, September, 2026), curveStart(1, June, 2026);
+    const DayCounter dayCounter = Actual365Fixed();
+    Settings::instance().evaluationDate() = today;
+    const Handle<YieldTermStructure> nominal(ext::make_shared<FlatForward>(today, 0.03, dayCounter));
+
+    const auto curve = [&](Rate first, Rate last)
+    {
+        return ext::make_shared<InterpolatedYoYInflationCurve<Linear>>(
+            today, std::vector<Date>{curveStart, curveStart + 10 * Years}, std::vector<Rate>{first, last}, Monthly,
+            dayCounter);
+    };
+    RelinkableHandle<YoYInflationTermStructure> inflation(curve(0.02, 0.05));
+    const auto index = ext::make_shared<YYUKRPI>(inflation);
+
+    enum Model
+    {
+        Black,
+        DisplacedBlack,
+        Bachelier
+    };
+    const auto surface = [&](Model model, Real level)
+    {
+        return Handle<YoYOptionletVolatilitySurface>(ext::make_shared<ConstantYoYOptionletVolatility>(
+            model == Black ? 0.30 * level : 0.01 * level, 0, TARGET(), ModifiedFollowing, dayCounter, 3 * Months,
+            Monthly, false));
+    };
+    const auto pricer = [&](Model model, Real level) -> ext::shared_ptr<YoYInflationCouponPricer>
+    {
+        if (model == Black)
+            return ext::make_shared<BlackYoYInflationCouponPricer>(surface(model, level), nominal);
+        if (model == DisplacedBlack)
+            return ext::make_shared<UnitDisplacedBlackYoYInflationCouponPricer>(surface(model, level), nominal);
+        return ext::make_shared<BachelierYoYInflationCouponPricer>(surface(model, level), nominal);
+    };
+
+    struct Contract
+    {
+        Real gearing;
+        Spread spread;
+        Rate cap, floor;
+    };
+    const Rate none = Null<Rate>();
+    const std::vector<Contract> contracts = {{1.0, 0.0, 0.03, none},    {1.0, 0.0, none, 0.03},
+                                             {1.0, 0.0, 0.035, 0.025},  {-0.5, 0.05, 0.036, none},
+                                             {-0.5, 0.05, none, 0.034}, {-0.5, 0.05, 0.036, 0.034}};
+    const std::vector<Date> starts = {Date(15, September, 2027), Date(15, September, 2033)};
+
+    for (const Model model : {Black, DisplacedBlack, Bachelier})
+        for (const Contract& c : contracts)
+            for (const bool onUnderlying : {false, true})
+            {
+                const auto plain = [&](const Date& start)
+                {
+                    return ext::make_shared<YoYInflationCoupon>(start + 1 * Years, 100.0, start, start + 1 * Years, 0,
+                                                                index, 3 * Months, CPI::Flat, dayCounter, c.gearing,
+                                                                c.spread);
+                };
+                const auto coupon = [&](const ext::shared_ptr<YoYInflationCoupon>& underlying,
+                                        const ext::shared_ptr<YoYInflationCouponPricer>& p)
+                {
+                    const Date start = underlying->accrualStartDate(), end = underlying->accrualEndDate();
+                    auto result = onUnderlying ?
+                                      ext::make_shared<CappedFlooredYoYInflationCoupon>(underlying, c.cap, c.floor) :
+                                      ext::make_shared<CappedFlooredYoYInflationCoupon>(
+                                          end, 100.0, start, end, 0, index, 3 * Months, CPI::Flat, dayCounter,
+                                          c.gearing, c.spread, c.cap, c.floor);
+                    result->setPricer(p);
+                    return result;
+                };
+
+                const auto shared = pricer(model, 1.0);
+                const std::vector<ext::shared_ptr<YoYInflationCoupon>> underlyings = {plain(starts.front()),
+                                                                                      plain(starts.back())};
+                const std::vector<ext::shared_ptr<CappedFlooredYoYInflationCoupon>> coupons = {
+                    coupon(underlyings.front(), shared), coupon(underlyings.back(), shared)};
+                const auto check = [&](Real level, const std::string& when)
+                {
+                    // the underlying coupons may have been asked for their own rates before, the later one last
+                    if (onUnderlying)
+                        for (const auto& underlying : underlyings)
+                            underlying->rate();
+
+                    for (const Size i : {0, 1, 0, 1})
+                    {
+                        const Rate found = coupons[i]->rate(),
+                                   expected = coupon(plain(starts[i]), pricer(model, level))->rate();
+                        BOOST_CHECK_MESSAGE(
+                            found == expected,
+                            std::setprecision(12)
+                                << "model " << model << ", gearing " << c.gearing << ", cap " << c.cap << ", floor "
+                                << c.floor << (onUnderlying ? ", on an underlying coupon, " : ", ") << when
+                                << ", the coupon from " << starts[i] << ": " << found << " instead of " << expected);
+                    }
+                };
+
+                check(1.0, "asked in turn");
+                inflation.linkTo(curve(0.03, 0.06));
+                check(1.0, "its index's curve exchanged");
+                Settings::instance().evaluationDate() = today + 90;
+                check(1.0, "the evaluation date moved");
+
+                Flag told;
+                told.registerWith(coupons.front());
+                shared->setCapletVolatility(surface(model, 2.0));
+                BOOST_CHECK_MESSAGE(told.isUp(), "model " << model << ": not told of the pricer's new volatility");
+                check(2.0, "the pricer's volatility exchanged");
+
+                inflation.linkTo(curve(0.02, 0.05));
+                Settings::instance().evaluationDate() = today;
+            }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

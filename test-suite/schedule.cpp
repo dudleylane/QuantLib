@@ -27,6 +27,7 @@
 #include <ql/time/calendars/weekendsonly.hpp>
 #include <ql/time/schedule.hpp>
 #include <map>
+#include <sstream>
 #include <vector>
 
 using namespace QuantLib;
@@ -399,6 +400,62 @@ BOOST_AUTO_TEST_CASE(testEffectiveDateWithEomAdjustment)
     expected[3] = Date(16, March, 2023);
 
     check_dates(s, expected);
+}
+
+BOOST_AUTO_TEST_CASE(testGivenDatesWithEomAdjustment)
+{
+    BOOST_TEST_MESSAGE("Testing that a given first or next-to-last date isn't moved to the end of its month...");
+
+    // Generated dates go to the ends of their months, and from there to a business day; a date that was given goes to
+    // a business day only (#841).
+    for (const Calendar& calendar : {Calendar(NullCalendar()), Calendar(TARGET())})
+        for (const BusinessDayConvention convention : {Unadjusted, Following, ModifiedFollowing, Preceding})
+        {
+            const auto adjusted = [&](const vector<Date>& dates)
+            {
+                vector<Date> result;
+                for (const Date& d : dates)
+                    if (result.empty() || result.back() != calendar.adjust(d, convention))
+                        result.push_back(calendar.adjust(d, convention));
+                return result;
+            };
+            const auto check = [&](const Date& given, const Schedule& schedule, const vector<Date>& dates)
+            {
+                std::ostringstream found, expected;
+                for (const Date& d : schedule.dates())
+                    found << " " << io::iso_date(d);
+                for (const Date& d : adjusted(dates))
+                    expected << " " << io::iso_date(d);
+                BOOST_CHECK_MESSAGE(found.str() == expected.str(), given << " given, " << calendar.name() << ", "
+                                                                         << convention << ":" << found.str()
+                                                                         << " instead of" << expected.str());
+            };
+            const auto make = [&]
+            {
+                return MakeSchedule()
+                    .withCalendar(calendar)
+                    .withTenor(6 * Months)
+                    .withConvention(convention)
+                    .endOfMonth();
+            };
+
+            for (Day day = 1; day <= 31; ++day)
+            {
+                const Date first(day, January, 2026), nextToLast(day, July, 2027);
+                check(first,
+                      make().from(Date(15, December, 2025)).to(Date(31, July, 2027)).withFirstDate(first).backwards(),
+                      {Date(15, December, 2025), first, Date(31, January, 2026), Date(31, July, 2026),
+                       Date(31, January, 2027), Date(31, July, 2027)});
+                check(nextToLast,
+                      make()
+                          .from(Date(31, January, 2026))
+                          .to(Date(31, August, 2027))
+                          .withNextToLastDate(nextToLast)
+                          .forwards(),
+                      {Date(31, January, 2026), Date(31, July, 2026), Date(31, January, 2027), nextToLast,
+                       Date(31, August, 2027)});
+            }
+        }
 }
 
 namespace CdsTests

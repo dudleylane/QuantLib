@@ -862,6 +862,22 @@ BOOST_AUTO_TEST_CASE(testMakeOISDefaultSettlementDays)
         BOOST_CHECK_EQUAL(swap.startDate(), expected);
     }
 
+    // A clone, and another index in the same currency, have the index's default (#841)
+    for (const auto& [name, index] : indices)
+    {
+        const auto clone = ext::dynamic_pointer_cast<OvernightIndex>(index->clone(Handle<YieldTermStructure>()));
+        const auto other = ext::make_shared<OvernightIndex>("another " + name, index->fixingDays(), index->currency(),
+                                                            index->fixingCalendar(), index->dayCounter());
+        const OvernightIndexedSwap swap = MakeOIS(6 * Months, index, 0.01);
+        for (const auto& i : {clone, other})
+        {
+            const OvernightIndexedSwap s = MakeOIS(6 * Months, i, 0.01);
+            BOOST_CHECK_MESSAGE(s.startDate() == swap.startDate(), i->name()
+                                                                       << ": a swap from " << s.startDate() << ", from "
+                                                                       << swap.startDate() << " on " << name);
+        }
+    }
+
     // Test manual override
     for (const auto& [name, index] : indices)
     {

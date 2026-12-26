@@ -26,6 +26,7 @@
 #include <ql/experimental/coupons/proxyibor.hpp>
 #include <ql/indexes/bmaindex.hpp>
 #include <ql/indexes/fallbackiborindex.hpp>
+#include <ql/indexes/ibor/bbsw.hpp>
 #include <ql/indexes/ibor/cdi.hpp>
 #include <ql/indexes/ibor/custom.hpp>
 #include <ql/indexes/ibor/euribor.hpp>
@@ -36,6 +37,7 @@
 #include <ql/quotes/lastfixingquote.hpp>
 #include <ql/quotes/simplequote.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
+#include <ql/time/calendars/australia.hpp>
 #include <ql/time/calendars/bespokecalendar.hpp>
 #include <ql/time/calendars/brazil.hpp>
 #include <ql/time/calendars/target.hpp>
@@ -435,6 +437,67 @@ BOOST_AUTO_TEST_CASE(testCdiCouponsReplicateTheCurve)
         coupon.setPricer(pricer);
         BOOST_CHECK_SMALL(coupon.amount() - (curve->discount(start) / curve->discount(end) - 1.0), 1.0e-12);
     }
+}
+
+BOOST_AUTO_TEST_CASE(testClonesOfCdiAndProxyIbor)
+{
+    BOOST_TEST_MESSAGE("Testing that clones of the CDI and of a ProxyIbor forecast as the index does...");
+
+    // the rate helpers clone their index onto the curve that they build (#841)
+    const Date today(15, June, 2026);
+    Settings::instance().evaluationDate() = today;
+    const auto flat = [&](Rate r)
+    { return Handle<YieldTermStructure>(ext::make_shared<FlatForward>(today, r, Business252(), Compounded, Annual)); };
+    const Handle<YieldTermStructure> another = flat(0.13);
+    const std::vector<Period> periods = {1 * Days, 1 * Months, 1 * Years, 10 * Years};
+
+    const auto cdiClone = Cdi(flat(0.04)).clone(another);
+    const Cdi cdi(another);
+    BOOST_CHECK_MESSAGE(ext::dynamic_pointer_cast<Cdi>(cdiClone) != nullptr, "the clone isn't a Cdi");
+    for (const Period& period : periods)
+    {
+        const Date d = cdi.fixingCalendar().advance(today, period);
+        BOOST_CHECK_MESSAGE(cdiClone->fixing(d) == cdi.fixing(d) && std::fabs(cdiClone->fixing(d) - 0.13) < 1.0e-12,
+                            "the CDI of " << d << ": " << cdiClone->fixing(d) << " from the clone, " << cdi.fixing(d)
+                                          << " from the index");
+    }
+
+    const auto quote = [](Real x) { return Handle<Quote>(ext::make_shared<SimpleQuote>(x)); };
+    const auto proxyClone = ProxyIbor("proxy", 6 * Months, 2, EURCurrency(), TARGET(), ModifiedFollowing, true,
+                                      Actual360(), quote(0.7), ext::make_shared<Euribor6M>(flat(0.04)), quote(1.1))
+                                .clone(another);
+    const Euribor6M euribor(another);
+    for (const Period& period : periods)
+    {
+        const Date d = TARGET().advance(today, period);
+        const Rate expected = 0.7 * euribor.fixing(d) * 1.1;
+        BOOST_CHECK_MESSAGE(proxyClone->fixing(d) == expected, "the proxy's fixing of "
+                                                                   << d << ": " << proxyClone->fixing(d)
+                                                                   << " from the clone instead of " << expected);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testBbswDates)
+{
+    BOOST_TEST_MESSAGE("Testing the dates of the Australian bank bill swap rate against its conventions...");
+
+    // "the same calendar date in the corresponding maturity month", then modified following (#841)
+    const Calendar calendar = Australia();
+    for (Integer months = 1; months <= 6; ++months)
+    {
+        const Bbsw index(months * Months);
+        Size different = 0;
+        for (Date d(1, January, 2026); d <= Date(31, December, 2030); ++d)
+            if (calendar.isBusinessDay(d) &&
+                index.maturityDate(d) != calendar.adjust(d + months * Months, ModifiedFollowing))
+                ++different;
+        BOOST_CHECK_MESSAGE(different == 0, months << " months: " << different
+                                                   << " business days from 2026 to 2030 with another maturity");
+    }
+
+    // over a month's middle on a Sunday, and from the last business day of February
+    BOOST_CHECK_EQUAL(Bbsw6M().maturityDate(Date(15, February, 2027)), Date(16, August, 2027));
+    BOOST_CHECK_EQUAL(Bbsw6M().maturityDate(Date(26, February, 2027)), Date(26, August, 2027));
 }
 
 BOOST_AUTO_TEST_CASE(testFallbackIborIndex)
