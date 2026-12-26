@@ -62,7 +62,9 @@ namespace QuantLib
             // Christmas Day
             || (d == 25 && m == December)
             // Boxing Day
-            || (d == 26 && m == December))
+            || (d == 26 && m == December)
+            // the weekday after them, when one or both fall on a weekend
+            || (d == 27 && (w == Monday || w == Tuesday) && m == December))
             return false;
 
         if (y == 2004)
@@ -195,9 +197,7 @@ namespace QuantLib
                 // Mid-autumn festival
                 || (d == 13 && m == September)
                 // Chung Yeung festival
-                || (d == 5 && m == October)
-                // Second day after Christmas
-                || (d == 27 && m == December))
+                || (d == 5 && m == October))
                 return false;
         }
 
@@ -207,10 +207,8 @@ namespace QuantLib
                 (d >= 23 && d <= 25 && m == January)
                 // Ching Ming Festival
                 || (d == 4 && m == April)
-                // Buddha's birthday
-                || (d == 10 && m == May)
-                // Mid-autumn festival
-                || (d == 1 && m == October)
+                // The day following National Day, itself the day following the mid-autumn festival
+                || (d == 2 && m == October)
                 // Chung Yeung festival
                 || (d == 23 && m == October))
                 return false;
@@ -279,9 +277,7 @@ namespace QuantLib
                 // Mid-autumn festival
                 || (d == 16 && m == September)
                 // Chung Yeung festival
-                || (d == 10 && m == October)
-                // Second day after Christmas
-                || (d == 27 && m == December))
+                || (d == 10 && m == October))
                 return false;
         }
 
@@ -323,6 +319,8 @@ namespace QuantLib
                 ((d >= 5 && d <= 7) && m == February)
                 // Ching Ming Festival
                 || (d == 5 && m == April)
+                // The day following Buddha's birthday
+                || (d == 13 && m == May)
                 // Tuen Ng festival
                 || (d == 7 && m == June)
                 // Chung Yeung festival
@@ -353,8 +351,8 @@ namespace QuantLib
         {
             if ( // Lunar New Year
                 ((d == 12 || d == 15) && m == February)
-                // Ching Ming Festival
-                || (d == 5 && m == April)
+                // The day following Ching Ming Festival, and the one following Easter Monday
+                || ((d == 5 || d == 6) && m == April)
                 // Buddha's birthday
                 || (d == 19 && m == May)
                 // Tuen Ng festival
@@ -451,6 +449,24 @@ namespace QuantLib
                 || (d == 19 && m == June)
                 // The day following Chung Yeung festival
                 || (d == 19 && m == October))
+                return false;
+        }
+
+        // data from https://www.gov.hk/en/about/abouthk/holiday/2027.htm
+        if (y == 2027)
+        {
+            if ( // Lunar New Year
+                ((d == 8 || d == 9) && m == February)
+                // Ching Ming Festival
+                || (d == 5 && m == April)
+                // Buddha's birthday
+                || (d == 13 && m == May)
+                // Tuen Ng festival
+                || (d == 9 && m == June)
+                // Mid-autumn festival
+                || (d == 16 && m == September)
+                // Chung Yeung festival
+                || (d == 8 && m == October))
                 return false;
         }
 

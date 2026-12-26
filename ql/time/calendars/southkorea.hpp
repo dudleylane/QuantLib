@@ -49,6 +49,9 @@ namespace QuantLib
         <li>Hangeul Day, October 9th (from 2013)</li>
         <li>Christmas Day, December 25th</li>
         </ul>
+        One that falls on a weekend is observed on the next weekday that isn't a holiday: Children's Day since 2014,
+        Liberation Day, National Foundation Day and Hangeul Day since 2021, Independence Day since 2022, Christmas Day
+        since 2023, and Labour Day and Constitution Day since 2026.
 
         Other holidays for which no rule is given
         (data available for 2004-2050 only:)
@@ -70,7 +73,6 @@ namespace QuantLib
         <ul>
         <li>Public holidays as listed above</li>
         <li>Year-end closing</li>
-        <li>Occasional closing days</li>
         </ul>
 
         \ingroup calendars

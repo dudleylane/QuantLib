@@ -45,7 +45,7 @@ namespace QuantLib
         </ul>
 
         Other holidays for which no rule is given
-        (data available for 2005-2026 only:)
+        (data available for 2005-2027 only:)
         <ul>
         <li>Idul Adha</li>
         <li>Ied Adha</li>

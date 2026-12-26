@@ -43,10 +43,11 @@ namespace QuantLib
         <li>National Day, October 1st (possibly moved to Monday)</li>
         <li>Christmas, December 25th</li>
         <li>Boxing Day, December 26th</li>
+        <li>December 27th, on a Monday or a Tuesday</li>
         </ul>
 
         Other holidays for which no rule is given
-        (data available for 2004-2026 only:)
+        (data available for 2004-2027 only:)
         <ul>
         <li>Lunar New Year</li>
         <li>Chinese New Year</li>
@@ -57,7 +58,7 @@ namespace QuantLib
         <li>Chung Yeung Festival</li>
         </ul>
 
-        Data from <http://www.hkex.com.hk>
+        Data from <http://www.hkex.com.hk> and <https://www.gov.hk/en/about/abouthk/holiday/>
 
         \ingroup calendars
     */

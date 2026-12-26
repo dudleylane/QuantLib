@@ -99,6 +99,25 @@ BOOST_AUTO_TEST_CASE(ecbDates)
     BOOST_TEST(ECB::isECBdate(knownDate), "unable to add an ECB date");
 }
 
+BOOST_AUTO_TEST_CASE(ecbDatesFrom2025To2028)
+{
+    BOOST_TEST_MESSAGE("Testing the starts of the ECB's maintenance periods from 2025 to 2028...");
+
+    // from the ECB's calendars of reserve maintenance periods
+    const std::vector<Date> expected = {
+        {5, February, 2025},  {12, March, 2025},     {23, April, 2025},   {11, June, 2025},
+        {30, July, 2025},     {17, September, 2025}, {5, November, 2025}, {23, December, 2025},
+        {11, February, 2026}, {25, March, 2026},     {6, May, 2026},      {17, June, 2026},
+        {29, July, 2026},     {16, September, 2026}, {4, November, 2026}, {23, December, 2026},
+        {10, February, 2027}, {24, March, 2027},     {6, May, 2027},      {16, June, 2027},
+        {28, July, 2027},     {15, September, 2027}, {3, November, 2027}, {22, December, 2027},
+        {9, February, 2028},  {29, March, 2028},     {10, May, 2028},     {14, June, 2028},
+        {26, July, 2028},     {13, September, 2028}, {18, October, 2028}, {13, December, 2028},
+    };
+    std::vector<Date> dates = ECB::nextDates(Date(31, December, 2024));
+    BOOST_CHECK_EQUAL_COLLECTIONS(dates.begin(), dates.end(), expected.begin(), expected.end());
+}
+
 BOOST_AUTO_TEST_CASE(ecbGetDateFromCode)
 {
     BOOST_TEST_MESSAGE("Testing conversion of ECB codes to dates...");

@@ -62,6 +62,14 @@ namespace QuantLib
             || ((d > 7 && d <= 14) && w == Monday && m == June)
             // Bank Holiday, first Monday in August
             || (d <= 7 && w == Monday && m == August)
+            // ANZAC Day on a weekend: the Monday after one on a Sunday, up to 2010, and additional holidays in 2026 and
+            // 2027
+            ||
+            (((d == 26 && y <= 2010) || (d == 27 && y == 2026) || (d == 26 && y == 2027)) && w == Monday && m == April)
+            // Easter Tuesday, as Easter Monday fell on ANZAC Day (only 2011)
+            || (d == 26 && m == April && y == 2011)
+            // APEC leaders' meeting in Sydney (only 2007)
+            || (d == 7 && m == September && y == 2007)
             // Labour Day, first Monday in October
             || (d <= 7 && w == Monday && m == October)
             // Christmas, December 25th (possibly Monday or Tuesday)

@@ -43,15 +43,19 @@ namespace QuantLib
         Month m = date.month();
         Year y = date.year();
         // equinox calculation
-        const Time exact_vernal_equinox_time = 20.69115;
+        const Time exact_vernal_equinox_time = 20.68698;
         const Time exact_autumnal_equinox_time = 23.09;
         const Time diff_per_year = 0.242194;
         const Time moving_amount = (y - 2000) * diff_per_year;
-        Integer number_of_leap_years = (y - 2000) / 4 + (y - 2000) / 100 - (y - 2000) / 400;
+        // the leap days since March 2000, negative before it, so the quotients are rounded down
+        const auto quotient = [y](Integer n) { return y >= 2000 ? (y - 2000) / n : -((2000 - y + n - 1) / n); };
+        const Integer number_of_leap_years = quotient(4) - quotient(100) + quotient(400);
         Day ve = // vernal equinox day
             Day(exact_vernal_equinox_time + moving_amount - number_of_leap_years);
         Day ae = // autumnal equinox day
             Day(exact_autumnal_equinox_time + moving_amount - number_of_leap_years);
+        // since April 12th, 1973, a Monday after a holiday on a Sunday is a holiday too
+        const bool observed = w == Monday && (y > 1973 || (y == 1973 && m >= April));
         // checks
         if (isWeekend(w)
             // New Year's Day
@@ -63,25 +67,26 @@ namespace QuantLib
             // Coming of Age Day (2nd Monday in January),
             // was January 15th until 2000
             || (w == Monday && (d >= 8 && d <= 14) && m == January && y >= 2000) ||
-            ((d == 15 || (d == 16 && w == Monday)) && m == January && y < 2000)
-            // National Foundation Day
-            || ((d == 11 || (d == 12 && w == Monday)) && m == February)
+            ((d == 15 || (d == 16 && observed)) && m == January && y < 2000)
+            // National Foundation Day, since 1967
+            || ((d == 11 || (d == 12 && observed)) && m == February && y >= 1967)
             // Emperor's Birthday (Emperor Naruhito)
             || ((d == 23 || (d == 24 && w == Monday)) && m == February && y >= 2020)
             // Emperor's Birthday (Emperor Akihito)
             || ((d == 23 || (d == 24 && w == Monday)) && m == December && (y >= 1989 && y < 2019))
             // Vernal Equinox
-            || ((d == ve || (d == ve + 1 && w == Monday)) && m == March)
-            // Greenery Day
-            || ((d == 29 || (d == 30 && w == Monday)) && m == April)
+            || ((d == ve || (d == ve + 1 && observed)) && m == March)
+            // Showa Day, before 2007 Greenery Day and before 1989 the Emperor's Birthday (Emperor Hirohito)
+            || ((d == 29 || (d == 30 && observed)) && m == April)
             // Constitution Memorial Day
             || (d == 3 && m == May)
-            // Holiday for a Nation
-            || (d == 4 && m == May)
+            // Holiday for a Nation since 1986 and Greenery Day since 2007;
+            // before 1986, only on the Monday after a Constitution Memorial Day
+            || (d == 4 && m == May && (y >= 1986 || observed))
             // Children's Day
             || (d == 5 && m == May)
-            // any of the three above observed later if on Saturday or Sunday
-            || (d == 6 && m == May && (w == Monday || w == Tuesday || w == Wednesday))
+            // Children's Day observed later if on a Sunday, and any of the three above since 2007
+            || (d == 6 && m == May && (observed || ((w == Tuesday || w == Wednesday) && y >= 2007)))
             // Marine Day (3rd Monday in July),
             // was July 20th until 2003, not a holiday before 1996,
             // July 23rd in 2020 due to Olympics games
@@ -97,26 +102,26 @@ namespace QuantLib
             (d == 10 && m == August && y == 2020) ||
             (d == 9 && m == August && y == 2021)
             // Respect for the Aged Day (3rd Monday in September),
-            // was September 15th until 2003
+            // was September 15th from 1966 until 2003
             || (w == Monday && (d >= 15 && d <= 21) && m == September && y >= 2003) ||
-            ((d == 15 || (d == 16 && w == Monday)) && m == September && y < 2003)
+            ((d == 15 || (d == 16 && observed)) && m == September && y >= 1966 && y < 2003)
             // If a single day falls between Respect for the Aged Day
             // and the Autumnal Equinox, it is holiday
             || (w == Tuesday && d + 1 == ae && d >= 16 && d <= 22 && m == September && y >= 2003)
             // Autumnal Equinox
-            || ((d == ae || (d == ae + 1 && w == Monday)) && m == September)
+            || ((d == ae || (d == ae + 1 && observed)) && m == September)
             // Health and Sports Day (2nd Monday in October),
-            // was October 10th until 2000,
+            // was October 10th from 1966 until 2000,
             // July 24th in 2020 due to Olympics games
             // July 23rd in 2021 due to Olympics games
             || (w == Monday && (d >= 8 && d <= 14) && m == October && ((y >= 2000 && y < 2020) || y >= 2022)) ||
-            ((d == 10 || (d == 11 && w == Monday)) && m == October && y < 2000) ||
+            ((d == 10 || (d == 11 && observed)) && m == October && y >= 1966 && y < 2000) ||
             (d == 24 && m == July && y == 2020) ||
             (d == 23 && m == July && y == 2021)
             // National Culture Day
-            || ((d == 3 || (d == 4 && w == Monday)) && m == November)
+            || ((d == 3 || (d == 4 && observed)) && m == November)
             // Labor Thanksgiving Day
-            || ((d == 23 || (d == 24 && w == Monday)) && m == November)
+            || ((d == 23 || (d == 24 && observed)) && m == November)
             // Bank Holiday
             || (d == 31 && m == December)
             // one-shot holidays
