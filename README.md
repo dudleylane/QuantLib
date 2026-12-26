@@ -378,6 +378,7 @@ no longer checks them, and no CI job builds any of them.
 | PR #885 | `ql/pricingengines/basket/choibasketengine.{hpp,cpp}` | `ChoiBasketEngine` takes the number of its integration's nodes from the accuracy that `lambda` asks for. It now keeps to at most 10,000 in a direction and 10 million in all. A basket that asks for more is refused, with the advice to give a maximum number of integration steps: at the default `lambda` that is so from eight assets alike without correlation, or thirteen with a correlation of a half. Given one, the engine prices with fewer nodes, as before, and with at most 10,000 in a direction. |
 | PR #893 | `ql/pricingengines/lookback/mclookbackengine.cpp` | The Monte Carlo engine for partial fixed-strike lookback options takes a path's highest or lowest price over the lookback period. The path's last price now always belongs to that period, whenever it starts. |
 | PR #894 | `ql/experimental/exoticoptions/continuousarithmeticasianvecerengine.cpp` | `ContinuousArithmeticAsianVecerEngine` interpolates the option's value on its mesh. At the mesh's upper end it now does so over the last interval. |
+| PR #896 | `ql/methods/finitedifferences/meshers/fdmblackscholesmesher.cpp` | `FdmBlackScholesMesher` lays its nodes over what the process runs to a maturity. It now checks that the maturity isn't below 0, as it checks the underlying's value, and says so. |
 
 ### New in this fork
 
