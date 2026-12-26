@@ -16,7 +16,7 @@
 
 """Fail when a test-suite run skipped a test case.
 
-Usage: check_no_skipped_tests.py <JUnit file> [--config-header <ql/config.hpp of the build>]
+Usage: check_no_skipped_tests.py <JUnit file>... [--config-header <ql/config.hpp of the build>]
                                  [--filtered <file of the cases the filter selects>]
 
 CI runs quantlib-test-suite with --logger=JUNIT,error,<file>:HRF,message.  Boost.Test writes a
@@ -43,6 +43,13 @@ indexed-coupon skip, as above), no other case ran, and every other case was left
 filter.  A listed case missing from the log fails the run too: the build doesn't compile it, as
 when the tsan job's build loses the thread-safe observer that two of the cases need.  It exits 2
 when no case ran.
+
+Several JUnit files are the logs of one suite run as several processes, as tools/run_test_suites.py
+runs it: each process ran the cases that its --run_test named and reports every other case as
+skipped, with the reason 'disabled'.  The run then passes only when all the files list the same
+cases and each case was picked by exactly one of the processes and ran there (or is an
+indexed-coupon skip, as above).  A case that no process ran, or that two did, fails the run.  Files
+that list different cases don't come from one binary, and it exits 2.  --filtered takes one file.
 """
 
 import re
@@ -82,21 +89,39 @@ def case_name(case):
     return case.get("classname", "").replace(".", "/") + "/" + case.get("name", "")
 
 
+def read_cases(path):
+    """The test cases that a JUnit file lists, or None with the reason printed."""
+    try:
+        cases = list(ET.parse(path).getroot().iter("testcase"))
+    except (OSError, ET.ParseError) as e:
+        print(f"::error::cannot read the test suite's JUnit file {path}: {e}")
+        return None
+    if not cases:
+        print(f"::error::{path} lists no test case at all")
+        return None
+    return cases
+
+
 def main(argv):
-    args = argv[1:]
+    rest = argv[1:]
     options = {"--config-header": None, "--filtered": None}
-    usage = ("usage: check_no_skipped_tests.py <JUnit file> [--config-header <ql/config.hpp>] "
+    usage = ("usage: check_no_skipped_tests.py <JUnit file>... [--config-header <ql/config.hpp>] "
              "[--filtered <selected cases>]")
-    if not args or args[0].startswith("--"):
+    paths = []
+    while rest and not rest[0].startswith("--"):
+        paths.append(rest.pop(0))
+    if not paths:
         print(usage, file=sys.stderr)
         return 2
-    rest = args[1:]
     while rest:
         if len(rest) < 2 or rest[0] not in options or options[rest[0]] is not None:
             print(usage, file=sys.stderr)
             return 2
         options[rest[0]] = rest[1]
         rest = rest[2:]
+    if len(paths) > 1 and options["--filtered"] is not None:
+        print("--filtered takes one JUnit file", file=sys.stderr)
+        return 2
     config_header = options["--config-header"]
     selected = None
     if options["--filtered"] is not None:
@@ -109,11 +134,6 @@ def main(argv):
         if not selected:
             print(f"::error::the list of selected cases {options['--filtered']} is empty")
             return 2
-    try:
-        root = ET.parse(args[0]).getroot()
-    except (OSError, ET.ParseError) as e:
-        print(f"::error::cannot read the test suite's JUnit file {args[0]}: {e}")
-        return 2
     indexed = False
     if config_header is not None:
         try:
@@ -121,12 +141,13 @@ def main(argv):
         except OSError as e:
             print(f"::error::cannot read the config header {config_header}: {e}")
             return 2
-    cases = list(root.iter("testcase"))
-    if not cases:
-        print(f"::error::{args[0]} lists no test case at all")
+    if len(paths) > 1:
+        return check_several(paths, indexed)
+    cases = read_cases(paths[0])
+    if cases is None:
         return 2
     if selected is not None:
-        return check_filtered(args[0], cases, selected, indexed)
+        return check_filtered(paths[0], cases, selected, indexed)
     gaps, allowed = [], []
     for case in cases:
         if case.find("skipped") is None:
@@ -201,6 +222,58 @@ def check_filtered(path, cases, selected, indexed):
           f"other {filtered_out}:")
     for name in sorted(ran):
         print(f"  {name}")
+    return 0
+
+
+def check_several(paths, indexed):
+    """The logs of one suite run as several processes: each case ran in exactly one of them."""
+    listed = None
+    ran_in, gaps, allowed, twice = {}, [], [], []
+    for path in paths:
+        cases = read_cases(path)
+        if cases is None:
+            return 2
+        names = {case_name(case) for case in cases}
+        if len(names) != len(cases):
+            print(f"::error::{path} lists a test case more than once")
+            return 2
+        if listed is None:
+            listed = names
+        elif names != listed:
+            print(f"::error::{path} lists {len(names - listed)} test cases that {paths[0]} doesn't, and lacks "
+                  f"{len(listed - names)} that it does: they aren't logs of one binary")
+            return 2
+        for case in cases:
+            name = case_name(case)
+            output = case.findtext("system-out") or ""
+            skipped = case.find("skipped") is not None
+            if skipped and FILTERED_TOKEN in output:
+                continue
+            if name in ran_in:
+                twice.append((name, ran_in[name], path))
+                continue
+            ran_in[name] = path
+            if not skipped:
+                continue
+            if indexed and name in INDEXED_COUPON_SKIPS and PRECONDITION_TOKEN in output:
+                allowed.append(name)
+            else:
+                gaps.append((name, reason_of(output)))
+    gaps += [(name, "no process ran it") for name in sorted(listed - ran_in.keys())]
+    for name in allowed:
+        print(f"::notice::{name} was skipped: it can't hold under indexed coupons, which this build uses")
+    if gaps:
+        print(f"::error::{len(gaps)} of {len(listed)} test cases were skipped; in CI a skip is a gap, not a pass")
+        for name, why in gaps:
+            print(f"  {name}  ({why})")
+    if twice:
+        print(f"::error::{len(twice)} test cases were picked by more than one process")
+        for name, first, second in twice:
+            print(f"  {name}  ({first}, {second})")
+    if gaps or twice:
+        return 1
+    print(f"no gap: {len(listed) - len(allowed)} of {len(listed)} test cases ran, each in one of {len(paths)} "
+          f"processes" + (f", {len(allowed)} skipped under indexed coupons (listed above)" if allowed else ""))
     return 0
 
 
