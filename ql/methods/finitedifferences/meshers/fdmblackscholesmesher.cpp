@@ -51,6 +51,7 @@ namespace QuantLib
 
         const Real S = process->x0();
         QL_REQUIRE(S > 0.0, "negative or null underlying given");
+        QL_REQUIRE(maturity >= 0.0, "negative maturity (" << maturity << ") given");
 
         std::vector<std::pair<Time, Real>> intermediateSteps;
         for (const auto& i : dividendSchedule)
