@@ -60,6 +60,7 @@ namespace QuantLib
 
     void BrownianBridge::initialize()
     {
+        QL_REQUIRE(size_ > 0, "there must be at least one step");
 
         sqrtdt_[0] = std::sqrt(t_[0]);
         for (Size i = 1; i < size_; ++i)
