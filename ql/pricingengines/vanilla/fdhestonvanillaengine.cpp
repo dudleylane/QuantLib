@@ -195,22 +195,23 @@ namespace QuantLib
         results_.gamma = solver->gammaAt(spot, v0);
         results_.theta = solver->thetaAt(spot, v0);
 
-        cachedArgs2results_.resize(strikes_.size());
+        // the cache takes the strikes' results once there are results for all of them
+        std::vector<std::pair<VanillaOption::arguments, VanillaOption::results>> args2results(strikes_.size());
         const ext::shared_ptr<StrikedTypePayoff> payoff =
             ext::dynamic_pointer_cast<StrikedTypePayoff>(arguments_.payoff);
         for (Size i = 0; i < strikes_.size(); ++i)
         {
-            cachedArgs2results_[i].first.exercise = arguments_.exercise;
-            cachedArgs2results_[i].first.payoff =
-                ext::make_shared<PlainVanillaPayoff>(payoff->optionType(), strikes_[i]);
+            args2results[i].first.exercise = arguments_.exercise;
+            args2results[i].first.payoff = ext::make_shared<PlainVanillaPayoff>(payoff->optionType(), strikes_[i]);
             const Real d = payoff->strike() / strikes_[i];
 
-            VanillaOption::results& results = cachedArgs2results_[i].second;
+            VanillaOption::results& results = args2results[i].second;
             results.value = solver->valueAt(spot * d, v0) / d;
             results.delta = solver->deltaAt(spot * d, v0);
             results.gamma = solver->gammaAt(spot * d, v0) * d;
             results.theta = solver->thetaAt(spot * d, v0) / d;
         }
+        cachedArgs2results_ = std::move(args2results);
     }
 
     void FdHestonVanillaEngine::update()
