@@ -133,8 +133,11 @@ jobs:
           python3 tools/check_no_skipped_tests.py "$RUNNER_TEMP/junit.xml" \
             --config-header build/linux-gcc-ninja-release/ql/config.hpp
 
-      # find_package(QuantLib) from the installed prefix, as a consumer sees it: the export set,
-      # the installed headers (<ql/quantlib.hpp>) and the library.
+      # The installed prefix as a consumer sees it, by each of the three ways to it: the export set
+      # that find_package(QuantLib) reads, quantlib-config and quantlib.pc, each with the installed
+      # headers (<ql/quantlib.hpp>) and the library.  Through the last two the program asks for
+      # C++17 before their flags, so it fails unless they name the later standard that the headers
+      # need, whatever the compiler takes by itself (#854).
       - name: Install smoke
         shell: bash
         run: |
@@ -161,8 +164,18 @@ jobs:
           cmake -S "$smoke" -B "$smoke/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
           cmake --build "$smoke/build"
-          LD_LIBRARY_PATH="$GITHUB_WORKSPACE/install/lib64:$GITHUB_WORKSPACE/install/lib:${LD_LIBRARY_PATH:-}" \
-            "$smoke/build/smoke"
+          export PATH="$GITHUB_WORKSPACE/install/bin:$PATH"
+          export PKG_CONFIG_PATH="$GITHUB_WORKSPACE/install/lib64/pkgconfig:$GITHUB_WORKSPACE/install/lib/pkgconfig"
+          # Unquoted on purpose: each prints several words.
+          # shellcheck disable=SC2046
+          "$CXX" -std=c++17 "$smoke/main.cpp" -o "$smoke/by-config" \
+            $(quantlib-config --cflags) $(quantlib-config --libs)
+          # shellcheck disable=SC2046
+          "$CXX" -std=c++17 "$smoke/main.cpp" -o "$smoke/by-pkg-config" $(pkg-config --cflags --libs quantlib)
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/install/lib64:$GITHUB_WORKSPACE/install/lib:${LD_LIBRARY_PATH:-}"
+          "$smoke/build/smoke"
+          "$smoke/by-config"
+          "$smoke/by-pkg-config"
 
       - name: Run benchmark
         shell: bash

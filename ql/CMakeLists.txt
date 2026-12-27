@@ -2462,11 +2462,15 @@ target_link_libraries(ql_library PUBLIC
     ${OpenMP_CXX_LIBRARIES})
 
 if (QL_ENABLE_JSON_MARKETDATA)
-    # PRIVATE: nlohmann/json is only #included from the JSON loader's
-    # implementation file, not from any public header.  Linking PUBLIC
-    # drags it into the QuantLibTargets export set, which fails when
-    # the library was pulled in via FetchContent.
-    target_link_libraries(ql_library PRIVATE nlohmann_json::nlohmann_json)
+    # nlohmann/json is only #included from the JSON loader's
+    # implementation file, not from any public header, so the library
+    # takes its include directory and doesn't link to it.  A link, a
+    # PRIVATE one too where the library is static, would put it into the
+    # QuantLibTargets export set, which fails when it was pulled in via
+    # FetchContent, and stops a program's find_package(QuantLib), which
+    # doesn't know the target, when it wasn't.
+    target_include_directories(ql_library SYSTEM PRIVATE
+        $<TARGET_PROPERTY:nlohmann_json::nlohmann_json,INTERFACE_INCLUDE_DIRECTORIES>)
 endif()
 
 install(TARGETS ql_library EXPORT QuantLibTargets
