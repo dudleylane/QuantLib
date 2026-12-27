@@ -486,7 +486,8 @@ BOOST_AUTO_TEST_CASE(testBackwardFlatInterpolationZeroRate)
 
     Time t = dc.yearFraction(today, interpolationDate);
     Rate nonSpreadedRate = vars.termStructure->zeroRate(t, Continuous, NoFrequency, true);
-    Rate spreadPrimitive = bckFlatInterpolation.primitive(t, true) / t;
+    // the first spread up to its date, and from there on the interpolation
+    Rate spreadPrimitive = (times[0] * spreadValues[0] + bckFlatInterpolation.primitive(t, true)) / t;
     Rate expectedZeroRate = nonSpreadedRate + spreadPrimitive;
 
     Rate interpolatedZeroRate = spreadedTermStructure->zeroRate(t, Continuous, NoFrequency, true);
@@ -499,6 +500,63 @@ BOOST_AUTO_TEST_CASE(testBackwardFlatInterpolationZeroRate)
                     << "    expected: " << io::rate(expectedZeroRate));
 }
 
+
+BOOST_AUTO_TEST_CASE(testForwardSpreadsFromTheReferenceDate)
+{
+    BOOST_TEST_MESSAGE("Testing spreads on forward rates as their dates come and go...");
+
+    // The spread's integral used to start at the first spread's date (#840), and so was right only on a curve whose
+    // reference date that is.  Here one curve is kept while the evaluation date moves past every one of its dates.
+    const Date start(15, September, 2026);
+    const std::vector<Integer> days = {0, 90, 365, 1095};
+    const std::vector<Spread> values = {0.01, 0.03, 0.02, 0.04};
+    std::vector<Date> dates;
+    std::vector<Handle<Quote>> spreads;
+    for (Size i = 0; i < days.size(); ++i)
+    {
+        dates.push_back(start + days[i]);
+        spreads.emplace_back(ext::make_shared<SimpleQuote>(values[i]));
+    }
+
+    const auto check = [&](const std::string& name, const auto& interpolator, const auto& between)
+    {
+        // the spread half-way through a day, which is its mean over that day
+        const auto spreadAt = [&](Real day) -> Spread
+        {
+            if (day < days.front())
+                return values.front();
+            if (day > days.back())
+                return values.back();
+            const Size i = std::upper_bound(days.begin(), days.end(), day) - days.begin();
+            return between(values[i - 1], values[i], (day - days[i - 1]) / (days[i] - days[i - 1]));
+        };
+
+        Settings::instance().evaluationDate() = start - 400;
+        const Handle<YieldTermStructure> original(flatRate(0.03, Actual365Fixed()));
+        InterpolatedPiecewiseForwardSpreadedTermStructure curve(original, spreads, dates, interpolator);
+        curve.enableExtrapolation();
+        for (const Integer moved : {-400, -30, 0, 1, 45, 200, 1200})
+        {
+            Settings::instance().evaluationDate() = start + moved;
+            Real integral = 0.0;
+            Integer day = 0;
+            for (const Integer horizon : {1, 45, 366, 1500})
+            {
+                for (; day < horizon; ++day)
+                    integral += spreadAt(moved + day + 0.5) / 365.0;
+                const Date date = start + moved + horizon;
+                const DiscountFactor expected = original->discount(date, true) * std::exp(-integral);
+                BOOST_CHECK_MESSAGE(std::fabs(curve.discount(date) / expected - 1.0) < 1e-13,
+                                    name << " spreads from " << start << " on, on " << start + moved << " to " << date
+                                         << ": discount factor " << std::setprecision(12) << curve.discount(date)
+                                         << ", should be " << expected);
+            }
+        }
+    };
+    check("backward flat", BackwardFlat(), [](Spread, Spread next, Real) { return next; });
+    check("forward flat", ForwardFlat(), [](Spread last, Spread, Real) { return last; });
+    check("linear", Linear(), [](Spread last, Spread next, Real x) { return last + x * (next - last); });
+}
 
 BOOST_AUTO_TEST_CASE(testLinkToNullUnderlying)
 {
