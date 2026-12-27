@@ -341,6 +341,7 @@ namespace QuantLib
         gridPoints_ = mesher_->locations(0);
         gridInFwd_ = Exp(gridPoints_) * spot_->value();
 
+        priceCache_.clear();
         localVolCache_.clear();
         calibrationResults_.clear();
 
@@ -478,6 +479,7 @@ namespace QuantLib
 
     Real AndreasenHugeVolatilityInterpl::optionPrice(Time t, Real strike, Option::Type optionType) const
     {
+        calculate();
 
         auto f = priceCache_.find(t);
 
@@ -496,9 +498,6 @@ namespace QuantLib
 
             return price * df * fwd;
         }
-
-        calculate();
-
 
         ext::shared_ptr<Array> prices(ext::make_shared<Array>(gridPoints_));
 
@@ -555,12 +554,12 @@ namespace QuantLib
 
     Volatility AndreasenHugeVolatilityInterpl::localVol(Time t, Real strike) const
     {
+        calculate();
+
         auto f = localVolCache_.find(t);
 
         if (f != localVolCache_.end())
             return getCacheValue(strike, f);
-
-        calculate();
 
         ext::shared_ptr<Array> localVol(ext::make_shared<Array>(gridPoints_.size()));
 
