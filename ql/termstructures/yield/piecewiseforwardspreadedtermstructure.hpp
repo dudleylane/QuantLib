@@ -37,7 +37,8 @@ namespace QuantLib
 
     //! Term structure with an added vector of spreads on the instantaneous forward rate
     /*! The forward rate spread at any given date is interpolated
-        between the input data.
+        between the input data; before the first date it is the first
+        spread, and after the last date the last one.
 
         \note This term structure will remain linked to the original
               structure, i.e., any changes in the latter will be
@@ -90,6 +91,8 @@ namespace QuantLib
         Frequency freq_;
         Interpolator factory_;
         Interpolation interpolator_;
+        // to add to the interpolation's primitive for the integral of the spread from the reference date
+        Real primitiveOffset_ = 0.0;
     };
 
     // inline definitions
@@ -183,19 +186,16 @@ namespace QuantLib
     template <class T>
     inline Spread InterpolatedPiecewiseForwardSpreadedTermStructure<T>::calcSpreadPrimitive(Time t) const
     {
-        if (t == 0.0)
-            return calcSpread(0.0);
+        if (t == 0.0 || t <= times_.front())
+            return calcSpread(t);
 
-        Real integral;
-        if (t <= this->times_.back())
-        {
-            integral = this->interpolator_.primitive(t, true);
-        }
-        else
-        {
-            integral = this->interpolator_.primitive(this->times_.back(), true) +
-                       this->spreads_.back()->value() * (t - this->times_.back());
-        }
+        // the integral runs from the reference date; the interpolation's primitive serves between the dates alone
+        const Time first = std::max<Time>(times_.front(), 0.0), last = std::max<Time>(times_.back(), 0.0);
+        Real integral = primitiveOffset_;
+        if (first < last)
+            integral += interpolator_.primitive(std::min(t, last), true);
+        if (t > last)
+            integral += (t - last) * spreads_.back()->value();
         return integral / t;
     }
 
@@ -227,6 +227,12 @@ namespace QuantLib
             spreadValues_[i] = spreads_[i]->value();
         }
         interpolator_ = factory_.interpolate(times_.begin(), times_.end(), spreadValues_.begin());
+
+        // the interpolation's primitive starts at the first date, which may lie on either side of the reference date
+        const Time first = std::max<Time>(times_.front(), 0.0);
+        primitiveOffset_ = first * spreadValues_.front();
+        if (first < times_.back())
+            primitiveOffset_ -= interpolator_.primitive(first, true);
     }
 
 }
