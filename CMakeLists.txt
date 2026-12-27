@@ -247,19 +247,35 @@ configure_file(ql/config.hpp.cfg ql/config.hpp @ONLY)
 configure_file(ql/qldefines.hpp.cfg ql/qldefines.hpp @ONLY)
 
 
-# Generate quantlib-config
-# Define the variables to be substituted in the input file
+# Generate quantlib-config and quantlib.pc, which tell a program how to use the installed library
+# Define the variables to be substituted in the input files, as configure does
 set(prefix ${CMAKE_INSTALL_PREFIX})
 set(exec_prefix "\${prefix}")
-set(includedir "\${prefix}/include")
-set(libdir "\${exec_prefix}/lib")
+if (IS_ABSOLUTE "${QL_INSTALL_INCLUDEDIR}")
+    set(includedir "${QL_INSTALL_INCLUDEDIR}")
+else()
+    set(includedir "\${prefix}/${QL_INSTALL_INCLUDEDIR}")
+endif()
+if (IS_ABSOLUTE "${QL_INSTALL_LIBDIR}")
+    set(libdir "${QL_INSTALL_LIBDIR}")
+else()
+    set(libdir "\${exec_prefix}/${QL_INSTALL_LIBDIR}")
+endif()
+# The headers need C++20 at least, and the compiler's default is older
+set(CPP23_CXXFLAGS "-std=c++${CMAKE_CXX_STANDARD}")
+# Boost's headers, where they aren't in a folder that the compiler searches by itself
+foreach (dir IN LISTS Boost_INCLUDE_DIRS)
+    if (NOT dir IN_LIST CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES)
+        set(BOOST_INCLUDE "${BOOST_INCLUDE} -isystem ${dir}")
+    endif()
+endforeach()
 if (QL_ENABLE_OPENMP)
     set(OPENMP_CXXFLAGS ${OpenMP_CXX_FLAGS})
 endif()
 configure_file(quantlib-config.in quantlib-config @ONLY)
 configure_file(quantlib.pc.in quantlib.pc @ONLY)
-install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/quantlib-config TYPE BIN)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/quantlib.pc DESTINATION lib/pkgconfig)
+install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/quantlib-config DESTINATION ${QL_INSTALL_BINDIR})
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/quantlib.pc DESTINATION ${QL_INSTALL_LIBDIR}/pkgconfig)
 
 include(Platform)
 
