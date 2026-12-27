@@ -14,7 +14,9 @@ tree is this fork's `e74ef42a7`. The fork does not track upstream
 planned. Where upstream has since fixed a bug that the fork shares, the
 fix here is the fork's own change and is recorded below like any other;
 [#36](https://github.com/dudleylane/QuantLib/issues/36) is the first
-case. The fork's version string, `1.43-dev`, is not upstream's 1.43.
+case. The fork's own changes aren't offered to upstream either (owner,
+2026-12-27; [#81](https://github.com/dudleylane/QuantLib/issues/81)).
+The fork's version string, `1.43-dev`, is not upstream's 1.43.
 
 SHAs: master's history was rewritten in 2026-04 to remove a 79 MB
 binary committed in 2014. Every commit from upstream's `51d4bb377`
