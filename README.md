@@ -384,6 +384,7 @@ no longer checks them, and no CI job builds any of them.
 | #841 | `ql/time/schedule.cpp`, `ql/cashflows/capflooredinflationcoupon.{hpp,cpp}`, `ql/indexes/ibor/`, `ql/instruments/makeois.cpp` | A schedule leaves a given first or next-to-last date where it is, a capped year-on-year coupon follows its market and pays the same rate however often it is asked, a clone of the CDI compounds as the index does, a sterling or Canadian swap starts on the right day whatever the index's class, and the Australian bank bill rate's dates are its administrator's |
 | #840 | `ql/termstructures/yield/piecewiseforwardspreadedtermstructure.hpp` | A curve with spreads on its forward rates counts them from its reference date, not from the first spread's date, so it stays right when it is kept from one day to the next |
 | PR #903 | `ql/pricingengines/vanilla/{fdhestonhullwhitevanillaengine,fdhestonvanillaengine}.cpp` | `FdHestonVanillaEngine` and `FdHestonHullWhiteVanillaEngine` can take a list of strikes from one solution (`enableMultipleStrikesCaching()`) and keep the results for the options that follow. They now collect the results first and keep them once the list is complete. |
+| PR #904 | `ql/methods/montecarlo/brownianbridge.cpp`, `ql/pricingengines/asian/mcdiscreteasianenginebase.hpp` | The Monte Carlo averaging engines say "all fixings are in the past" where there is nothing left to simulate. They now decide that by the time of every fixing. `BrownianBridge` checks that it has at least one step. |
 
 ### New in this fork
 
