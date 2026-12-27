@@ -1796,6 +1796,16 @@ nothing ordered the three stores that published the cache.
   so `find_package(QuantLib)` stopped. The release job now compiles a
   program through each way.
 
+- The documentation's license page and `CITATION.cff` name the fork's
+  licenses as the README does (2026-12-27,
+  [PR #902](https://github.com/dudleylane/QuantLib/pull/902),
+  `362537b4b`; [#850](https://github.com/dudleylane/QuantLib/issues/850)).
+  Both had the BSD license alone. The page now has both licenses and what
+  each covers, and the citation is the fork's, with upstream's among its
+  references. `QuantLib.spec.in`, which said BSD too, is removed: it
+  copied `Readme.txt` and `News.txt`, gone since 2018 and 2019, so it
+  could make no package.
+
 ## Sibling repositories
 
 - **dudleylane/QuantLib-SWIG — deleted 2026-08-15.** It was a real GitHub
