@@ -15,7 +15,6 @@ ql/stamp-h1
 elc-stamp
 quantlib.elc
 quantlib.pc
-QuantLib.spec
 CMakeCache.txt
 CMakeUserPresets.json
 Docs/.time-stamp

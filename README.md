@@ -575,9 +575,9 @@ distributed under the more restrictive of the two.
 
 - **If you redistribute this fork** (source or binary, modified or not), your
   distribution is governed by AGPL-3.0+ as the aggregate license.
-- **If you offer this fork over a network** (e.g. as a service), the AGPL-3.0+
-  network-use clause requires you to make the corresponding source available
-  to users of that network service.
+- **If you offer a modified version over a network** (e.g. as a service), and
+  a program built on this fork is one, the AGPL-3.0+ network-use clause
+  requires you to offer its source to the users of that service.
 - **If you extract individual upstream files** (e.g. copy
   `ql/pricingengines/vanilla/analyticeuropeanengine.cpp` into your own
   project), those files remain under BSD-3-Clause per their file header, and

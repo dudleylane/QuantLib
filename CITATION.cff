@@ -1,11 +1,19 @@
 cff-version: 1.2.0
-message: If you use this software, please cite it using these metadata.
+message: If you use this software, please cite it using these metadata, and QuantLib itself, on which it is built.
 
-title: "QuantLib: a free/open-source library for quantitative finance"
+title: "QuantLib, dudleylane fork"
 authors:
   - name: "The QuantLib contributors"
-url: "https://www.quantlib.org/"
+  - alias: dudleylane
 type: software
-doi: 10.5281/zenodo.1440997
-license: BSD-3-Clause
-repository-code: "https://github.com/lballabio/QuantLib"
+license: AGPL-3.0-or-later
+repository-code: "https://github.com/dudleylane/QuantLib"
+references:
+  - type: software
+    title: "QuantLib: a free/open-source library for quantitative finance"
+    authors:
+      - name: "The QuantLib contributors"
+    url: "https://www.quantlib.org/"
+    doi: 10.5281/zenodo.1440997
+    license: BSD-3-Clause
+    repository-code: "https://github.com/lballabio/QuantLib"
