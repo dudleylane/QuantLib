@@ -29,6 +29,7 @@
 #include <ql/exercise.hpp>
 #include <ql/instruments/asianoption.hpp>
 #include <ql/pricingengines/mcsimulation.hpp>
+#include <algorithm>
 #include <utility>
 
 namespace QuantLib
@@ -162,7 +163,8 @@ namespace QuantLib
             }
         }
 
-        if (fixingTimes.empty() || (fixingTimes.size() == 1 && fixingTimes.front() == 0.0))
+        // no fixing left to simulate
+        if (std::all_of(fixingTimes.begin(), fixingTimes.end(), [](Time t) { return t == 0.0; }))
             throw detail::PastFixingsOnly();
 
         // Some models (eg. Heston) might request additional points in
