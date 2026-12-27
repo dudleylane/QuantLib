@@ -31,9 +31,9 @@
     <code>README.md</code> and the \ref license section for the full
     rules and practical implications.
 
-    %QuantLib is Non-Copylefted Free Software released under the modified BSD
-    License. It is also OSI Certified Open Source Software. OSI Certified is a
-    certification mark of the Open Source Initiative.
+    Upstream %QuantLib is Non-Copylefted Free Software released under the
+    modified BSD License. It is also OSI Certified Open Source Software. OSI
+    Certified is a certification mark of the Open Source Initiative.
 
     %QuantLib is free software and you are allowed to use, copy, modify,
     merge, publish, distribute, and/or sell copies of it under the conditions

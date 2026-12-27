@@ -24,7 +24,6 @@ EXTRA_DIST = \
 	LICENSE.TXT \
 	QuantLib.natvis \
 	QuantLib.props \
-	QuantLib.spec \
 	QuantLib.sln \
 	QuantLib.vcxproj \
 	QuantLib.vcxproj.filters \
