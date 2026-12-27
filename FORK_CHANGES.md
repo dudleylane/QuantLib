@@ -1782,6 +1782,18 @@ nothing ordered the three stores that published the cache.
     in the last 14 days takes 2.6 GB of them, and four runners' objects
     for Coverage take about 1.
 
+- A CMake install tells a program how to use the library by each of its
+  three ways (2026-12-27,
+  [PR #901](https://github.com/dudleylane/QuantLib/pull/901),
+  `01cd01374`; [#854](https://github.com/dudleylane/QuantLib/issues/854)).
+  `quantlib-config` and `quantlib.pc` named no C++ standard, and the
+  headers have needed C++20 since 2026-11-11 (`4777fe082`), so a program
+  compiled through them stopped; they also named `lib` whatever
+  `QL_INSTALL_LIBDIR` said, and left out a Boost found in a folder of
+  its own. A static library's package named the `nlohmann_json` target,
+  so `find_package(QuantLib)` stopped. The release job now compiles a
+  program through each way.
+
 ## Sibling repositories
 
 - **dudleylane/QuantLib-SWIG — deleted 2026-08-15.** It was a real GitHub
