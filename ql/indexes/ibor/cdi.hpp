@@ -39,6 +39,8 @@ namespace QuantLib
         {
         }
 
+        ext::shared_ptr<IborIndex> clone(const Handle<YieldTermStructure>& h) const override;
+
         Rate forecastFixing(const Date& fixingDate) const override;
     };
 

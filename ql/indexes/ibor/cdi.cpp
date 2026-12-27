@@ -17,6 +17,11 @@
 
 namespace QuantLib
 {
+    ext::shared_ptr<IborIndex> Cdi::clone(const Handle<YieldTermStructure>& h) const
+    {
+        return ext::make_shared<Cdi>(h);
+    }
+
     // Reference: Zine-eddine, Arroub. "OpenGamma Quantitative research Brazilian Swaps", London, December 2013.
     // paragraph 5
     Rate Cdi::forecastFixing(const Date& fixingDate) const

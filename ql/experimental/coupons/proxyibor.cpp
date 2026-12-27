@@ -41,4 +41,11 @@ namespace QuantLib
         registerWith(iborIndex_);
         registerWith(spread_);
     }
+
+    ext::shared_ptr<IborIndex> ProxyIbor::clone(const Handle<YieldTermStructure>& forwarding) const
+    {
+        return ext::make_shared<ProxyIbor>(familyName(), tenor(), fixingDays(), currency(), fixingCalendar(),
+                                           businessDayConvention(), endOfMonth(), dayCounter(), gearing_,
+                                           iborIndex_->clone(forwarding), spread_);
+    }
 }

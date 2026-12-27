@@ -95,24 +95,35 @@ namespace QuantLib
 
     Rate CappedFlooredYoYInflationCoupon::underlyingRate() const
     {
-        return underlying_ != nullptr ? underlying_->rate() : YoYInflationCoupon::rate();
+        if (underlying_ != nullptr)
+            return underlying_->rate();
+
+        QL_REQUIRE(pricer_, "pricer not set");
+        pricer_->initialize(*this);
+        return pricer_->swapletRate();
     }
 
-    Rate CappedFlooredYoYInflationCoupon::rate() const
+    void CappedFlooredYoYInflationCoupon::performCalculations() const
     {
-        Rate swapletRate = underlyingRate();
-
-        auto couponPricer = underlying_ != nullptr ? underlying_->pricer() : pricer();
+        const Rate swapletRate = underlyingRate();
+        Rate floorletRate = 0.0, capletRate = 0.0;
 
         if (isFloored_ || isCapped_)
         {
+            const auto couponPricer = underlying_ != nullptr ? underlying_->pricer() : pricer();
             QL_REQUIRE(couponPricer, "pricer not set");
+
+            // the underlying coupon may have its rate already, and other coupons may have used the pricer since
+            if (underlying_ != nullptr)
+                couponPricer->initialize(*underlying_);
+
+            if (isFloored_)
+                floorletRate = couponPricer->floorletRate(effectiveFloor());
+            if (isCapped_)
+                capletRate = couponPricer->capletRate(effectiveCap());
         }
 
-        Rate floorletRate = isFloored_ ? couponPricer->floorletRate(effectiveFloor()) : 0.0;
-        Rate capletRate = isCapped_ ? couponPricer->capletRate(effectiveCap()) : 0.0;
-
-        return swapletRate + floorletRate - capletRate;
+        rate_ = swapletRate + floorletRate - capletRate;
     }
 
 
@@ -145,12 +156,6 @@ namespace QuantLib
     Rate CappedFlooredYoYInflationCoupon::effectiveFloor() const
     {
         return (floor_ - spread()) / gearing();
-    }
-
-
-    void CappedFlooredYoYInflationCoupon::update()
-    {
-        notifyObservers();
     }
 
 

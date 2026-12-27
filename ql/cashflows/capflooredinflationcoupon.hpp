@@ -108,8 +108,6 @@ namespace QuantLib
 
         //! \name augmented Coupon interface
         //@{
-        //! swap(let) rate
-        Rate rate() const override;
         //! cap
         Rate cap() const;
         //! floor
@@ -120,9 +118,9 @@ namespace QuantLib
         Rate effectiveFloor() const;
         //@}
 
-        //! \name Observer interface
+        //! \name LazyObject interface
         //@{
-        void update() override;
+        void performCalculations() const override;
         //@}
 
         //! \name Visitability

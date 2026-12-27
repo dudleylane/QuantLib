@@ -389,9 +389,12 @@ namespace QuantLib
 
         if (*endOfMonth_ && calendar_.isEndOfMonth(seed))
         {
-            // adjust to end of month
+            // adjust to end of month, except for a first or next-to-last date that was given
             for (Size i = 1; i < dates_.size() - 1; ++i)
-                dates_[i] = calendar_.adjust(Date::endOfMonth(dates_[i]), convention);
+            {
+                const bool given = dates_[i] == firstDate_ || dates_[i] == nextToLastDate_;
+                dates_[i] = calendar_.adjust(given ? dates_[i] : Date::endOfMonth(dates_[i]), convention);
+            }
         }
         else
         {

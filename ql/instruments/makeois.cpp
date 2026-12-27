@@ -20,8 +20,8 @@
  FOR A PARTICULAR PURPOSE.  See the license for more details.
 */
 
-#include <ql/indexes/ibor/corra.hpp>
-#include <ql/indexes/ibor/sonia.hpp>
+#include <ql/currencies/america.hpp>
+#include <ql/currencies/europe.hpp>
 #include <ql/indexes/iborindex.hpp>
 #include <ql/instruments/makeois.hpp>
 #include <ql/pricingengines/swap/discountingswapengine.hpp>
@@ -58,22 +58,16 @@ namespace QuantLib
             startDate = effectiveDate_;
         else
         {
-            // settlement days: override if set, else fallback to default by index name
+            // settlement days: override if set, else fallback to default by the index's currency
             Natural settlementDays = settlementDays_;
             if (settlementDays == Null<Natural>())
             {
-                if (ext::dynamic_pointer_cast<Sonia>(overnightIndex_))
-                {
+                if (overnightIndex_->currency() == GBPCurrency())
                     settlementDays = 0;
-                }
-                else if (ext::dynamic_pointer_cast<Corra>(overnightIndex_))
-                {
+                else if (overnightIndex_->currency() == CADCurrency())
                     settlementDays = 1;
-                }
                 else
-                {
                     settlementDays = 2;
-                }
             }
 
             Date refDate = Settings::instance().evaluationDate();

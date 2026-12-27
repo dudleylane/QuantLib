@@ -33,9 +33,10 @@ namespace QuantLib
 {
 
     //! %Bbsw index
-    /*! Bbsw rate fixed by AFMA.
+    /*! Bbsw rate administered by ASX.  As its conventions define them, a rate's
+        dates lie a tenor apart on the same calendar date, modified following.
 
-        See <http://www.afma.com.au/data/BBSW>.
+        See <https://www.asx.com.au/content/dam/asx/benchmarks/asx-bbsw-conventions.pdf>.
     */
     class Bbsw : public IborIndex
     {
@@ -46,8 +47,8 @@ namespace QuantLib
                     0, // settlement days
                     AUDCurrency(),
                     Australia(),
-                    HalfMonthModifiedFollowing,
-                    true,
+                    ModifiedFollowing,
+                    false,
                     Actual365Fixed(),
                     h)
         {

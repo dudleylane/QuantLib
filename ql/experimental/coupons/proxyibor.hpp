@@ -60,6 +60,9 @@ namespace QuantLib
                   ext::shared_ptr<IborIndex> iborIndex,
                   Handle<Quote> spread);
 
+        //! a proxy of the proxied index's clone
+        ext::shared_ptr<IborIndex> clone(const Handle<YieldTermStructure>& forwarding) const override;
+
       private:
         // overload
         Rate forecastFixing(const Date& fixingDate) const override;

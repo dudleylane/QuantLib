@@ -54,8 +54,10 @@ namespace QuantLib
     void YoYInflationCouponPricer::setCapletVolatility(const Handle<YoYOptionletVolatilitySurface>& capletVol)
     {
         QL_REQUIRE(!capletVol.empty(), "empty capletVol handle");
+        unregisterWith(capletVol_);
         capletVol_ = capletVol;
         registerWith(capletVol_);
+        update();
     }
 
 

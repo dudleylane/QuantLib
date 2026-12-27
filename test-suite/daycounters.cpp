@@ -1440,6 +1440,42 @@ BOOST_AUTO_TEST_CASE(testActual365_Canadian)
                       Error);
 }
 
+BOOST_AUTO_TEST_CASE(testActual365CanadianBothWays)
+{
+    BOOST_TEST_MESSAGE("Testing that Actual/365 (Canadian) gives a reversed interval as minus the interval...");
+
+    // regular periods of 184, 182, 92 and 365 days, and every interval within each (#841)
+    struct Interval
+    {
+        Date start, end;
+        Time length;
+    };
+    const Actual365Fixed dayCounter(Actual365Fixed::Canadian);
+    for (const Interval& p : {Interval{Date(1, March, 2026), Date(1, September, 2026), 0.5},
+                              Interval{Date(1, January, 2024), Date(1, July, 2024), 0.5},
+                              Interval{Date(1, July, 2026), Date(1, October, 2026), 0.25},
+                              Interval{Date(1, January, 2026), Date(1, January, 2027), 1.0}})
+    {
+        const auto fraction = [&](const Date& d1, const Date& d2)
+        { return dayCounter.yearFraction(d1, d2, p.start, p.end); };
+
+        BOOST_CHECK_MESSAGE(fraction(p.start, p.end) == p.length, "from " << p.start << " to " << p.end << ": "
+                                                                          << fraction(p.start, p.end) << " instead of "
+                                                                          << p.length);
+        BOOST_CHECK_MESSAGE(fraction(p.end, p.start) == -p.length, "from " << p.end << " back to " << p.start << ": "
+                                                                           << fraction(p.end, p.start) << " instead of "
+                                                                           << -p.length);
+
+        Size different = 0;
+        for (Date d1 = p.start; d1 < p.end; ++d1)
+            for (Date d2 = d1 + 1; d2 <= p.end; ++d2)
+                if (fraction(d2, d1) != -fraction(d1, d2))
+                    ++different;
+        BOOST_CHECK_MESSAGE(different == 0, different << " intervals between " << p.start << " and " << p.end
+                                                      << " aren't minus themselves reversed");
+    }
+}
+
 #ifdef QL_HIGH_RESOLUTION_DATE
 BOOST_AUTO_TEST_CASE(testIntraday)
 {
