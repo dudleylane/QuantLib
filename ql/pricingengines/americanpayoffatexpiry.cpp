@@ -57,6 +57,7 @@ namespace QuantLib
 
         // binary asset-or-nothing payoff?
         ext::shared_ptr<AssetOrNothingPayoff> aoo = ext::dynamic_pointer_cast<AssetOrNothingPayoff>(payoff);
+        QL_REQUIRE(coo != nullptr || aoo != nullptr, "non-binary payoff given");
         if (aoo != nullptr)
         {
             K_ = forward_;
