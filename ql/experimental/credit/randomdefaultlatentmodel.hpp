@@ -695,6 +695,8 @@ namespace QuantLib
 
         const Date today = Settings::instance().evaluationDate();
         QL_REQUIRE(d >= today, "Requested percentile date must lie after computation date.");
+        QL_REQUIRE(percent < 1., "Incorrect percentile");
+        QL_REQUIRE(nSims_ > 0, "no simulations");
         calculate();
 
         Real attachAmount = basket_->remainingAttachmentAmount();
@@ -730,7 +732,8 @@ namespace QuantLib
         std::sort(losses.begin(), losses.end());
         Real posit = std::ceil(percent * nSims_);
         posit = posit >= 0. ? posit : 0.;
-        Size position = static_cast<Size>(posit);
+        // the largest loss for a level within the last path's share
+        Size position = std::min(static_cast<Size>(posit), nSims_ - 1);
         Real perctlInf = losses[position]; // q_{\alpha}
 
         // the prob of values strictly larger than the quantile value.
@@ -788,6 +791,7 @@ namespace QuantLib
     {
 
         QL_REQUIRE(percentile >= 0. && percentile <= 1., "Incorrect percentile");
+        QL_REQUIRE(nSims_ > 0, "no simulations");
         calculate();
 
         Real attachAmount = basket_->remainingAttachmentAmount();
@@ -817,7 +821,7 @@ namespace QuantLib
         }
 
         std::sort(rankLosses.begin(), rankLosses.end());
-        Size quantilePosition = static_cast<Size>(floor(nSims_ * percentile));
+        Size quantilePosition = std::min(static_cast<Size>(floor(nSims_ * percentile)), nSims_ - 1);
         Real quantileValue = rankLosses[quantilePosition];
 
         // compute confidence interval:
@@ -853,8 +857,9 @@ namespace QuantLib
             s++;
             s = std::min(nSims_ - 1, s);
         }
-        lowerPercentile = rankLosses[r];
-        upperPercentile = rankLosses[s];
+        // the smallest and the largest loss where the loop stops at once, next to either end
+        lowerPercentile = rankLosses[quantilePosition == 0 ? 0 : r];
+        upperPercentile = rankLosses[std::min(s, nSims_ - 1)];
 
         return std::make_tuple(quantileValue, lowerPercentile, upperPercentile);
     }
