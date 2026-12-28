@@ -28,7 +28,9 @@
 // ===========================================================================
 
 #include <ql/math/primenumbers.hpp>
+#include <cmath>
 #include <iterator>
+#include <vector>
 
 namespace QuantLib
 {
@@ -41,40 +43,35 @@ namespace QuantLib
             2, 3,
             // optional additional precomputed primes
             5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47};
-    }
 
-    std::vector<BigNatural> PrimeNumbers::primeNumbers_;
+        BigNatural nextPrimeNumber(const std::vector<BigNatural>& primeNumbers)
+        {
+            BigNatural p, n, m = primeNumbers.back();
+            do
+            {
+                // skip the even numbers
+                m += 2;
+                n = static_cast<BigNatural>(std::sqrt(Real(m)));
+                // i=1 since the even numbers have already been skipped
+                Size i = 1;
+                do
+                {
+                    p = primeNumbers[i];
+                    ++i;
+                } while (((m % p) != 0U) && p <= n);
+            } while (p <= n);
+            return m;
+        }
+    }
 
     BigNatural PrimeNumbers::get(Size absoluteIndex)
     {
-        if (primeNumbers_.empty())
-        {
-            Size n = sizeof(firstPrimes) / sizeof(firstPrimes[0]);
-            primeNumbers_.insert(primeNumbers_.end(), firstPrimes, firstPrimes + n);
-        }
-        while (primeNumbers_.size() <= absoluteIndex)
-            nextPrimeNumber();
-        return primeNumbers_[absoluteIndex];
-    }
-
-    BigNatural PrimeNumbers::nextPrimeNumber()
-    {
-        BigNatural p, n, m = primeNumbers_.back();
-        do
-        {
-            // skip the even numbers
-            m += 2;
-            n = static_cast<BigNatural>(std::sqrt(Real(m)));
-            // i=1 since the even numbers have already been skipped
-            Size i = 1;
-            do
-            {
-                p = primeNumbers_[i];
-                ++i;
-            } while (((m % p) != 0U) && p <= n);
-        } while (p <= n);
-        primeNumbers_.push_back(m);
-        return m;
+        if (absoluteIndex < std::size(firstPrimes))
+            return firstPrimes[absoluteIndex];
+        thread_local std::vector<BigNatural> primeNumbers(std::begin(firstPrimes), std::end(firstPrimes));
+        while (primeNumbers.size() <= absoluteIndex)
+            primeNumbers.push_back(nextPrimeNumber(primeNumbers));
+        return primeNumbers[absoluteIndex];
     }
 
 }

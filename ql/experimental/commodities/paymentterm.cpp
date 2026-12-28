@@ -18,6 +18,7 @@
 */
 
 #include <ql/experimental/commodities/paymentterm.hpp>
+#include <mutex>
 
 namespace QuantLib
 {
@@ -29,6 +30,8 @@ namespace QuantLib
                              Integer offsetDays,
                              const Calendar& calendar)
     {
+        static std::mutex mutex;
+        const std::lock_guard<std::mutex> lock(mutex);
         auto i = paymentTerms_.find(name);
         if (i != paymentTerms_.end())
             data_ = i->second;

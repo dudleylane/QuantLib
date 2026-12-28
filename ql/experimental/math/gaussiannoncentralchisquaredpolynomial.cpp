@@ -2018,22 +2018,24 @@ namespace QuantLib
 
             return retVal;
         }
-    }
 
-    std::vector<std::function<Real(Real, Real)>> GaussNonCentralChiSquaredPolynomial::moments = {};
+        const std::vector<std::function<Real(Real, Real)>>& moments()
+        {
+            static const std::vector<std::function<Real(Real, Real)>> all = initMoments();
+            return all;
+        }
+    }
 
     GaussNonCentralChiSquaredPolynomial::GaussNonCentralChiSquaredPolynomial(Real nu, Real lambda)
     : nu_(nu), lambda_(lambda)
     {
-        if (moments.empty())
-            moments = initMoments();
     }
 
 
     Real GaussNonCentralChiSquaredPolynomial::moment(Size i) const
     {
-        QL_REQUIRE(i < moments.size(), "only moments up to " << moments.size() << " are supported.");
-        return moments[i](nu_, lambda_);
+        QL_REQUIRE(i < moments().size(), "only moments up to " << moments().size() << " are supported.");
+        return moments()[i](nu_, lambda_);
     }
 
     Real GaussNonCentralChiSquaredPolynomial::w(Real x) const

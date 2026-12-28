@@ -19,41 +19,23 @@
 */
 
 #include <ql/math/pascaltriangle.hpp>
-#include <iterator>
+#include <deque>
 
 namespace QuantLib
 {
 
-    std::vector<std::vector<BigNatural>> PascalTriangle::coefficients_;
-
     const std::vector<BigNatural>& PascalTriangle::get(Size order)
     {
-        if (coefficients_.empty())
+        // a deque, so that the vectors already returned stay where they are as it grows
+        thread_local std::deque<std::vector<BigNatural>> coefficients;
+        for (Size n = coefficients.size(); n <= order; ++n)
         {
-            // order zero mandatory for bootstrap
-            coefficients_.emplace_back(1, 1);
-
-            coefficients_.emplace_back(2, 1);
-            coefficients_.emplace_back(3, 1);
-            coefficients_[2][1] = 2;
-            coefficients_.emplace_back(4, 1);
-            coefficients_[3][1] = coefficients_[3][2] = 3;
+            std::vector<BigNatural> next(n + 1, 1);
+            for (Size i = 1; i < n / 2 + 1; ++i)
+                next[i] = next[n - i] = coefficients[n - 1][i - 1] + coefficients[n - 1][i];
+            coefficients.push_back(std::move(next));
         }
-        while (coefficients_.size() <= order)
-            nextOrder();
-        return coefficients_[order];
-    }
-
-    void PascalTriangle::nextOrder()
-    {
-        Size order = coefficients_.size();
-        coefficients_.emplace_back(order + 1);
-        coefficients_[order][0] = coefficients_[order][order] = 1;
-        for (Size i = 1; i < order / 2 + 1; ++i)
-        {
-            coefficients_[order][i] = coefficients_[order][order - i] =
-                coefficients_[order - 1][i - 1] + coefficients_[order - 1][i];
-        }
+        return coefficients[order];
     }
 
 }

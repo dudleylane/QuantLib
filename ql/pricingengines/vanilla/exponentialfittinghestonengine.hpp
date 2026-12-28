@@ -77,8 +77,6 @@ namespace QuantLib
         const ControlVariate cv_;
         const Real scaling_, alpha_;
         const ext::shared_ptr<AnalyticHestonEngine> analyticEngine_;
-
-        static std::vector<Real> moneyness_;
     };
 }
 
