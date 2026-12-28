@@ -42,6 +42,7 @@ namespace QuantLib
 
     const Array& FdmSnapshotCondition::getValues() const
     {
+        QL_REQUIRE(!values_.empty(), "no values at time " << t_);
         return values_;
     }
 
