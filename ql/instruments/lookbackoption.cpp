@@ -103,10 +103,12 @@ namespace QuantLib
         ContinuousFloatingLookbackOption::arguments::validate();
 
         ext::shared_ptr<EuropeanExercise> europeanExercise = ext::dynamic_pointer_cast<EuropeanExercise>(exercise);
+        QL_REQUIRE(europeanExercise, "not a European option");
         QL_REQUIRE(lookbackPeriodEnd <= europeanExercise->lastDate(),
                    "lookback start date must be earlier than exercise date");
 
         ext::shared_ptr<FloatingTypePayoff> floatingTypePayoff = ext::dynamic_pointer_cast<FloatingTypePayoff>(payoff);
+        QL_REQUIRE(floatingTypePayoff, "non-floating payoff given");
 
         if (floatingTypePayoff->optionType() == Option::Call)
         {
@@ -142,6 +144,7 @@ namespace QuantLib
         ContinuousFixedLookbackOption::arguments::validate();
 
         ext::shared_ptr<EuropeanExercise> europeanExercise = ext::dynamic_pointer_cast<EuropeanExercise>(exercise);
+        QL_REQUIRE(europeanExercise, "not a European option");
         QL_REQUIRE(lookbackPeriodStart <= europeanExercise->lastDate(),
                    "lookback start date must be earlier than exercise date");
     }
