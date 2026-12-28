@@ -53,13 +53,24 @@ namespace QuantLib
                 return *std::max_element(samples.begin(), samples.end());
 
             // general situation: middle region and nsample >= 2
-            Size index = static_cast<Size>(std::floor((nsample + a) * prob + a));
+            const Real position = (nsample + a) * prob + a;
+            Size index = static_cast<Size>(std::floor(position));
             std::vector<Real> sorted(index + 1);
             std::partial_sort_copy(samples.begin(), samples.end(), sorted.begin(), sorted.end());
 
             // use "index & index+1"th elements to interpolate the quantile
-            Real weight = nsample * prob + a - index;
-            return (1 - weight) * sorted[index - 1] + weight * sorted[index];
+            return sorted[index - 1] + (position - index) * (sorted[index] - sorted[index - 1]);
+        }
+
+        // the bins of a width that cover a range; one where the rule gives no width, as Freedman and Diaconis' does
+        // where the middle half of the data are alike
+        Size binsOver(Real range, Real width)
+        {
+            if (range == 0.0 || width <= 0.0)
+                return 1;
+            const Real bins = std::ceil(range / width);
+            QL_REQUIRE(bins <= 1e6, "the data need " << bins << " bins; give their number or the breaks");
+            return static_cast<Size>(bins);
         }
 
     }
@@ -125,7 +136,7 @@ namespace QuantLib
                     Real r1 = quantile(data_, 0.25);
                     Real r2 = quantile(data_, 0.75);
                     Real h = 2.0 * (r2 - r1) * std::pow(static_cast<Real>(data_.size()), -1.0 / 3.0);
-                    bins_ = static_cast<Size>(std::ceil((max - min) / h));
+                    bins_ = binsOver(max - min, h);
                     break;
                 }
                 case Scott:
@@ -134,7 +145,7 @@ namespace QuantLib
                     summary.addSequence(data_.begin(), data_.end());
                     Real variance = summary.variance();
                     Real h = 3.5 * std::sqrt(variance) * std::pow(static_cast<Real>(data_.size()), -1.0 / 3.0);
-                    bins_ = static_cast<Size>(std::ceil((max - min) / h));
+                    bins_ = binsOver(max - min, h);
                     break;
                 }
                 case None:
