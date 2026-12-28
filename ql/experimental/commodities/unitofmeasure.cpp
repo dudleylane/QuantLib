@@ -18,6 +18,7 @@
 */
 
 #include <ql/experimental/commodities/unitofmeasure.hpp>
+#include <mutex>
 #include <ostream>
 #include <utility>
 
@@ -36,6 +37,8 @@ namespace QuantLib
 
     UnitOfMeasure::UnitOfMeasure(const std::string& name, const std::string& code, UnitOfMeasure::Type unitType)
     {
+        static std::mutex mutex;
+        const std::lock_guard<std::mutex> lock(mutex);
         auto i = unitsOfMeasure_.find(name);
         if (i != unitsOfMeasure_.end())
         {

@@ -10960,9 +10960,21 @@ namespace QuantLib
              0.02823520079651139,   0.02316325510560307,   0.01755204823125432,   0.01145166326949854,
              0.004992496376815105},
         };
-    }
 
-    std::vector<Real> ExponentialFittingHestonEngine::moneyness_;
+        // the moneyness of each of the rule's rows
+        const std::vector<Real>& moneynessOfRows()
+        {
+            static const std::vector<Real> moneyness = []
+            {
+                std::vector<Real> m;
+                m.reserve(std::size(values4));
+                for (const auto& row : values4)
+                    m.push_back(row[0]);
+                return m;
+            }();
+            return moneyness;
+        }
+    }
 
     ExponentialFittingHestonEngine::ExponentialFittingHestonEngine(const ext::shared_ptr<HestonModel>& model,
                                                                    ControlVariate cv,
@@ -10971,15 +10983,6 @@ namespace QuantLib
     : GenericModelEngine<HestonModel, VanillaOption::arguments, VanillaOption::results>(model), cv_(cv),
       scaling_(scaling), alpha_(alpha), analyticEngine_(ext::make_shared<AnalyticHestonEngine>(model, 1))
     {
-
-        if (moneyness_.empty())
-        {
-            const Size n = sizeof(values4) / sizeof(values4[0]);
-            moneyness_.reserve(n);
-
-            for (const auto& i : values4)
-                moneyness_.push_back(i[0]);
-        }
     }
 
     void ExponentialFittingHestonEngine::calculate() const
@@ -11050,22 +11053,23 @@ namespace QuantLib
                 scaling_;
 
         // the rule's row for a scaling, the one whose moneyness is nearest scaling |freq|, and the step that takes it
+        const std::vector<Real>& moneyness = moneynessOfRows();
         const auto ruleAt = [&](Real scaling) -> std::pair<Size, Real>
         {
             if (std::fabs(freq) < 0.1)
                 return {0, scaling};
 
             const Real lookup = std::fabs(scaling * freq);
-            Size n = std::min(Size(moneyness_.size() - 1),
-                              Size(std::distance(moneyness_.begin(),
-                                                 std::lower_bound(moneyness_.begin(), moneyness_.end(), lookup))));
+            Size n = std::min(
+                Size(moneyness.size() - 1),
+                Size(std::distance(moneyness.begin(), std::lower_bound(moneyness.begin(), moneyness.end(), lookup))));
 
-            if (n > 0 && std::fabs(lookup - moneyness_[n]) > std::fabs(lookup - moneyness_[n - 1]))
+            if (n > 0 && std::fabs(lookup - moneyness[n]) > std::fabs(lookup - moneyness[n - 1]))
             {
                 --n;
             }
 
-            const Real omega = moneyness_[n];
+            const Real omega = moneyness[n];
             return {n, std::fabs(omega / freq)};
         };
         const Size order = (sizeof(values4[0]) / sizeof(values4[0][0]) - 1) / 2;

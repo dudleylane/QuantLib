@@ -35,13 +35,13 @@ namespace QuantLib
     class PascalTriangle
     {
       public:
-        //! Get and store one vector of coefficients after another.
+        /*! Get and store one vector of coefficients after another. Each thread stores its own, and the vector returned
+            stays as it is until the thread ends.
+        */
         static const std::vector<BigNatural>& get(Size order);
 
       private:
         PascalTriangle() = default;
-        static void nextOrder();
-        static std::vector<std::vector<BigNatural>> coefficients_;
     };
 
 }

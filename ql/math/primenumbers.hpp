@@ -35,7 +35,6 @@
 #define quantlib_primenumbers_h
 
 #include <ql/types.hpp>
-#include <vector>
 
 namespace QuantLib
 {
@@ -46,13 +45,11 @@ namespace QuantLib
     class PrimeNumbers
     {
       public:
-        //! Get and store one after another.
+        //! Get and store one after another; each thread stores its own.
         static BigNatural get(Size absoluteIndex);
 
       private:
         PrimeNumbers() = default;
-        static BigNatural nextPrimeNumber();
-        static std::vector<BigNatural> primeNumbers_;
     };
 
 }

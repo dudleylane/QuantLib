@@ -18,6 +18,7 @@
 */
 
 #include <ql/experimental/commodities/commoditytype.hpp>
+#include <mutex>
 #include <ostream>
 
 namespace QuantLib
@@ -27,6 +28,8 @@ namespace QuantLib
 
     CommodityType::CommodityType(const std::string& name, const std::string& code)
     {
+        static std::mutex mutex;
+        const std::lock_guard<std::mutex> lock(mutex);
         auto i = commodityTypes_.find(code);
         if (i != commodityTypes_.end())
             data_ = i->second;
