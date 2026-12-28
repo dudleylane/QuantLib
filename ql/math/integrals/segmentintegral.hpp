@@ -67,11 +67,11 @@ namespace QuantLib
     {
         if (close_enough(a, b))
             return 0.0;
-        Real dx = (b - a) / intervals_;
+        const Real dx = (b - a) / intervals_;
         Real sum = 0.5 * (f(a) + f(b));
-        Real end = b - 0.5 * dx;
-        for (Real x = a + dx; x < end; x += dx)
-            sum += f(x);
+        // each node from its index, as the class documentation gives it
+        for (Size i = 1; i < intervals_; ++i)
+            sum += f(a + i * dx);
         return sum * dx;
     }
 

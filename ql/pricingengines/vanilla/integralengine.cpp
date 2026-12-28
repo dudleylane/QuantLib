@@ -33,22 +33,24 @@ namespace QuantLib
         class Integrand
         {
           public:
-            Integrand(ext::shared_ptr<Payoff> payoff, Real s0, Rate drift, Real variance)
-            : payoff_(std::move(payoff)), s0_(s0), drift_(drift), variance_(variance)
+            Integrand(ext::shared_ptr<Payoff> payoff, Real s0, Rate drift, Real stdDev)
+            : payoff_(std::move(payoff)), s0_(s0), drift_(drift), stdDev_(stdDev)
             {
             }
-            Real operator()(Real x) const
+            // the payoff z standard deviations from the mean of the logarithm of the price over the spot, times the
+            // standard normal density without its 1 / sqrt(2 pi)
+            Real operator()(Real z) const
             {
-                Real temp = s0_ * std::exp(x);
+                Real temp = s0_ * std::exp(drift_ + stdDev_ * z);
                 Real result = (*payoff_)(temp);
-                return result * std::exp(-(x - drift_) * (x - drift_) / (2.0 * variance_));
+                return result * std::exp(-0.5 * z * z);
             }
 
           private:
             ext::shared_ptr<Payoff> payoff_;
             Real s0_;
             Rate drift_;
-            Real variance_;
+            Real stdDev_;
         };
     }
 
@@ -85,12 +87,11 @@ namespace QuantLib
 
         Rate drift = std::log(dividendDiscount / riskFreeDiscount) - 0.5 * variance;
 
-        Integrand f(arguments_.payoff, process_->stateVariable()->value(), drift, variance);
+        // The integral is taken over z = (x - drift) / sqrt(variance), x the logarithm of the price over the spot, from
+        // -10 to 10. Without variance the value is the payoff at the forward, discounted.
+        Integrand f(arguments_.payoff, process_->stateVariable()->value(), drift, std::sqrt(variance));
         SegmentIntegral integrator(5000);
-
-        Real infinity = 10.0 * std::sqrt(variance);
-        results_.value =
-            riskFreeDiscount / std::sqrt(2.0 * M_PI * variance) * integrator(f, drift - infinity, drift + infinity);
+        results_.value = riskFreeDiscount / std::sqrt(2.0 * M_PI) * integrator(f, -10.0, 10.0);
     }
 
 }
