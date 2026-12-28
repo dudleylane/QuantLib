@@ -101,7 +101,9 @@ namespace QuantLib
     inline Real FdmAffineModelSwapInnerValue<ModelType>::innerValue(const FdmLinearOpIterator& iter, Time t)
     {
 
-        const Date& iterExerciseDate = exerciseDates_.find(t)->second;
+        const auto exerciseDate = exerciseDates_.find(t);
+        QL_REQUIRE(exerciseDate != exerciseDates_.end(), "no exercise date at time " << t);
+        const Date& iterExerciseDate = exerciseDate->second;
 
         const Array disRate(getState(disModel_, t, iter));
         const Array fwdRate(getState(fwdModel_, t, iter));

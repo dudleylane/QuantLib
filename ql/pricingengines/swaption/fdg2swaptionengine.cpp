@@ -47,6 +47,7 @@ namespace QuantLib
     void FdG2SwaptionEngine::calculate() const
     {
         QL_REQUIRE(!model_.empty(), "no model specified");
+        QL_REQUIRE(arguments_.exercise->type() != Exercise::American, "American exercise isn't supported");
 
         // 1. Term structure
         const Handle<YieldTermStructure> ts = model_->termStructure();
