@@ -391,6 +391,7 @@ no longer checks them, and no CI job builds any of them.
 | PR #909 | `ql/instruments/lookbackoption.cpp` | `ContinuousPartialFloatingLookbackOption` and `ContinuousPartialFixedLookbackOption` are European options. They now say "not a European option" of any other exercise, and the floating one "non-floating payoff given" of any other payoff. |
 | PR #910 | `ql/methods/finitedifferences/utilities/fdmaffinemodelswapinnervalue.hpp`, `ql/pricingengines/swaption/{fdg2swaptionengine,fdhullwhiteswaptionengine}.cpp` | `FdHullWhiteSwaptionEngine` and `FdG2SwaptionEngine` price European and Bermudan swaptions. They now say "American exercise isn't supported" of an American one, and `FdmAffineModelSwapInnerValue` names a time that has no exercise date. |
 | PR #911 | `ql/pricingengines/{americanpayoffatexpiry,americanpayoffathit}.cpp`, `ql/pricingengines/barrier/analyticbinarybarrierengine.cpp` | `AnalyticDigitalAmericanEngine`, `AnalyticDigitalAmericanKOEngine` and `AnalyticBinaryBarrierEngine` price a fixed amount or the asset. They now say "non-binary payoff given" of any other payoff. |
+| PR #912 | `ql/math/integrals/segmentintegral.hpp`, `ql/pricingengines/vanilla/integralengine.cpp` | `SegmentIntegral` now takes its nodes from their index, x_i = a + i (b - a) / N, as its documentation gives them, and as `TrapezoidIntegral` does since #725. Its results move by rounding: on 6,000 random integrals with 10 to 10,000 nodes, by at most 7.3 parts in 10^12. |
 
 ### New in this fork
 
