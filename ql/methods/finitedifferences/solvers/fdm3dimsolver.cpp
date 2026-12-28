@@ -35,11 +35,11 @@ namespace QuantLib
                                  const FdmSchemeDesc& schemeDesc,
                                  ext::shared_ptr<FdmLinearOpComposite> op)
     : solverDesc_(solverDesc), schemeDesc_(schemeDesc), op_(std::move(op)),
-      thetaCondition_(
-          ext::make_shared<FdmSnapshotCondition>(0.99 * std::min(1.0 / 365.0,
-                                                                 solverDesc.condition->stoppingTimes().empty() ?
-                                                                     solverDesc.maturity :
-                                                                     solverDesc.condition->stoppingTimes().front()))),
+      thetaCondition_(ext::make_shared<FdmSnapshotCondition>(
+          0.99 * std::min(1.0 / 365.0,
+                          solverDesc.condition->stoppingTimes().empty() ?
+                              solverDesc.maturity :
+                              std::min(solverDesc.maturity, solverDesc.condition->stoppingTimes().front())))),
       conditions_(FdmStepConditionComposite::joinConditions(thetaCondition_, solverDesc.condition)),
       initialValues_(solverDesc.mesher->layout()->size()),
       resultValues_(solverDesc.mesher->layout()->dim()[2],
@@ -103,7 +103,7 @@ namespace QuantLib
 
     Real Fdm3DimSolver::thetaAt(Real x, Real y, Rate z) const
     {
-        if (conditions_->stoppingTimes().front() == 0.0)
+        if (thetaCondition_->getTime() == 0.0)
             return Null<Real>();
 
         calculate();

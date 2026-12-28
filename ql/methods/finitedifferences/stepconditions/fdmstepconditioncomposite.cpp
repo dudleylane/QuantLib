@@ -44,7 +44,8 @@ namespace QuantLib
         {
             allStoppingTimes.insert(stoppingTime.begin(), stoppingTime.end());
         }
-        stoppingTimes_ = std::vector<Time>(allStoppingTimes.begin(), allStoppingTimes.end());
+        // the rollback ends at 0, so it doesn't stop at a time before
+        stoppingTimes_ = std::vector<Time>(allStoppingTimes.lower_bound(0.0), allStoppingTimes.end());
     }
 
     const FdmStepConditionComposite::Conditions& FdmStepConditionComposite::conditions() const
