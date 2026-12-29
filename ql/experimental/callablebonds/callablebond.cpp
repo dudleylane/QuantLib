@@ -442,7 +442,7 @@ namespace QuantLib
                                                  BusinessDayConvention exCouponConvention,
                                                  bool exCouponEndOfMonth)
     : CallableBond(settlementDays,
-                   schedule.dates().back(),
+                   schedule.endDate(),
                    schedule.calendar(),
                    accrualDayCounter,
                    faceAmount,

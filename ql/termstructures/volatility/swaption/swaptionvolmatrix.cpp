@@ -44,8 +44,8 @@ namespace QuantLib
                                                        const VolatilityType type,
                                                        const std::vector<std::vector<Real>>& shifts)
     : SwaptionVolatilityDiscrete(optionT, swapT, 0, cal, bdc, dc), volHandles_(vols), shiftValues_(shifts),
-      volatilities_(vols.size(), vols.front().size()), shifts_(vols.size(), vols.front().size(), 0.0),
-      volatilityType_(type)
+      volatilities_(vols.size(), vols.empty() ? 0 : vols.front().size()),
+      shifts_(volatilities_.rows(), volatilities_.columns(), 0.0), volatilityType_(type)
     {
         checkInputs(volatilities_.rows(), volatilities_.columns(), shifts.size(),
                     shifts.empty() ? 0 : shifts.front().size());
@@ -78,8 +78,8 @@ namespace QuantLib
                                                        const VolatilityType type,
                                                        const std::vector<std::vector<Real>>& shifts)
     : SwaptionVolatilityDiscrete(optionT, swapT, refDate, cal, bdc, dc), volHandles_(vols), shiftValues_(shifts),
-      volatilities_(vols.size(), vols.front().size()), shifts_(vols.size(), vols.front().size(), 0.0),
-      volatilityType_(type)
+      volatilities_(vols.size(), vols.empty() ? 0 : vols.front().size()),
+      shifts_(volatilities_.rows(), volatilities_.columns(), 0.0), volatilityType_(type)
     {
         checkInputs(volatilities_.rows(), volatilities_.columns(), shifts.size(),
                     shifts.empty() ? 0 : shifts.front().size());

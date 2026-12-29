@@ -147,6 +147,9 @@ namespace QuantLib
     void ZabrSmileSection<Evaluation>::init(const std::vector<Real>&, ZabrShortMaturityLognormal)
     {
 
+        QL_REQUIRE(params_.size() >= 5,
+                   "zabr expects 5 parameters (alpha,beta,nu,rho,gamma) but (" << params_.size() << ") given");
+
         model_ = ext::make_shared<ZabrModel>(exerciseTime(), forward_, params_[0], params_[1], params_[2], params_[3],
                                              params_[4]);
     }

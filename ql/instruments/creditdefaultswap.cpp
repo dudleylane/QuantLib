@@ -53,8 +53,8 @@ namespace QuantLib
                                          Natural cashSettlementDays)
     : side_(side), notional_(notional), upfront_(ext::nullopt), runningSpread_(spread), settlesAccrual_(settlesAccrual),
       paysAtDefaultTime_(paysAtDefaultTime), claim_(std::move(claim)),
-      protectionStart_(protectionStart == Date() ? schedule[0] : protectionStart), tradeDate_(tradeDate),
-      cashSettlementDays_(cashSettlementDays)
+      protectionStart_(protectionStart == Date() && !schedule.empty() ? schedule[0] : protectionStart),
+      tradeDate_(tradeDate), cashSettlementDays_(cashSettlementDays)
     {
 
         init(schedule, convention, dayCounter, lastPeriodDayCounter, rebatesAccrual);
@@ -78,8 +78,8 @@ namespace QuantLib
                                          Natural cashSettlementDays)
     : side_(side), notional_(notional), upfront_(upfront), runningSpread_(runningSpread),
       settlesAccrual_(settlesAccrual), paysAtDefaultTime_(paysAtDefaultTime), claim_(std::move(claim)),
-      protectionStart_(protectionStart == Date() ? schedule[0] : protectionStart), tradeDate_(tradeDate),
-      cashSettlementDays_(cashSettlementDays)
+      protectionStart_(protectionStart == Date() && !schedule.empty() ? schedule[0] : protectionStart),
+      tradeDate_(tradeDate), cashSettlementDays_(cashSettlementDays)
     {
 
         init(schedule, convention, dayCounter, lastPeriodDayCounter, rebatesAccrual, upfrontDate);

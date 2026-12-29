@@ -39,7 +39,8 @@ namespace QuantLib
                                        const std::vector<Rate>& rateTimes,
                                        std::vector<Rate> initialRates,
                                        const std::vector<Spread>& displacements)
-    : numberOfFactors_(covariancePseudoRoots.front().columns()), numberOfRates_(covariancePseudoRoots.front().rows()),
+    : numberOfFactors_(covariancePseudoRoots.empty() ? 0 : covariancePseudoRoots.front().columns()),
+      numberOfRates_(covariancePseudoRoots.empty() ? 0 : covariancePseudoRoots.front().rows()),
       numberOfSteps_(covariancePseudoRoots.size()), initialRates_(std::move(initialRates)),
       displacements_(displacements), evolution_(rateTimes), covariancePseudoRoots_(covariancePseudoRoots)
     {

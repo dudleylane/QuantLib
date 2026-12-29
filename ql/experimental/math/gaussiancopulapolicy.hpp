@@ -41,7 +41,7 @@ namespace QuantLib
         explicit GaussianCopulaPolicy(
             const std::vector<std::vector<Real>>& factorWeights = std::vector<std::vector<Real>>(),
             const initTraits& dummy = int())
-        : numFactors_(factorWeights.size() + factorWeights[0].size())
+        : numFactors_(factorWeights.empty() ? 0 : factorWeights.size() + factorWeights[0].size())
         {
             /* check factors in LM are normalized. */
             for (const auto& factorWeight : factorWeights)

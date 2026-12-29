@@ -25,10 +25,12 @@ namespace QuantLib
 {
 
     PagodaOption::PagodaOption(const std::vector<Date>& fixingDates, Real roof, Real fraction)
-    : MultiAssetOption(ext::shared_ptr<Payoff>(new NullPayoff),
-                       ext::shared_ptr<Exercise>(new EuropeanExercise(fixingDates.back()))),
+    : MultiAssetOption(
+          ext::shared_ptr<Payoff>(new NullPayoff),
+          ext::shared_ptr<Exercise>(fixingDates.empty() ? nullptr : new EuropeanExercise(fixingDates.back()))),
       fixingDates_(fixingDates), roof_(roof), fraction_(fraction)
     {
+        QL_REQUIRE(!fixingDates_.empty(), "no fixing dates given");
     }
 
 

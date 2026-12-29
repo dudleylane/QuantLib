@@ -29,6 +29,7 @@ namespace QuantLib
     Real LossDist::binomialProbabilityOfNEvents(int n, vector<Real>& p)
     {
         //--------------------------------------------------------------------------
+        QL_REQUIRE(!p.empty(), "no probabilities given");
         BinomialDistribution binomial(p[0], p.size());
         return binomial(n);
     }
@@ -37,6 +38,7 @@ namespace QuantLib
     Real LossDist::binomialProbabilityOfAtLeastNEvents(int n, vector<Real>& p)
     {
         //--------------------------------------------------------------------------
+        QL_REQUIRE(!p.empty(), "no probabilities given");
         CumulativeBinomialDistribution binomial(p[0], p.size());
         return 1.0 - binomial(n - 1);
         /*

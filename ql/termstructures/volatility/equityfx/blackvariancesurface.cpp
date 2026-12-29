@@ -33,10 +33,12 @@ namespace QuantLib
                                                DayCounter dayCounter,
                                                BlackVarianceSurface::Extrapolation lowerEx,
                                                BlackVarianceSurface::Extrapolation upperEx)
-    : BlackVarianceTermStructure(referenceDate, cal), dayCounter_(std::move(dayCounter)), maxDate_(dates.back()),
-      strikes_(std::move(strikes)), lowerExtrapolation_(lowerEx), upperExtrapolation_(upperEx)
+    : BlackVarianceTermStructure(referenceDate, cal), dayCounter_(std::move(dayCounter)),
+      maxDate_(dates.empty() ? Date() : dates.back()), strikes_(std::move(strikes)), lowerExtrapolation_(lowerEx),
+      upperExtrapolation_(upperEx)
     {
 
+        QL_REQUIRE(!dates.empty(), "no dates given");
         QL_REQUIRE(dates.size() == blackVolMatrix.columns(), "mismatch between date vector and vol matrix colums");
         QL_REQUIRE(strikes_.size() == blackVolMatrix.rows(),
                    "mismatch between money-strike vector and vol matrix rows");

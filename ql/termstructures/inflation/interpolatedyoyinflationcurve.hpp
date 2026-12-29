@@ -99,7 +99,8 @@ namespace QuantLib
         const DayCounter& dayCounter,
         const ext::shared_ptr<Seasonality>& seasonality,
         const Interpolator& interpolator)
-    : YoYInflationTermStructure(referenceDate, dates.at(0), rates[0], frequency, dayCounter, seasonality),
+    : YoYInflationTermStructure(
+          referenceDate, dates.at(0), rates.empty() ? Rate(0.0) : rates[0], frequency, dayCounter, seasonality),
       InterpolatedCurve<Interpolator>(std::vector<Time>(), rates, interpolator), dates_(std::move(dates))
     {
 
