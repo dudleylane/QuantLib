@@ -79,7 +79,10 @@ namespace QuantLib
             {
                 Real x = x0_ + j * dx_[i];
                 Real m = process->expectation(t, x, dt);
-                auto temp = Integer(std::floor((m - x0_) / dx_[i + 1] + 0.5));
+                const Real nearest = std::floor((m - x0_) / dx_[i + 1] + 0.5);
+                QL_REQUIRE(std::fabs(nearest) < 1e9, "the variance " << v2 << " of a step from " << t << " to "
+                                                                     << t + dt << " is too small for the tree");
+                auto temp = Integer(nearest);
 
                 if (isPositive)
                 {
