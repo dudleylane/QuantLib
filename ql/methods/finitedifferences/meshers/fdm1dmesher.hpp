@@ -26,6 +26,7 @@
 #ifndef quantlib_fdm_1d_mesher_hpp
 #define quantlib_fdm_1d_mesher_hpp
 
+#include <ql/errors.hpp>
 #include <ql/types.hpp>
 #include <vector>
 
@@ -35,7 +36,10 @@ namespace QuantLib
     class Fdm1dMesher
     {
       public:
-        explicit Fdm1dMesher(Size size) : locations_(size), dplus_(size), dminus_(size) {}
+        explicit Fdm1dMesher(Size size) : locations_(size), dplus_(size), dminus_(size)
+        {
+            QL_REQUIRE(size > 0, "a mesh needs at least one node");
+        }
         virtual ~Fdm1dMesher() = default;
 
         Size size() const { return locations_.size(); }
