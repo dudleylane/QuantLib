@@ -35,12 +35,20 @@ namespace QuantLib
     : mutation_(mutation), crossover_(crossover), M_(M), Mde_(Mde), Mfa_(M_ - Mde_), intensity_(std::move(intensity)),
       randomWalk_(std::move(randomWalk)), generator_(seed), distribution_(Mfa_, Mde > 0 ? M_ - 1 : M_), rng_(seed)
     {
+        QL_REQUIRE(M_ > 0, "no agents given");
         QL_REQUIRE(M_ >= Mde_, "Differential Evolution subpopulation cannot be larger than total population");
+        QL_REQUIRE(Mde_ == 0 || Mde_ >= 3,
+                   "Differential Evolution subpopulation of " << Mde_ << " given, at least 3 needed");
     }
 
     void FireflyAlgorithm::startState(Problem& P, const EndCriteria& endCriteria)
     {
         N_ = P.currentValue().size();
+        // each run has a population of its own
+        x_.clear();
+        xI_.clear();
+        xRW_.clear();
+        values_.clear();
         x_.reserve(M_);
         xI_.reserve(M_);
         xRW_.reserve(M_);
