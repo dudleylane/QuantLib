@@ -37,6 +37,7 @@ namespace QuantLib
     : CalibratedModel(5), s0_(s0), riskFreeRate_(riskFreeRate), dividendYield_(dividendYield),
       timeGrid_(std::move(timeGrid))
     {
+        QL_REQUIRE(!timeGrid_.empty(), "no times given");
 
         arguments_[0] = theta;
         arguments_[1] = kappa;
