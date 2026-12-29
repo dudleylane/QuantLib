@@ -35,11 +35,13 @@ namespace QuantLib
                                                const DayCounter& dayCounter,
                                                Extrapolation lowerExtrapolation,
                                                Extrapolation upperExtrapolation)
-    : LocalVolTermStructure(referenceDate, NullCalendar(), Following, dayCounter), maxDate_(dates.back()),
-      localVolMatrix_(std::move(localVolMatrix)), strikes_(dates.size(), ext::make_shared<std::vector<Real>>(strikes)),
-      localVolInterpol_(dates.size()), lowerExtrapolation_(lowerExtrapolation), upperExtrapolation_(upperExtrapolation)
+    : LocalVolTermStructure(referenceDate, NullCalendar(), Following, dayCounter),
+      maxDate_(dates.empty() ? Date() : dates.back()), localVolMatrix_(std::move(localVolMatrix)),
+      strikes_(dates.size(), ext::make_shared<std::vector<Real>>(strikes)), localVolInterpol_(dates.size()),
+      lowerExtrapolation_(lowerExtrapolation), upperExtrapolation_(upperExtrapolation)
     {
 
+        QL_REQUIRE(!dates.empty(), "no dates given");
         QL_REQUIRE(dates[0] >= referenceDate, "cannot have dates[0] < referenceDate");
 
         times_ = std::vector<Time>(dates.size());
@@ -58,11 +60,12 @@ namespace QuantLib
                                                Extrapolation lowerExtrapolation,
                                                Extrapolation upperExtrapolation)
     : LocalVolTermStructure(referenceDate, NullCalendar(), Following, dayCounter),
-      maxDate_(yearFractionToDate(dayCounter, referenceDate, times.back())), times_(times),
+      maxDate_(times.empty() ? Date() : yearFractionToDate(dayCounter, referenceDate, times.back())), times_(times),
       localVolMatrix_(std::move(localVolMatrix)), strikes_(times.size(), ext::make_shared<std::vector<Real>>(strikes)),
       localVolInterpol_(times.size()), lowerExtrapolation_(lowerExtrapolation), upperExtrapolation_(upperExtrapolation)
     {
 
+        QL_REQUIRE(!times_.empty(), "no times given");
         QL_REQUIRE(times_[0] >= 0, "cannot have times[0] < 0");
 
         checkSurface();
@@ -77,11 +80,12 @@ namespace QuantLib
                                                Extrapolation lowerExtrapolation,
                                                Extrapolation upperExtrapolation)
     : LocalVolTermStructure(referenceDate, NullCalendar(), Following, dayCounter),
-      maxDate_(yearFractionToDate(dayCounter, referenceDate, times.back())), times_(times),
+      maxDate_(times.empty() ? Date() : yearFractionToDate(dayCounter, referenceDate, times.back())), times_(times),
       localVolMatrix_(std::move(localVolMatrix)), strikes_(strikes), localVolInterpol_(times.size()),
       lowerExtrapolation_(lowerExtrapolation), upperExtrapolation_(upperExtrapolation)
     {
 
+        QL_REQUIRE(!times_.empty(), "no times given");
         QL_REQUIRE(times_[0] >= 0, "cannot have times[0] < 0");
         QL_REQUIRE(times.size() == strikes.size(), "need strikes for every time step");
         checkSurface();

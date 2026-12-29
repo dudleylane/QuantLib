@@ -32,10 +32,11 @@ namespace QuantLib
                                            DayCounter dayCounter,
                                            bool forceMonotoneVariance,
                                            BlackVolTimeExtrapolation::Type timeExtrapolationType)
-    : BlackVarianceTermStructure(referenceDate), dayCounter_(std::move(dayCounter)), maxDate_(dates.back()),
-      timeExtrapolationType_(timeExtrapolationType)
+    : BlackVarianceTermStructure(referenceDate), dayCounter_(std::move(dayCounter)),
+      maxDate_(dates.empty() ? Date() : dates.back()), timeExtrapolationType_(timeExtrapolationType)
     {
 
+        QL_REQUIRE(!dates.empty(), "no dates given");
         QL_REQUIRE(dates.size() == blackVolCurve.size(), "mismatch between date vector and black vol vector");
 
         // cannot have dates[0]==referenceDate, since the

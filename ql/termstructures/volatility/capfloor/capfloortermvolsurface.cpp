@@ -36,7 +36,8 @@ namespace QuantLib
                                                    const DayCounter& dc)
     : CapFloorTermVolatilityStructure(settlementDays, calendar, bdc, dc), nOptionTenors_(optionTenors.size()),
       optionTenors_(optionTenors), optionDates_(nOptionTenors_), optionTimes_(nOptionTenors_),
-      nStrikes_(strikes.size()), strikes_(strikes), volHandles_(vols), vols_(vols.size(), vols[0].size())
+      nStrikes_(strikes.size()), strikes_(strikes), volHandles_(vols),
+      vols_(vols.size(), vols.empty() ? 0 : vols[0].size())
     {
         checkInputs();
         initializeOptionDatesAndTimes();
@@ -61,7 +62,8 @@ namespace QuantLib
                                                    const DayCounter& dc)
     : CapFloorTermVolatilityStructure(settlementDate, calendar, bdc, dc), nOptionTenors_(optionTenors.size()),
       optionTenors_(optionTenors), optionDates_(nOptionTenors_), optionTimes_(nOptionTenors_),
-      nStrikes_(strikes.size()), strikes_(strikes), volHandles_(vols), vols_(vols.size(), vols[0].size())
+      nStrikes_(strikes.size()), strikes_(strikes), volHandles_(vols),
+      vols_(vols.size(), vols.empty() ? 0 : vols[0].size())
     {
         checkInputs();
         initializeOptionDatesAndTimes();

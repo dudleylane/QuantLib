@@ -35,11 +35,12 @@ namespace QuantLib
                                                        Extrapolation lowerExtrapolation,
                                                        Extrapolation upperExtrapolation)
     : LocalVolTermStructure(referenceDate, NullCalendar(), Following, dayCounter),
-      CalibratedModel(dates.size() * strikes.front()->size()), referenceDate_(referenceDate), times_(dates.size()),
-      strikes_(strikes), dayCounter_(dayCounter), lowerExtrapolation_(lowerExtrapolation),
+      CalibratedModel(strikes.empty() ? 0 : dates.size() * strikes.front()->size()), referenceDate_(referenceDate),
+      times_(dates.size()), strikes_(strikes), dayCounter_(dayCounter), lowerExtrapolation_(lowerExtrapolation),
       upperExtrapolation_(upperExtrapolation)
     {
 
+        QL_REQUIRE(!strikes_.empty(), "no strikes given");
         for (Size i = 1; i < strikes_.size(); ++i)
         {
             QL_REQUIRE(strikes_[i]->size() == strikes_.front()->size(), "strike vectors must have the same dimension");

@@ -37,6 +37,7 @@ namespace QuantLib
         skippedDates.clear();
         skippedDatesErrorMessage.clear();
 
+        QL_REQUIRE(!indexes.empty(), "no indexes given");
         Size nRates = indexes.size();
         statistics.reset(nRates);
 

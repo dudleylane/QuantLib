@@ -66,7 +66,7 @@ namespace QuantLib
                                      const std::vector<std::vector<Handle<Quote>>>& correls,
                                      const DayCounter& dc = DayCounter())
         : CorrelationTermStructure(settlementDays, cal, bdc, dc), correlHandles_(correls),
-          correlations_(correls.size(), correls.front().size()), nTrancheTenors_(tenors.size()),
+          correlations_(correls.size(), correls.empty() ? 0 : correls.front().size()), nTrancheTenors_(tenors.size()),
           nLosses_(lossLevel.size()), tenors_(tenors), lossLevel_(lossLevel), trancheTimes_(tenors.size(), 0.)
         {
             checkTrancheTenors();
@@ -126,6 +126,7 @@ namespace QuantLib
     template <class I2D_T>
     void BaseCorrelationTermStructure<I2D_T>::checkTrancheTenors() const
     {
+        QL_REQUIRE(!tenors_.empty(), "no tranche tenors given");
         QL_REQUIRE(tenors_[0] > 0 * Days, "first tranche tenor is negative (" << tenors_[0] << ")");
         for (Size i = 1; i < nTrancheTenors_; ++i)
             QL_REQUIRE(tenors_[i] > tenors_[i - 1],

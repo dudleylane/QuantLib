@@ -324,7 +324,7 @@ namespace QuantLib
       doDeflation_(!product->alreadyDeflated()), numerairesHeld_(product->numberOfProducts()),
       numberCashFlowsThisStep_(product->numberOfProducts()), cashFlowsGenerated_(product->numberOfProducts()),
       stepsDiscounts_(pseudoRootStructure_->numberOfRates() + 1),
-      vegasThisPath_(product->numberOfProducts(), vegaBumps[0].size()),
+      vegasThisPath_(product->numberOfProducts(), vegaBumps.empty() ? 0 : vegaBumps[0].size()),
       deflatorAndDerivatives_(pseudoRootStructure_->numberOfRates() + 1)
     {
 
@@ -341,6 +341,7 @@ namespace QuantLib
 
         QL_REQUIRE(vegaBumps.size() == numberSteps_, "we need one vector of vega bumps for each step.");
 
+        QL_REQUIRE(!vegaBumps.empty(), "no vega bumps given");
         numberBumps_ = vegaBumps[0].size();
 
         for (Size i = 0; i < numberSteps_; ++i)
@@ -717,6 +718,7 @@ namespace QuantLib
 
         QL_REQUIRE(vegaBumps.size() == numberSteps_, "we need precisely one vector of vega bumps for each step.");
 
+        QL_REQUIRE(!vegaBumps.empty(), "no vega bumps given");
         numberBumps_ = vegaBumps[0].size();
 
         std::vector<Matrix> jacobiansThisPathsModel;

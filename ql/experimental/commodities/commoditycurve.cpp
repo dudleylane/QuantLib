@@ -32,9 +32,10 @@ namespace QuantLib
                                    const std::vector<Date>& dates,
                                    std::vector<Real> prices,
                                    const DayCounter& dayCounter)
-    : TermStructure(dates[0], calendar, dayCounter), name_(std::move(name)), commodityType_(std::move(commodityType)),
-      unitOfMeasure_(std::move(unitOfMeasure)), currency_(std::move(currency)), dates_(dates), data_(std::move(prices)),
-      interpolator_(ForwardFlat()), basisOfCurveUomConversionFactor_(1)
+    : TermStructure(dates.empty() ? Date() : dates[0], calendar, dayCounter), name_(std::move(name)),
+      commodityType_(std::move(commodityType)), unitOfMeasure_(std::move(unitOfMeasure)),
+      currency_(std::move(currency)), dates_(dates), data_(std::move(prices)), interpolator_(ForwardFlat()),
+      basisOfCurveUomConversionFactor_(1)
     {
 
         QL_REQUIRE(dates_.size() > 1, "too few dates");

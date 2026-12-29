@@ -36,6 +36,7 @@ namespace QuantLib
       dt_(evolutionTimes.size() * numberSubSteps), eMinuskDt_(evolutionTimes.size() * numberSubSteps), w1_(w1), w2_(w2),
       PsiC_(cutPoint), vPath_(evolutionTimes.size() * numberSubSteps + 1), state_(1)
     {
+        QL_REQUIRE(!evolutionTimes.empty(), "no evolution times given");
         Size j = 0;
         for (; j < numberSubSteps_; ++j)
             dt_[j] = evolutionTimes[0] / numberSubSteps_;

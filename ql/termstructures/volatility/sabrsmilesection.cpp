@@ -50,6 +50,8 @@ namespace QuantLib
     void SabrSmileSection::initialise(const std::vector<Real>& sabrParams)
     {
 
+        QL_REQUIRE(sabrParams.size() >= 4,
+                   "sabr expects 4 parameters (alpha,beta,nu,rho) but (" << sabrParams.size() << ") given");
         alpha_ = sabrParams[0];
         beta_ = sabrParams[1];
         nu_ = sabrParams[2];

@@ -101,6 +101,7 @@ namespace QuantLib
       x_(weights_.size(), Array(ns.size()))
     {
 
+        QL_REQUIRE(!ns.empty(), "no quadrature orders given");
         const Size m = ns.size();
         const Size n = x_.size();
 

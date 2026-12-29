@@ -842,9 +842,10 @@ namespace QuantLib
     template <class Impl>
     LatentModel<Impl>::LatentModel(const std::vector<std::vector<Real>>& factorWeights,
                                    const typename Impl::initTraits& ini)
-    : factorWeights_(factorWeights), nFactors_(factorWeights[0].size()), nVariables_(factorWeights.size()),
-      copula_(factorWeights, ini)
+    : factorWeights_(factorWeights), nFactors_(factorWeights.empty() ? 0 : factorWeights[0].size()),
+      nVariables_(factorWeights.size()), copula_(factorWeights, ini)
     {
+        QL_REQUIRE(!factorWeights.empty(), "no factor weights given");
         for (Size i = 0; i < factorWeights.size(); i++)
         {
             idiosyncFctrs_.push_back(std::sqrt(1. - std::inner_product(factorWeights[i].begin(), factorWeights[i].end(),
@@ -858,6 +859,7 @@ namespace QuantLib
     LatentModel<Impl>::LatentModel(const std::vector<Real>& factorWeights, const typename Impl::initTraits& ini)
     : nFactors_(1), nVariables_(factorWeights.size())
     {
+        QL_REQUIRE(!factorWeights.empty(), "no factor weights given");
         for (Real factorWeight : factorWeights)
             factorWeights_.emplace_back(1, factorWeight);
         for (Real factorWeight : factorWeights)
@@ -872,6 +874,7 @@ namespace QuantLib
       idiosyncFctrs_(nVariables, std::sqrt(1. - correlSqr * correlSqr)), nFactors_(1), nVariables_(nVariables),
       copula_(factorWeights_, ini)
     {
+        QL_REQUIRE(nVariables > 0, "no variables given");
     }
 
     template <class Impl>
@@ -882,6 +885,7 @@ namespace QuantLib
       cachedMktFactor_(singleFactorCorrel), idiosyncFctrs_(nVariables, std::sqrt(1. - singleFactorCorrel->value())),
       nFactors_(1), nVariables_(nVariables), copula_(factorWeights_, ini)
     {
+        QL_REQUIRE(nVariables > 0, "no variables given");
         registerWith(cachedMktFactor_);
     }
 

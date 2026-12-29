@@ -29,9 +29,11 @@ namespace QuantLib
                                                            std::vector<Handle<Quote>> volatilities,
                                                            DayCounter dayCounter,
                                                            bool forceMonotoneVariance)
-    : BlackVarianceTermStructure(referenceDate), dayCounter_(std::move(dayCounter)), maxDate_(dates.back()),
-      volatilities_(std::move(volatilities)), forceMonotoneVariance_(forceMonotoneVariance)
+    : BlackVarianceTermStructure(referenceDate), dayCounter_(std::move(dayCounter)),
+      maxDate_(dates.empty() ? Date() : dates.back()), volatilities_(std::move(volatilities)),
+      forceMonotoneVariance_(forceMonotoneVariance)
     {
+        QL_REQUIRE(!dates.empty(), "no dates given");
         QL_REQUIRE(dates.size() == volatilities_.size(), "size mismatch between dates and volatilities");
 
         QL_REQUIRE(dates[0] > referenceDate, "cannot have dates_[0] <= referenceDate");

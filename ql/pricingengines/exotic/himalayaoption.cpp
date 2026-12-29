@@ -25,10 +25,12 @@ namespace QuantLib
 {
 
     HimalayaOption::HimalayaOption(const std::vector<Date>& fixingDates, Real strike)
-    : MultiAssetOption(ext::shared_ptr<Payoff>(new PlainVanillaPayoff(Option::Call, strike)),
-                       ext::shared_ptr<Exercise>(new EuropeanExercise(fixingDates.back()))),
+    : MultiAssetOption(
+          ext::shared_ptr<Payoff>(new PlainVanillaPayoff(Option::Call, strike)),
+          ext::shared_ptr<Exercise>(fixingDates.empty() ? nullptr : new EuropeanExercise(fixingDates.back()))),
       fixingDates_(fixingDates)
     {
+        QL_REQUIRE(!fixingDates_.empty(), "no fixing dates given");
     }
 
     void HimalayaOption::setupArguments(PricingEngine::arguments* args) const
