@@ -50,7 +50,10 @@ namespace QuantLib
     class DiscreteTrapezoidIntegrator : public Integrator
     {
       public:
-        explicit DiscreteTrapezoidIntegrator(Size evaluations) : Integrator(Null<Real>(), evaluations) {}
+        explicit DiscreteTrapezoidIntegrator(Size evaluations) : Integrator(Null<Real>(), evaluations)
+        {
+            QL_REQUIRE(evaluations > 1, "at least two evaluations required, " << evaluations << " given");
+        }
 
       protected:
         Real integrate(const std::function<Real(Real)>& f, Real a, Real b) const override;
@@ -59,7 +62,10 @@ namespace QuantLib
     class DiscreteSimpsonIntegrator : public Integrator
     {
       public:
-        explicit DiscreteSimpsonIntegrator(Size evaluations) : Integrator(Null<Real>(), evaluations) {}
+        explicit DiscreteSimpsonIntegrator(Size evaluations) : Integrator(Null<Real>(), evaluations)
+        {
+            QL_REQUIRE(evaluations > 1, "at least two evaluations required, " << evaluations << " given");
+        }
 
       protected:
         Real integrate(const std::function<Real(Real)>& f, Real a, Real b) const override;

@@ -111,6 +111,7 @@ namespace QuantLib
     LocalBootstrap<Curve>::LocalBootstrap(Size localisation, bool forcePositive, Real accuracy)
     : ts_(nullptr), localisation_(localisation), forcePositive_(forcePositive), accuracy_(accuracy)
     {
+        QL_REQUIRE(localisation > 0, "a localisation of at least one instrument required");
     }
 
     template <class Curve>

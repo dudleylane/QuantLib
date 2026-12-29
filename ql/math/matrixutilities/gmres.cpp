@@ -49,6 +49,7 @@ namespace QuantLib
 
     GMRESResult GMRES::solveWithRestart(Size restart, const Array& b, const Array& x0) const
     {
+        QL_REQUIRE(restart > 0, "restart must be greater than zero");
 
         GMRESResult result = solveImpl(b, x0);
 
