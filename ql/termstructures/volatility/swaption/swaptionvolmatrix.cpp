@@ -264,6 +264,15 @@ namespace QuantLib
     void SwaptionVolatilityMatrix::registerWithMarketData()
     {
         for (Size i = 0; i < volHandles_.size(); ++i)
+        {
+            QL_REQUIRE(volHandles_[i].size() == nSwapTenors_,
+                       "the " << io::ordinal(i + 1) << " row of volatilities has " << volHandles_[i].size()
+                              << " columns instead of " << nSwapTenors_);
+            QL_REQUIRE(shiftValues_.empty() || shiftValues_[i].size() == nSwapTenors_,
+                       "the " << io::ordinal(i + 1) << " row of shifts has " << shiftValues_[i].size()
+                              << " columns instead of " << nSwapTenors_);
+        }
+        for (Size i = 0; i < volHandles_.size(); ++i)
             for (Size j = 0; j < volHandles_.front().size(); ++j)
                 registerWith(volHandles_[i][j]);
     }

@@ -172,6 +172,9 @@ namespace QuantLib
             QL_REQUIRE(atmRateSpreads_[i - 1] < atmRateSpreads_[i],
                        "non increasing strike spreads: " << io::ordinal(i) << " is " << atmRateSpreads_[i - 1] << ", "
                                                          << io::ordinal(i + 1) << " is " << atmRateSpreads_[i]);
+        QL_REQUIRE(optionTenors_.size() == volSpreads_.size(), "mismatch between number of option tenors ("
+                                                                   << optionTenors_.size() << ") and number of rows ("
+                                                                   << volSpreads_.size() << ")");
         for (Size i = 0; i < volSpreads_.size(); i++)
             QL_REQUIRE(atmRateSpreads_.size() == volSpreads_[i].size(),
                        "mismatch between number of strikes (" << atmRateSpreads_.size() << ") and number of columns ("

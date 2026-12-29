@@ -333,6 +333,16 @@ namespace QuantLib
     template <class Model>
     void XabrSwaptionVolatilityCube<Model>::registerWithParametersGuess()
     {
+        QL_REQUIRE(parametersGuessQuotes_.size() >= nOptionTenors_ * nSwapTenors_,
+                   "mismatch between number of option tenors * swap tenors ("
+                       << nOptionTenors_ * nSwapTenors_ << ") and number of rows of the parameters' guess ("
+                       << parametersGuessQuotes_.size() << ")");
+        for (const auto& row : parametersGuessQuotes_)
+            QL_REQUIRE(row.size() >= Traits::nParams,
+                       "a guess of " << row.size() << " parameters for a model with " << Traits::nParams);
+        QL_REQUIRE(isParameterFixed_.size() >= Traits::nParams,
+                   isParameterFixed_.size()
+                       << " parameters said to be fixed or not for a model with " << Traits::nParams);
         for (Size i = 0; i < Traits::nParams; i++)
             for (Size j = 0; j < nOptionTenors_; j++)
                 for (Size k = 0; k < nSwapTenors_; k++)

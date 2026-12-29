@@ -164,6 +164,10 @@ namespace QuantLib
         QL_REQUIRE(nTrancheTenors_ == volsColumns, "mismatch between number of tranche tenors ("
                                                        << nTrancheTenors_ << ") and number of columns (" << volsColumns
                                                        << ") in the correl matrix");
+        for (Size i = 0; i < correlHandles_.size(); ++i)
+            QL_REQUIRE(correlHandles_[i].size() == volsColumns,
+                       "the " << io::ordinal(i + 1) << " row of correlations has " << correlHandles_[i].size()
+                              << " columns instead of " << volsColumns);
     }
 
     template <class I2D_T>
