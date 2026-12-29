@@ -103,6 +103,7 @@ namespace QuantLib
 
     void SwaptionVolatilityDiscrete::checkOptionDates(const Date& reference) const
     {
+        QL_REQUIRE(!optionDates_.empty(), "no option dates given");
         QL_REQUIRE(optionDates_[0] > reference, "first option date (" << optionDates_[0]
                                                                       << ") must be greater than reference date ("
                                                                       << reference << ")");
@@ -116,6 +117,7 @@ namespace QuantLib
 
     void SwaptionVolatilityDiscrete::checkOptionTenors() const
     {
+        QL_REQUIRE(!optionTenors_.empty(), "no option tenors given");
         QL_REQUIRE(optionTenors_[0] > 0 * Days, "first option tenor is negative (" << optionTenors_[0] << ")");
         for (Size i = 1; i < nOptionTenors_; ++i)
             QL_REQUIRE(optionTenors_[i] > optionTenors_[i - 1],
@@ -125,6 +127,7 @@ namespace QuantLib
 
     void SwaptionVolatilityDiscrete::checkSwapTenors() const
     {
+        QL_REQUIRE(!swapTenors_.empty(), "no swap tenors given");
         QL_REQUIRE(swapTenors_[0] > 0 * Days, "first swap tenor is negative (" << swapTenors_[0] << ")");
         for (Size i = 1; i < nSwapTenors_; ++i)
             QL_REQUIRE(swapTenors_[i] > swapTenors_[i - 1],

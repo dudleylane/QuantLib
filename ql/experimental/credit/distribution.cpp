@@ -38,6 +38,7 @@ namespace QuantLib
       cumulativeExcessProbability_(nBuckets, 0), average_(nBuckets, 0), overFlow_(0), underFlow_(0),
       isNormalized_(false)
     {
+        QL_REQUIRE(nBuckets > 0, "a distribution needs at least one bucket");
         for (int i = 0; i < nBuckets; i++)
         {
             dx_[i] = (xmax - xmin) / nBuckets;

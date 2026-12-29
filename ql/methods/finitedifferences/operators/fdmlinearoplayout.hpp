@@ -26,6 +26,7 @@
 #ifndef quantlib_linear_op_layout_hpp
 #define quantlib_linear_op_layout_hpp
 
+#include <ql/errors.hpp>
 #include <ql/methods/finitedifferences/operators/fdmlinearopiterator.hpp>
 #include <functional>
 
@@ -37,6 +38,7 @@ namespace QuantLib
       public:
         explicit FdmLinearOpLayout(std::vector<Size> dim) : dim_(std::move(dim)), spacing_(dim_.size())
         {
+            QL_REQUIRE(!dim_.empty(), "a layout needs at least one dimension");
             spacing_[0] = 1;
             std::partial_sum(dim_.begin(), dim_.end() - 1, spacing_.begin() + 1, std::multiplies<>());
 

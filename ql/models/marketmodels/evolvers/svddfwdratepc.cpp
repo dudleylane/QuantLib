@@ -46,6 +46,7 @@ namespace QuantLib
       alive_(marketModel->evolution().firstAliveRate())
     {
         QL_REQUIRE(initialStep == 0, "initial step zero only supported currently. ");
+        QL_REQUIRE(volFactorsPerStep_ > 0, "no variates per step for the volatility process");
         checkCompatibility(marketModel->evolution(), numeraires);
 
         Size steps = marketModel->evolution().numberOfSteps();
