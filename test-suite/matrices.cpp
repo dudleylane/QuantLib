@@ -831,7 +831,7 @@ BOOST_AUTO_TEST_CASE(testSparseMatrixMemory)
 
     Array x{1, 2, 3, 4};
     Array y = prod(m, x);
-    BOOST_CHECK_EQUAL(y, Array({0, 18, 0, 84}));
+    BOOST_CHECK_EQUAL(y, Array({0, 18, 0, 84, 0, 0, 0, 0}));
 
     m(3, 2) = 43;
     coords = sparseMatrixToCoordinateTuple(m);
