@@ -101,14 +101,14 @@ namespace QuantLib
         for (Size i = 0; i < nOptionletDates_; ++i)
         {
             QL_REQUIRE(optionletStrikes_[i].size() == optionletVolQuotes_[i].size(),
-                       "mismatch between number of option tenors ("
-                           << nOptionletDates_ << ") and number of vol columns at date " << i << " ("
-                           << optionletVolQuotes_[i].size());
+                       "mismatch between number of strikes (" << optionletStrikes_[i].size()
+                                                              << ") and number of vol columns ("
+                                                              << optionletVolQuotes_[i].size() << ") at date " << i);
             for (Size j = 1; j < optionletStrikes_[i].size(); ++j)
                 QL_REQUIRE(optionletStrikes_[i][j - 1] < optionletStrikes_[i][j],
                            "non increasing strikes at date "
-                               << i << ": " << io::ordinal(j) << " is " << io::rate(optionletStrikes_[0][j - 1]) << ", "
-                               << io::ordinal(j + 1) << " is " << io::rate(optionletStrikes_[0][j]));
+                               << i << ": " << io::ordinal(j) << " is " << io::rate(optionletStrikes_[i][j - 1]) << ", "
+                               << io::ordinal(j + 1) << " is " << io::rate(optionletStrikes_[i][j]));
         }
     }
 

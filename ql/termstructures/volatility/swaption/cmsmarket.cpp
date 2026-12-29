@@ -60,11 +60,12 @@ namespace QuantLib
       spotSwaps_(nExercise_, vector<ext::shared_ptr<Swap>>(nSwapIndexes_)),
       fwdSwaps_(nExercise_, vector<ext::shared_ptr<Swap>>(nSwapIndexes_))
     {
-        QL_REQUIRE(2 * nSwapIndexes_ == bidAskSpreads[0].size(), "2*nSwapIndexes_ (" << 2 * nSwapIndexes_
-                                                                                     << ") != bidAskSpreads columns() ("
-                                                                                     << bidAskSpreads[0].size() << ")");
         QL_REQUIRE(nExercise_ == bidAskSpreads.size(),
                    "nExercise_ (" << nExercise_ << ") != bidAskSpreads rows() (" << bidAskSpreads.size() << ")");
+        for (const auto& row : bidAskSpreads)
+            QL_REQUIRE(2 * nSwapIndexes_ == row.size(), "2*nSwapIndexes_ (" << 2 * nSwapIndexes_
+                                                                            << ") != bidAskSpreads columns() ("
+                                                                            << row.size() << ")");
         QL_REQUIRE(nSwapIndexes_ == pricers.size(),
                    "nSwapIndexes_ (" << nSwapIndexes_ << ") != pricers (" << pricers_.size() << ")");
 
