@@ -25,6 +25,7 @@
 #include <ql/math/functional.hpp>
 #include <ql/math/matrixutilities/gmres.hpp>
 #include <ql/math/matrixutilities/qrdecomposition.hpp>
+#include <algorithm>
 #include <numeric>
 #include <utility>
 
@@ -94,10 +95,13 @@ namespace QuantLib
 
         std::list<Real> errors(1, g / bn);
 
-        for (Size j = 0; j < maxIter_ && errors.back() >= relTol_; ++j)
+        Size k = 0; // the vectors the solution is built from
+        bool complete = false;
+        for (Size j = 0; j < maxIter_ && !complete && errors.back() >= relTol_; ++j)
         {
             h.emplace_back(maxIter_, 0.0);
             Array w = A_(!M_ ? v[j] : M_(v[j]));
+            const Real rounding = 10.0 * QL_EPSILON * Norm2(w);
 
             for (Size i = 0; i <= j; ++i)
             {
@@ -107,10 +111,10 @@ namespace QuantLib
 
             h[j + 1][j] = Norm2(w);
 
-            if (h[j + 1][j] < QL_EPSILON * QL_EPSILON)
-                break;
-
-            v.push_back(w / h[j + 1][j]);
+            // with nothing but rounding left to add, the vectors so far have the solution between them, if there is one
+            complete = j + 1 == b.size() || h[j + 1][j] <= rounding;
+            if (!complete)
+                v.push_back(w / h[j + 1][j]);
 
             for (Size i = 0; i < j; ++i)
             {
@@ -122,6 +126,7 @@ namespace QuantLib
             }
 
             const Real nu = std::sqrt(squared(h[j][j]) + squared(h[j + 1][j]));
+            QL_REQUIRE(!(nu <= rounding), "the matrix is singular");
 
             c[j] = h[j][j] / nu;
             s[j] = h[j + 1][j] / nu;
@@ -133,14 +138,11 @@ namespace QuantLib
             z[j] = c[j] * z[j];
 
             errors.push_back(std::fabs(z[j + 1] / bn));
+            k = j + 1;
         }
 
-        const Size k = v.size() - 1;
-
         Array y(k, 0.0);
-        y[k - 1] = z[k - 1] / h[k - 1][k - 1];
-
-        for (Integer i = k - 2; i >= 0; --i)
+        for (Size i = k; i-- > 0;)
         {
             y[i] = (z[i] - std::inner_product(h[i].begin() + i + 1, h[i].begin() + k, y.begin() + i + 1, Real(0.0))) /
                    h[i][i];
@@ -149,6 +151,10 @@ namespace QuantLib
         Array xm = std::inner_product(v.begin(), v.begin() + k, y.begin(), Array(x.size(), Real(0.0)));
 
         xm = x + (!M_ ? xm : M_(xm));
+
+        // the error above is about 0 then, whatever the solution is worth
+        if (complete)
+            errors.back() = std::max(Norm2(b - A_(xm)) / bn, errors.back());
 
         GMRESResult result = {errors, xm};
         return result;
