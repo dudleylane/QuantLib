@@ -106,7 +106,7 @@ namespace QuantLib
         Position::Type longPutOption_ = Position::Long;
         bool putATM_ = false;
         ext::shared_ptr<DigitalReplication> replication_;
-        bool nakedOption_;
+        bool nakedOption_ = false;
     };
 
 }
