@@ -225,7 +225,7 @@ namespace QuantLib
         }
         void setSize(Size M, Size N, Real c0, const EndCriteria& endCriteria) override
         {
-            N_ = N;
+            M_ = M;
             c0_ = c0;
             iteration_ = 0;
             maxIterations_ = endCriteria.maxIterations();
@@ -237,11 +237,12 @@ namespace QuantLib
             {
                 (*V_)[i] *= c0;
             }
+            iteration_++;
         }
 
       private:
         Real c0_, threshold_;
-        Size M_, N_, maxIterations_, iteration_;
+        Size M_, maxIterations_, iteration_;
     };
 
     //! AdaptiveInertia

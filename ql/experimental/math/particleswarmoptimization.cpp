@@ -56,9 +56,15 @@ namespace QuantLib
     {
         QL_REQUIRE(topology_, "Invalid topology");
         QL_REQUIRE(inertia_, "Invalid inertia");
+        QL_REQUIRE(M_ > 0, "no particles given");
         N_ = P.currentValue().size();
         topology_->setSize(M_);
         inertia_->setSize(M_, N_, c0_, endCriteria);
+        // each run has a swarm of its own
+        X_.clear();
+        V_.clear();
+        pBX_.clear();
+        gBX_.clear();
         X_.reserve(M_);
         V_.reserve(M_);
         pBX_.reserve(M_);
@@ -280,9 +286,11 @@ namespace QuantLib
         Size defaultClubs, Size totalClubs, Size maxClubs, Size minClubs, Size resetIteration, unsigned long seed)
     : totalClubs_(totalClubs), maxClubs_(maxClubs), minClubs_(minClubs), defaultClubs_(defaultClubs),
       resetIteration_(resetIteration), bestByClub_(totalClubs, 0), worstByClub_(totalClubs, 0), generator_(seed),
-      distribution_(1, totalClubs_)
+      distribution_(0, totalClubs_ - 1)
     {
+        QL_REQUIRE(totalClubs_ > 0, "no clubs given");
         QL_REQUIRE(totalClubs_ >= defaultClubs_, "Total number of clubs must be larger or equal than default clubs");
+        QL_REQUIRE(minClubs_ > 0, "a particle needs at least one club");
         QL_REQUIRE(defaultClubs_ >= minClubs_, "Number of default clubs must be larger or equal than minimum clubs");
         QL_REQUIRE(maxClubs_ >= defaultClubs_, "Number of maximum clubs must be larger or equal than default clubs");
         QL_REQUIRE(totalClubs_ >= maxClubs_, "Total number of clubs must be larger or equal than maximum clubs");
@@ -291,6 +299,7 @@ namespace QuantLib
     void ClubsTopology::setSize(Size M)
     {
         M_ = M;
+        iteration_ = 0;
 
         if (defaultClubs_ < totalClubs_)
         {
@@ -384,12 +393,14 @@ namespace QuantLib
             if (best)
             {
                 // Leave random club
-                leaveRandomClub(i, currentClubs);
+                if (currentClubs > minClubs_)
+                    leaveRandomClub(i, currentClubs);
             }
             else if (worst)
             {
                 // Join random club
-                joinRandomClub(i, currentClubs);
+                if (currentClubs < maxClubs_)
+                    joinRandomClub(i, currentClubs);
             }
             else if (reset && currentClubs != defaultClubs_)
             {
@@ -414,7 +425,7 @@ namespace QuantLib
                 if (clubSet[j] && bestNeighborF > (*pBF_)[bestByClub_[j]])
                 {
                     bestNeighborF = (*pBF_)[bestByClub_[j]];
-                    bestNeighborX = j;
+                    bestNeighborX = bestByClub_[j];
                 }
             }
             (*gBX_)[i] = (*pBX_)[bestNeighborX];
