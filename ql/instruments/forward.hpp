@@ -119,11 +119,12 @@ namespace QuantLib
                 const Date& maturityDate,
                 Handle<YieldTermStructure> discountCurve = Handle<YieldTermStructure>());
 
+        void setupExpired() const override;
         void performCalculations() const override;
         /*! derived classes must set this, typically via spotIncome() */
-        mutable Real underlyingIncome_;
+        mutable Real underlyingIncome_ = Null<Real>();
         /*! derived classes must set this, typically via spotValue() */
-        mutable Real underlyingSpotValue_;
+        mutable Real underlyingSpotValue_ = Null<Real>();
 
         DayCounter dayCounter_;
         Calendar calendar_;

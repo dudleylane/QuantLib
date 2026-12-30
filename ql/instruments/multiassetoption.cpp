@@ -81,7 +81,8 @@ namespace QuantLib
 
     void MultiAssetOption::setupExpired() const
     {
-        NPV_ = delta_ = gamma_ = theta_ = vega_ = rho_ = dividendRho_ = 0.0;
+        Option::setupExpired();
+        delta_ = gamma_ = theta_ = vega_ = rho_ = dividendRho_ = 0.0;
     }
 
     void MultiAssetOption::setupArguments(PricingEngine::arguments* args) const

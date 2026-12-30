@@ -247,7 +247,7 @@ namespace QuantLib
         Instrument::setupExpired();
         fairSpread_ = fairUpfront_ = 0.0;
         couponLegBPS_ = upfrontBPS_ = 0.0;
-        couponLegNPV_ = defaultLegNPV_ = upfrontNPV_ = 0.0;
+        couponLegNPV_ = defaultLegNPV_ = upfrontNPV_ = accrualRebateNPV_ = 0.0;
     }
 
     void CreditDefaultSwap::setupArguments(PricingEngine::arguments* args) const

@@ -194,6 +194,7 @@ namespace QuantLib
         protectionValue_ = 0.0;
         upfrontPremiumValue_ = 0.0;
         remainingNotional_ = 1.0;
+        error_ = 0;
         expectedTrancheLoss_.clear();
     }
 

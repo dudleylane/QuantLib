@@ -275,7 +275,8 @@ namespace QuantLib
         }
         else
         {
-            QL_REQUIRE(startDiscounts_[1] != Null<DiscountFactor>(),
+            // 0 where the swap has expired
+            QL_REQUIRE(startDiscounts_[1] != Null<DiscountFactor>() && startDiscounts_[1] != 0.0,
                        "fair clean price not available for seasoned deal");
             Real notional = bond_->notional(upfrontDate_);
             if (parSwap_)
@@ -304,7 +305,7 @@ namespace QuantLib
         }
         else
         {
-            QL_REQUIRE(endDiscounts_[1] != Null<DiscountFactor>(),
+            QL_REQUIRE(endDiscounts_[1] != Null<DiscountFactor>() && endDiscounts_[1] != 0.0,
                        "fair non par repayment not available for expired leg");
             Real notional = bond_->notional(upfrontDate_);
             fairNonParRepayment_ =

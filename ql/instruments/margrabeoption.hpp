@@ -50,6 +50,7 @@ namespace QuantLib
         void fetchResults(const PricingEngine::results*) const override;
 
       protected:
+        void setupExpired() const override;
         Integer Q1_;
         Integer Q2_;
         mutable Real delta1_, delta2_, gamma1_, gamma2_;

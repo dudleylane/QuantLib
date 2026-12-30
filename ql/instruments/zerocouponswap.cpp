@@ -156,6 +156,8 @@ namespace QuantLib
         // fair amount = NPV float / discount at fixed amount pay date
         // with NPV float corrected for the payer sign.
         Real scaling = payer(1) ? -1.0 : 1.0;
+        // 0 where the swap has expired
+        QL_REQUIRE(endDiscounts(0) != 0.0, "fair fixed payment not available for an expired swap");
         return floatingLegNPV() / (endDiscounts(0) * scaling);
     }
 

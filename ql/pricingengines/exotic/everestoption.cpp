@@ -35,6 +35,12 @@ namespace QuantLib
         return yield_;
     }
 
+    void EverestOption::setupExpired() const
+    {
+        MultiAssetOption::setupExpired();
+        yield_ = Null<Rate>();
+    }
+
     void EverestOption::setupArguments(PricingEngine::arguments* args) const
     {
         MultiAssetOption::setupArguments(args);

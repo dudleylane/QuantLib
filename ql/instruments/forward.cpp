@@ -61,6 +61,8 @@ namespace QuantLib
     Real Forward::forwardValue() const
     {
         calculate();
+        QL_REQUIRE(underlyingSpotValue_ != Null<Real>() && underlyingIncome_ != Null<Real>(),
+                   "forward value not available");
         return (underlyingSpotValue_ - underlyingIncome_) / discountCurve_->discount(maturityDate_);
     }
 
@@ -75,6 +77,13 @@ namespace QuantLib
         Time t = dayCounter.yearFraction(settlementDate, maturityDate_);
         Real compoundingFactor = forwardValue / (underlyingSpotValue - spotIncome(incomeDiscountCurve_));
         return InterestRate::impliedRate(compoundingFactor, dayCounter, comp, Annual, t);
+    }
+
+
+    void Forward::setupExpired() const
+    {
+        Instrument::setupExpired();
+        underlyingSpotValue_ = underlyingIncome_ = Null<Real>();
     }
 
 
