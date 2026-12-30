@@ -73,7 +73,7 @@ namespace QuantLib
         void setVariances();
         DayCounter dayCounter_;
         Date maxDate_;
-        const std::vector<Handle<Quote>>& volatilities_;
+        std::vector<Handle<Quote>> volatilities_;
         std::vector<Real> strikes_;
         std::vector<Time> times_;
         Matrix variances_;
