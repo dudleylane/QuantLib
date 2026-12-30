@@ -93,7 +93,7 @@ namespace QuantLib
     void ForwardRateAgreement::setupExpired() const
     {
         Instrument::setupExpired();
-        calculateForwardRate();
+        calculateAmount();
     }
 
     void ForwardRateAgreement::performCalculations() const

@@ -166,6 +166,7 @@ namespace QuantLib
     Real RiskyAssetSwap::fairSpread()
     {
         calculate();
+        QL_REQUIRE(!isExpired(), "fair spread not available for an expired swap");
 
         Real value = 0;
         for (Size i = 1; i < fixedSchedule_.size(); i++)

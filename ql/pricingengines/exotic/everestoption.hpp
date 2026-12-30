@@ -42,6 +42,7 @@ namespace QuantLib
         void fetchResults(const PricingEngine::results*) const override;
 
       private:
+        void setupExpired() const override;
         Real notional_;
         Rate guarantee_;
         mutable Rate yield_;

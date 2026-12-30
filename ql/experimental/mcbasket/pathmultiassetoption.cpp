@@ -41,7 +41,7 @@ namespace QuantLib
 
     void PathMultiAssetOption::setupExpired() const
     {
-        NPV_ = 0.0;
+        Instrument::setupExpired();
     }
 
     void PathMultiAssetOption::setupArguments(PricingEngine::arguments* args) const

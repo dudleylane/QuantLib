@@ -56,6 +56,12 @@ namespace QuantLib
         return gamma2_;
     }
 
+    void MargrabeOption::setupExpired() const
+    {
+        MultiAssetOption::setupExpired();
+        delta1_ = delta2_ = gamma1_ = gamma2_ = 0.0;
+    }
+
     void MargrabeOption::setupArguments(PricingEngine::arguments* args) const
     {
         MultiAssetOption::setupArguments(args);

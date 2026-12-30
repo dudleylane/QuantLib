@@ -148,6 +148,8 @@ namespace QuantLib
         //@}
 
       private:
+        void setupExpired() const override;
+
         Real sourceNominal_;
         Currency sourceCurrency_;
         Real targetNominal_;

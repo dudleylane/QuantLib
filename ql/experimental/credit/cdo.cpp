@@ -90,6 +90,8 @@ namespace QuantLib
     void CDO::setupExpired() const
     {
         Instrument::setupExpired();
+        premiumValue_ = protectionValue_ = upfrontPremiumValue_ = 0.0;
+        error_ = 0;
     }
 
 
@@ -209,6 +211,7 @@ namespace QuantLib
     Rate CDO::fairPremium() const
     {
         calculate();
+        QL_REQUIRE(!isExpired(), "no fair premium for an expired CDO");
         return -premiumRate_ * protectionValue_ / premiumValue_;
     }
 

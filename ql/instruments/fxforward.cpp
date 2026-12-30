@@ -75,6 +75,13 @@ namespace QuantLib
         return paymentCalendar_.advance(Settings::instance().evaluationDate(), settlementDays_, Days);
     }
 
+    void FxForward::setupExpired() const
+    {
+        Instrument::setupExpired();
+        npvSourceCurrency_ = npvTargetCurrency_ = 0.0;
+        fairForwardRate_ = Null<Real>();
+    }
+
     void FxForward::setupArguments(PricingEngine::arguments* args) const
     {
         auto* arguments = dynamic_cast<FxForward::arguments*>(args);
