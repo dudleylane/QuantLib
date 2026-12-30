@@ -58,7 +58,8 @@ namespace QuantLib
 
         const Size ti = std::upper_bound(startTimes_.begin(), startTimes_.end() - 1, t) - startTimes_.begin() - 1;
 
-        return volatilities_[i - ti];
+        // none for a rate that started before the latest one to have started, as above
+        return i < ti ? 0.0 : volatilities_[i - ti];
     }
 
     void LmFixedVolatilityModel::generateArguments() {}

@@ -54,6 +54,8 @@ namespace QuantLib
       evaluationDate_(Settings::instance().evaluationDate())
     {
 
+        QL_REQUIRE(strikes_.size() == volHandles_.size(),
+                   strikes_.size() << " strikes and " << volHandles_.size() << " volatilities given");
         LazyObject::registerWith(forward_);
         LazyObject::registerWith(atmVolatility_);
         for (auto& volHandle : volHandles_)
@@ -89,6 +91,8 @@ namespace QuantLib
       evaluationDate_(Settings::instance().evaluationDate())
     {
 
+        QL_REQUIRE(strikes_.size() == volHandles_.size(),
+                   strikes_.size() << " strikes and " << volHandles_.size() << " volatilities given");
         for (Size i = 0; i < volHandles_.size(); ++i)
             volHandles_[i] = Handle<Quote>(ext::shared_ptr<Quote>(new SimpleQuote(volHandles[i])));
     }

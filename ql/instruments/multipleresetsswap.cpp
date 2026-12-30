@@ -27,9 +27,16 @@ namespace QuantLib
     namespace
     {
 
+        Size numberOfCoupons(const Schedule& fullResetSchedule, Size resetsPerCoupon)
+        {
+            QL_REQUIRE(!fullResetSchedule.empty(), "empty schedule provided");
+            QL_REQUIRE(resetsPerCoupon > 0, "no resets per coupon provided");
+            return (fullResetSchedule.size() - 1) / resetsPerCoupon;
+        }
+
         Schedule buildCouponSchedule(const Schedule& fullResetSchedule, Size resetsPerCoupon)
         {
-            Size n = (fullResetSchedule.size() - 1) / resetsPerCoupon;
+            Size n = numberOfCoupons(fullResetSchedule, resetsPerCoupon);
             std::vector<Date> dates(n + 1);
             for (Size i = 0; i <= n; ++i)
                 dates[i] = fullResetSchedule[i * resetsPerCoupon];
@@ -56,7 +63,7 @@ namespace QuantLib
                           fixedSchedule,
                           fixedRate,
                           std::move(fixedDayCount),
-                          std::vector<Real>((fullResetSchedule.size() - 1) / resetsPerCoupon, nominal),
+                          std::vector<Real>(numberOfCoupons(fullResetSchedule, resetsPerCoupon), nominal),
                           buildCouponSchedule(fullResetSchedule, resetsPerCoupon),
                           iborIndex,
                           spread,

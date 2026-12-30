@@ -82,6 +82,8 @@ namespace QuantLib
     : fuelPrices_(std::move(fuelPrices)), powerPrices_(std::move(powerPrices)), fuelCostAddon_(fuelCostAddon),
       rTS_(std::move(rTS))
     {
+        QL_REQUIRE(fuelPrices_.size() >= powerPrices_.size(),
+                   powerPrices_.size() << " fuel prices needed, " << fuelPrices_.size() << " given");
     }
 
     void DynProgVPPIntrinsicValueEngine::calculate() const

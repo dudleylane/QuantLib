@@ -180,6 +180,7 @@ namespace QuantLib
     {
         QL_REQUIRE(index_, "no index provided");
         QL_REQUIRE(!schedule_.empty(), "empty schedule provided");
+        QL_REQUIRE(resetsPerCoupon_ > 0, "no resets per coupon provided");
         QL_REQUIRE((schedule_.size() - 1) % resetsPerCoupon_ == 0,
                    "number of resets per coupon does not divide exactly number of periods in schedule");
     }

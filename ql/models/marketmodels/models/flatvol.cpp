@@ -146,6 +146,8 @@ namespace QuantLib
     : longTermCorrelation_(longTermCorrelation), beta_(beta), times_(std::move(times)), vols_(std::move(vols)),
       yieldCurve_(std::move(yieldCurve)), displacement_(displacement)
     {
+        QL_REQUIRE(times_.size() == vols_.size(), times_.size()
+                                                      << " times and " << vols_.size() << " volatilities given");
         volatility_ = LinearInterpolation(times_.begin(), times_.end(), vols_.begin());
         volatility_.update();
         registerWith(yieldCurve_);

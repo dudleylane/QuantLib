@@ -35,6 +35,9 @@ namespace QuantLib
       payoffs_(std::move(payoffs))
     {
         checkIncreasingTimes(paymentTimes);
+        checkNumberOf("rate times", rateTimes.size(), payoffs_.size() + 1);
+        checkNumberOf("accruals", accruals_.size(), payoffs_.size());
+        checkNumberOf("payment times", paymentTimes_.size(), payoffs_.size());
     }
 
     bool MultiStepOptionlets::nextTimeStep(const CurveState& currentState,

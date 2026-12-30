@@ -33,6 +33,9 @@ namespace QuantLib
       strikes_(std::move(strikes))
     {
         checkIncreasingTimes(paymentTimes);
+        checkNumberOf("rate times", rateTimes.size(), strikes_.size() + 1);
+        checkNumberOf("accruals", accruals_.size(), strikes_.size());
+        checkNumberOf("payment times", paymentTimes_.size(), strikes_.size());
     }
 
     bool OneStepForwards::nextTimeStep(const CurveState& currentState,

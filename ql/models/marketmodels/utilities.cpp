@@ -107,6 +107,11 @@ namespace QuantLib
                                                         << i + 1 << "]=" << times[i + 1]);
     }
 
+    void checkNumberOf(const char* what, Size given, Size needed)
+    {
+        QL_REQUIRE(given >= needed, needed << " " << what << " needed, " << given << " given");
+    }
+
     void checkIncreasingTimesAndCalculateTaus(const std::vector<Time>& times, std::vector<Time>& taus)
     {
         Size nTimes = times.size();

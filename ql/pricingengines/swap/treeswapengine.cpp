@@ -66,6 +66,7 @@ namespace QuantLib
 
         DiscretizedSwap swap(arguments_, referenceDate, dayCounter);
         std::vector<Time> times = swap.mandatoryTimes();
+        QL_REQUIRE(!times.empty(), "no reset or payment on or after " << referenceDate);
 
         ext::shared_ptr<Lattice> lattice;
         if (lattice_ != nullptr)

@@ -157,13 +157,14 @@ namespace QuantLib
     Real SquareRootCLVModel::MappingFunction::operator()(Time t, Real x) const
     {
         const auto ge = interpl.lower_bound(t);
+        QL_REQUIRE(ge != interpl.end(), "extrapolation to large or small t is not allowed");
 
         if (close_enough(ge->first, t))
         {
             return (*ge->second)(x, true);
         }
 
-        QL_REQUIRE(ge != interpl.end() && ge != interpl.begin(), "extrapolation to large or small t is not allowed");
+        QL_REQUIRE(ge != interpl.begin(), "extrapolation to large or small t is not allowed");
 
         const Time t1 = ge->first;
         const Real y1 = (*ge->second)(x, true);

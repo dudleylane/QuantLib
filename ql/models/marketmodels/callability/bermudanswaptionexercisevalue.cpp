@@ -34,6 +34,7 @@ namespace QuantLib
 
         checkIncreasingTimes(rateTimes);
         QL_REQUIRE(numberOfExercises_ > 0, "Rate times must contain at least two values");
+        checkNumberOf("payoffs", payoffs_.size(), numberOfExercises_);
         std::vector<Time> evolveTimes(rateTimes_);
         evolveTimes.pop_back();
         evolution_ = EvolutionDescription(rateTimes_, evolveTimes);

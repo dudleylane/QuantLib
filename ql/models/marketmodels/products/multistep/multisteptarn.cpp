@@ -45,6 +45,7 @@ namespace QuantLib
         QL_REQUIRE(paymentTimesFloating.size() + 1 == rateTimes.size(),
                    "missized paymentTimesFloating in MultiStepTARN");
         QL_REQUIRE(strikes.size() + 1 == rateTimes.size(), "missized strikes in MultiStepTARN");
+        QL_REQUIRE(multipliers_.size() + 1 == rateTimes.size(), "missized multipliers in MultiStepTARN");
         QL_REQUIRE(floatingSpreads.size() + 1 == rateTimes.size(), "missized floatingSpreads in MultiStepTARN");
 
         lastIndex_ = accruals.size();

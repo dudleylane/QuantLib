@@ -47,8 +47,13 @@ namespace QuantLib
       timesForSmallRates_(timesForSmallRates), scalingFactors_(originalVariances.size(), 1.0),
       noBigRates_(originalVariances.size()), noSmallRates_(timesForSmallRates.size() - 1)
     {
-        QL_REQUIRE((noSmallRates_ - offset) / period == noBigRates_,
+        QL_REQUIRE(period > 0, "no period given");
+        QL_REQUIRE(noBigRates_ > 0, "no variances given");
+        QL_REQUIRE(offset <= noSmallRates_ && (noSmallRates_ - offset) / period == noBigRates_,
                    "size mismatch in VolatilityInterpolationSpecifierabcd");
+        for (const auto& variance : originalVariances)
+            QL_REQUIRE(variance.rateTimes().size() == noBigRates_ + 1,
+                       variance.rateTimes().size() << " rate times in a variance for " << noBigRates_ << " rates");
 
         for (Size i = 0; i < noBigRates_; ++i)
             for (Size j = 0; j < originalVariances[i].rateTimes().size(); ++j)

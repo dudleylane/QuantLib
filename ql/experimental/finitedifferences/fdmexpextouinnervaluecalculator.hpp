@@ -53,9 +53,10 @@ namespace QuantLib
             Real f = 0;
             if (shape_ != nullptr)
             {
-                f = std::lower_bound(shape_->begin(), shape_->end(),
-                                     std::pair<Time, Real>(t - std::sqrt(QL_EPSILON), 0.0))
-                        ->second;
+                const auto node = std::lower_bound(shape_->begin(), shape_->end(),
+                                                   std::pair<Time, Real>(t - std::sqrt(QL_EPSILON), 0.0));
+                QL_REQUIRE(node != shape_->end(), "no value of the shape given at or after time " << t);
+                f = node->second;
             }
 
             return (*payoff_)(std::exp(f + u));
