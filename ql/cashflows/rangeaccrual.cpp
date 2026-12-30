@@ -68,6 +68,7 @@ namespace QuantLib
         QL_REQUIRE(lowerTrigger_ < upperTrigger, "lowerTrigger_>=upperTrigger");
         QL_REQUIRE(observationSchedule_.startDate() == startDate, "incompatible start date");
         QL_REQUIRE(observationSchedule_.endDate() == endDate, "incompatible end date");
+        QL_REQUIRE(observationSchedule_.size() >= 2, "the observation schedule needs a start and an end date");
 
         observationDates_ = observationSchedule_.dates();
         observationDates_.pop_back();                       // remove end date
@@ -125,6 +126,7 @@ namespace QuantLib
         lowerTrigger_ = coupon_->lowerTrigger();
         upperTrigger_ = coupon_->upperTrigger();
         observationsNo_ = coupon_->observationsNo();
+        QL_REQUIRE(observationsNo_ > 0, "no observation date between the start and the end date");
 
         const std::vector<Date>& observationDates = coupon_->observationSchedule().dates();
         QL_REQUIRE(observationDates.size() == observationsNo_ + 2, "incompatible size of initialValues vector");
@@ -652,7 +654,8 @@ namespace QuantLib
         QL_REQUIRE(upperTriggers_.size() <= n,
                    "too many upperTriggers (" << upperTriggers_.size() << "), only " << n << " required");
 
-        Leg leg(n);
+        Leg leg;
+        leg.reserve(n);
 
         // the following is not always correct
         Calendar calendar = schedule_.calendar();
