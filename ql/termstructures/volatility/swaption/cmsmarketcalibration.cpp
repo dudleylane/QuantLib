@@ -29,6 +29,15 @@ namespace
 {
     using namespace QuantLib;
 
+    // the calibration moves the parameters of a SABR cube
+    ext::shared_ptr<SabrSwaptionVolatilityCube>
+    sabrCubeToCalibrate(const Handle<SwaptionVolatilityStructure>& structure)
+    {
+        auto cube = ext::dynamic_pointer_cast<SabrSwaptionVolatilityCube>(*structure);
+        QL_REQUIRE(cube, "a CMS calibration needs a SABR swaption volatility cube");
+        return cube;
+    }
+
     class ObjectiveFunction : public CostFunction
     {
       public:
@@ -125,8 +134,7 @@ namespace
         const std::vector<Period>& swapTenors = cmsMarket_->swapTenors();
         Size nSwapTenors = swapTenors.size();
         QL_REQUIRE(nSwapTenors + 1 == x.size(), "bad calibration guess nSwapTenors+1 != x.size()");
-        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr =
-            ext::dynamic_pointer_cast<SabrSwaptionVolatilityCube>(*volCube_);
+        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr = sabrCubeToCalibrate(volCube_);
         for (Size i = 0; i < nSwapTenors; ++i)
             volCubeBySabr->recalibration(CmsMarketCalibration::betaTransformDirect(x[i]), swapTenors[i]);
         Real meanReversion = CmsMarketCalibration::reversionTransformDirect(x[nSwapTenors]);
@@ -172,8 +180,7 @@ namespace
         const std::vector<Period>& swapTenors = cmsMarket_->swapTenors();
         Size nSwapTenors = swapTenors.size();
         QL_REQUIRE(nSwapTenors == x.size(), "bad calibration guess nSwapTenors != x.size()");
-        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr =
-            ext::dynamic_pointer_cast<SabrSwaptionVolatilityCube>(*volCube_);
+        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr = sabrCubeToCalibrate(volCube_);
         for (Size i = 0; i < nSwapTenors; ++i)
             volCubeBySabr->recalibration(QuantLib::CmsMarketCalibration::betaTransformDirect(x[i]), swapTenors[i]);
         cmsMarket_->reprice(volCube_,
@@ -194,8 +201,7 @@ namespace
         Size nSwapLengths = swapLengths.size();
         QL_REQUIRE((nSwapLengths * nSwapTenors) + 1 == x.size(),
                    "bad calibration guess (nSwapLengths*nSwapTenors)+1 != x.size()");
-        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr =
-            ext::dynamic_pointer_cast<SabrSwaptionVolatilityCube>(*volCube_);
+        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr = sabrCubeToCalibrate(volCube_);
         for (Size i = 0; i < nSwapTenors; ++i)
         {
             std::vector<Real> beta(x.begin() + (i * nSwapLengths), x.begin() + ((i + 1) * nSwapLengths));
@@ -219,8 +225,7 @@ namespace
         Size nSwapLengths = swapLengths.size();
         QL_REQUIRE((nSwapLengths * nSwapTenors) == x.size(),
                    "bad calibration guess (nSwapLengths*nSwapTenors) != x.size()");
-        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr =
-            ext::dynamic_pointer_cast<SabrSwaptionVolatilityCube>(*volCube_);
+        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr = sabrCubeToCalibrate(volCube_);
         for (Size i = 0; i < nSwapTenors; ++i)
         {
             std::vector<Real> beta(x.begin() + (i * nSwapLengths), x.begin() + ((i + 1) * nSwapLengths));
@@ -244,8 +249,7 @@ namespace
         Size nSwapTenors = swapTenors.size();
         Size nSwapLengths = swapLengths.size();
         QL_REQUIRE((3 * nSwapTenors) == x.size(), "bad calibration guess (3*nSwapTenors) != x.size()");
-        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr =
-            ext::dynamic_pointer_cast<SabrSwaptionVolatilityCube>(*volCube_);
+        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr = sabrCubeToCalibrate(volCube_);
         for (Size i = 0; i < nSwapTenors; ++i)
         {
             Real betaInf = CmsMarketCalibration::betaTransformDirect(x[0 + 3 * i]);
@@ -276,8 +280,7 @@ namespace
         Size nSwapTenors = swapTenors.size();
         Size nSwapLengths = swapLengths.size();
         QL_REQUIRE((3 * nSwapTenors) + 1 == x.size(), "bad calibration guess (3*nSwapTenors)+1 != x.size()");
-        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr =
-            ext::dynamic_pointer_cast<SabrSwaptionVolatilityCube>(*volCube_);
+        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr = sabrCubeToCalibrate(volCube_);
         for (Size i = 0; i < nSwapTenors; ++i)
         {
             Real betaInf = CmsMarketCalibration::betaTransformDirect(x[0 + 3 * i]);
@@ -370,8 +373,7 @@ namespace QuantLib
                 result[i] = betaTransformDirect(result[i]);
             result[nBeta] = reversionTransformDirect(result[nBeta]);
         }
-        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr =
-            ext::dynamic_pointer_cast<SabrSwaptionVolatilityCube>(*volCube_);
+        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr = sabrCubeToCalibrate(volCube_);
         volCubeBySabr->updateAfterRecalibration();
         sparseSabrParameters_ = volCubeBySabr->sparseSabrParameters();
         denseSabrParameters_ = volCubeBySabr->denseSabrParameters();
@@ -462,8 +464,7 @@ namespace QuantLib
                 result[j][nSwapTenors] = reversionTransformDirect(tmp[nBeta]);
             }
         }
-        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr =
-            ext::dynamic_pointer_cast<SabrSwaptionVolatilityCube>(*volCube_);
+        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr = sabrCubeToCalibrate(volCube_);
         volCubeBySabr->updateAfterRecalibration();
         sparseSabrParameters_ = volCubeBySabr->sparseSabrParameters();
         denseSabrParameters_ = volCubeBySabr->denseSabrParameters();
@@ -559,8 +560,7 @@ namespace QuantLib
             }
         }
 
-        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr =
-            ext::dynamic_pointer_cast<SabrSwaptionVolatilityCube>(*volCube_);
+        const ext::shared_ptr<SabrSwaptionVolatilityCube> volCubeBySabr = sabrCubeToCalibrate(volCube_);
         volCubeBySabr->updateAfterRecalibration();
         sparseSabrParameters_ = volCubeBySabr->sparseSabrParameters();
         denseSabrParameters_ = volCubeBySabr->denseSabrParameters();

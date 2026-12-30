@@ -82,6 +82,7 @@ namespace QuantLib
     {
         // why??
         const auto* cotcs = dynamic_cast<const CoterminalSwapCurveState*>(&cs);
+        QL_REQUIRE(cotcs != nullptr, "the state has no coterminal swap rates");
         const std::vector<Real>& swapRates = cotcs->coterminalSwapRates();
         setCoterminalSwapRates(swapRates);
     }

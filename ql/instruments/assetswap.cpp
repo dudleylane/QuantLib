@@ -207,6 +207,7 @@ namespace QuantLib
         for (Size i = 0; i < fixedCoupons.size(); ++i)
         {
             ext::shared_ptr<FixedRateCoupon> coupon = ext::dynamic_pointer_cast<FixedRateCoupon>(fixedCoupons[i]);
+            QL_REQUIRE(coupon, "the bond leg's flow " << i << " is not a fixed-rate coupon");
 
             arguments->fixedPayDates[i] = coupon->date();
             arguments->fixedResetDates[i] = coupon->accrualStartDate();
@@ -224,6 +225,7 @@ namespace QuantLib
         {
             ext::shared_ptr<FloatingRateCoupon> coupon =
                 ext::dynamic_pointer_cast<FloatingRateCoupon>(floatingCoupons[i]);
+            QL_REQUIRE(coupon, "the floating leg's flow " << i << " is not a floating-rate coupon");
 
             arguments->floatingResetDates[i] = coupon->accrualStartDate();
             arguments->floatingPayDates[i] = coupon->date();
