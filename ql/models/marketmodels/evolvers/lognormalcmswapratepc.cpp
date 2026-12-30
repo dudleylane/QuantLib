@@ -84,6 +84,7 @@ namespace QuantLib
     void LogNormalCmSwapRatePc::setInitialState(const CurveState& cs)
     {
         const auto* cotcs = dynamic_cast<const CMSwapCurveState*>(&cs);
+        QL_REQUIRE(cotcs != nullptr, "the state has no constant-maturity swap rates");
         const std::vector<Real>& swapRates = cotcs->cmSwapRates(spanningForwards_);
         setCMSwapRates(swapRates);
     }

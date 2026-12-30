@@ -37,6 +37,10 @@ namespace QuantLib
                                        bool contTenorSpread)
     : refDate_(discountCurve->referenceDate())
     {
+        QL_REQUIRE(!iborLeg.empty(), "no floating-rate cash flow given");
+        for (const auto& flow : iborLeg)
+            QL_REQUIRE(ext::dynamic_pointer_cast<Coupon>(flow), "FloatingLeg CashFlow is no Coupon.");
+
         // we need to find the first coupon for initial payment
         Size floatIdx = 0;
         while ((floatIdx + 1 < iborLeg.size()) &&
