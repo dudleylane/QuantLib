@@ -59,6 +59,8 @@ namespace QuantLib
             registerWith(i);
 
         QL_REQUIRE(nominals_.size() <= basket_.size(), "nominal vector size too large");
+        QL_REQUIRE(integrationStep_.length() > 0,
+                   "positive integration step expected, " << integrationStep_ << " given");
 
         if (nominals_.size() < basket_.size())
         {

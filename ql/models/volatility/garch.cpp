@@ -306,6 +306,15 @@ namespace QuantLib
                 }
             }
 
+            // alpha and beta add up to less than 1, whatever the moments ask for
+            if (!(gamma < 1.0 - tol_level))
+            {
+                gamma = gammaLower + (1 - gammaLower) * 0.5;
+                beta = std::min(gamma, std::max(gamma * (1 - A) - B, 0.0));
+                alpha = gamma - beta;
+                omega = mean_r2 * (1 - gamma);
+            }
+
             std::vector<std::size_t> idx;
             std::size_t nCov = acf.size() - 1;
             for (std::size_t i = 0; i <= nCov; ++i)
@@ -379,6 +388,7 @@ namespace QuantLib
             if (gamma < gammaLower)
                 gamma = gammaLower;
             beta = std::min(gamma, std::max(gamma * (1 - A) - B, 0.0));
+            alpha = gamma - beta;
             omega = mean_r2 * (1 - gamma);
 
             Array x(2);
@@ -441,6 +451,9 @@ namespace QuantLib
     Garch11::time_series Garch11::calculate(const time_series& quoteSeries, Real alpha, Real beta, Real omega)
     {
         time_series retval;
+        // the last volatility's date is as far from the last return's as that one is from the one before
+        if (quoteSeries.size() < 2)
+            return retval;
         auto cur = quoteSeries.cbegin();
         Real u = cur->second;
         Real sigma2 = u * u;
@@ -519,14 +532,15 @@ namespace QuantLib
         ext::shared_ptr<Problem> ret;
         if (mode != DoubleOptimization)
         {
+            const bool first = mode == MomentMatchingGuess || (mode == BestOfTwo && fCost1 <= fCost2);
             try
             {
-                ret = minimizeFromGuess(r2, method, constraints, endCriteria, fCost1 <= fCost2 ? opt1 : opt2, true,
-                                        alpha, beta, omega);
+                ret = minimizeFromGuess(r2, method, constraints, endCriteria, first ? opt1 : opt2, true, alpha, beta,
+                                        omega);
             }
             catch (const std::exception&)
             {
-                if (fCost1 <= fCost2)
+                if (first)
                 {
                     alpha = opt1[1];
                     beta = opt1[2];

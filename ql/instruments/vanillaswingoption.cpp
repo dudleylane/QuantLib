@@ -34,6 +34,7 @@ namespace QuantLib
 
         std::pair<std::vector<Date>, std::vector<Size>> createDateTimes(const Date& from, const Date& to, Size stepSize)
         {
+            QL_REQUIRE(stepSize > 0, "no time between two exercises given");
 
             std::vector<Size> secs;
             std::vector<Date> dates;

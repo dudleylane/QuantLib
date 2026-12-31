@@ -92,6 +92,8 @@ namespace QuantLib
         IntegralNtdEngine(const Period& integrationStep, Handle<YieldTermStructure> discountCurve)
         : discountCurve_(std::move(discountCurve)), integrationStepSize_(integrationStep)
         {
+            QL_REQUIRE(integrationStepSize_.length() > 0,
+                       "positive integration step expected, " << integrationStepSize_ << " given");
         }
         void calculate() const override;
 
