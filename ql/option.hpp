@@ -79,10 +79,10 @@ namespace QuantLib
     {
       public:
         void reset() override { delta = gamma = theta = vega = rho = dividendRho = Null<Real>(); }
-        Real delta, gamma;
-        Real theta;
-        Real vega;
-        Real rho, dividendRho;
+        Real delta = Null<Real>(), gamma = Null<Real>();
+        Real theta = Null<Real>();
+        Real vega = Null<Real>();
+        Real rho = Null<Real>(), dividendRho = Null<Real>();
     };
 
     //! more additional %option results
@@ -93,7 +93,8 @@ namespace QuantLib
         {
             itmCashProbability = deltaForward = elasticity = thetaPerDay = strikeSensitivity = Null<Real>();
         }
-        Real itmCashProbability, deltaForward, elasticity, thetaPerDay, strikeSensitivity;
+        Real itmCashProbability = Null<Real>(), deltaForward = Null<Real>(), elasticity = Null<Real>(),
+             thetaPerDay = Null<Real>(), strikeSensitivity = Null<Real>();
     };
 
 

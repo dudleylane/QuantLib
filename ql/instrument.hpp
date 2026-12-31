@@ -126,8 +126,8 @@ namespace QuantLib
             valuationDate = Date();
             additionalResults.clear();
         }
-        Real value;
-        Real errorEstimate;
+        Real value = Null<Real>();
+        Real errorEstimate = Null<Real>();
         Date valuationDate;
         std::map<std::string, ext::any> additionalResults;
     };
