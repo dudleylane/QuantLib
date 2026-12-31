@@ -170,7 +170,8 @@ namespace QuantLib
 
     Array G2ForwardProcess::drift(Time t, const Array& x) const
     {
-        return {xProcess_->drift(t, x[0]) + xForwardDrift(t, T_), yProcess_->drift(t, x[1]) + yForwardDrift(t, T_)};
+        const Time T = getForwardMeasureTime();
+        return {xProcess_->drift(t, x[0]) + xForwardDrift(t, T), yProcess_->drift(t, x[1]) + yForwardDrift(t, T)};
     }
 
     Matrix G2ForwardProcess::diffusion(Time, const Array&) const
@@ -187,8 +188,9 @@ namespace QuantLib
 
     Array G2ForwardProcess::expectation(Time t0, const Array& x0, Time dt) const
     {
-        return {xProcess_->expectation(t0, x0[0], dt) - Mx_T(t0, t0 + dt, T_),
-                yProcess_->expectation(t0, x0[1], dt) - My_T(t0, t0 + dt, T_)};
+        const Time T = getForwardMeasureTime();
+        return {xProcess_->expectation(t0, x0[0], dt) - Mx_T(t0, t0 + dt, T),
+                yProcess_->expectation(t0, x0[1], dt) - My_T(t0, t0 + dt, T)};
     }
 
     Matrix G2ForwardProcess::stdDeviation(Time t0, const Array& x0, Time dt) const

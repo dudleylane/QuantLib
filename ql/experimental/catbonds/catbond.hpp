@@ -75,9 +75,9 @@ namespace QuantLib
 
         ext::shared_ptr<NotionalRisk> notionalRisk_;
 
-        mutable Real lossProbability_;
-        mutable Real exhaustionProbability_;
-        mutable Real expectedLoss_;
+        mutable Real lossProbability_ = Null<Real>();
+        mutable Real exhaustionProbability_ = Null<Real>();
+        mutable Real expectedLoss_ = Null<Real>();
     };
 
     class CatBond::arguments : public Bond::arguments

@@ -155,9 +155,9 @@ namespace QuantLib
         // max number of evaluations to be used in the optimization routine
         Size maxEvaluations_;
         // sets the scale in the (Simplex) optimization routine
-        Real simplexLambda_;
+        Real simplexLambda_ = 1.0;
         // max number of evaluations where no improvement to solution is made
-        Size maxStationaryStateIterations_;
+        Size maxStationaryStateIterations_ = 100;
         // a guess solution may be passed into the constructor to speed calcs
         Array guessSolution_;
         mutable Date maxDate_;
@@ -273,9 +273,9 @@ namespace QuantLib
         bool calculateWeights_;
         // total number of iterations used in the optimization routine
         // (possibly including gradient evaluations)
-        Integer numberOfIterations_;
+        Integer numberOfIterations_ = 0;
         // final value for the minimized cost function
-        Real costValue_;
+        Real costValue_ = Null<Real>();
         // error code returned by OptimizationMethod::minimize()
         EndCriteria::Type errorCode_ = EndCriteria::None;
         // optimization method to be used, if none provided use Simplex

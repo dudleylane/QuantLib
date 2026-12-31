@@ -68,11 +68,11 @@ namespace QuantLib
         Real riskyBondPrice() const;
 
         // calculated values
-        mutable Real fixedAnnuity_;
-        mutable Real floatAnnuity_;
-        mutable Real parCoupon_;
-        mutable Real recoveryValue_;
-        mutable Real riskyBondPrice_;
+        mutable Real fixedAnnuity_ = Null<Real>();
+        mutable Real floatAnnuity_ = Null<Real>();
+        mutable Real parCoupon_ = Null<Real>();
+        mutable Real recoveryValue_ = Null<Real>();
+        mutable Real riskyBondPrice_ = Null<Real>();
 
         // input
         bool fixedPayer_;

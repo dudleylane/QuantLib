@@ -123,7 +123,7 @@ namespace QuantLib
         ext::shared_ptr<Constraint> constraint_;
         EndCriteria::Type shortRateEndCriteria_ = EndCriteria::None;
         Array problemValues_;
-        Integer functionEvaluation_;
+        Integer functionEvaluation_ = 0;
 
       private:
         //! Constraint imposed on arguments

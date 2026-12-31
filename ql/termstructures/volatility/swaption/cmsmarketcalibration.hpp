@@ -87,8 +87,8 @@ namespace QuantLib
         static Real reversionTransformDirect(Real y) { return std::sqrt(y); }
 
       private:
-        Real error_;
-        EndCriteria::Type endCriteria_;
+        Real error_ = Null<Real>();
+        EndCriteria::Type endCriteria_ = EndCriteria::None;
     };
 
 }

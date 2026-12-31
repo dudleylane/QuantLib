@@ -80,7 +80,7 @@ namespace QuantLib
         ext::shared_ptr<CreditDefaultSwap> swap_;
         bool knocksOut_;
 
-        mutable Real riskyAnnuity_;
+        mutable Real riskyAnnuity_ = Null<Real>();
         void setupExpired() const override;
         void fetchResults(const PricingEngine::results*) const override;
     };

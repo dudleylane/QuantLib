@@ -179,11 +179,11 @@ namespace QuantLib
         DayCounter dayCounter_;
         BusinessDayConvention paymentConvention_;
 
-        mutable Real premiumValue_;
-        mutable Real protectionValue_;
-        mutable Real upfrontPremiumValue_;
-        mutable Real remainingNotional_;
-        mutable Size error_;
+        mutable Real premiumValue_ = Null<Real>();
+        mutable Real protectionValue_ = Null<Real>();
+        mutable Real upfrontPremiumValue_ = Null<Real>();
+        mutable Real remainingNotional_ = Null<Real>();
+        mutable Size error_ = 0;
         mutable std::vector<Real> expectedTrancheLoss_;
     };
 

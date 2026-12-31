@@ -99,8 +99,8 @@ namespace QuantLib
         bool parSwap_;
         Date upfrontDate_;
         // results
-        mutable Spread fairSpread_;
-        mutable Real fairCleanPrice_, fairNonParRepayment_;
+        mutable Spread fairSpread_ = Null<Spread>();
+        mutable Real fairCleanPrice_ = Null<Real>(), fairNonParRepayment_ = Null<Real>();
     };
 
 

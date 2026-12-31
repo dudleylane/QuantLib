@@ -148,7 +148,7 @@ namespace QuantLib
         BusinessDayConvention paymentConvention1_, paymentConvention2_;
         const bool intermediateCapitalExchange_, finalCapitalExchange_;
         // results
-        mutable Spread fairSpread1_, fairSpread2_;
+        mutable Spread fairSpread1_ = Null<Spread>(), fairSpread2_ = Null<Spread>();
     };
 
     //! %Arguments for float float swap calculation

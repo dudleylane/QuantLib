@@ -110,7 +110,7 @@ namespace QuantLib
         void initialize(const ext::shared_ptr<OvernightIndex>& overnightIndex, Date customPillarDate);
         void initializeDates() override;
 
-        Natural settlementDays_;
+        Natural settlementDays_ = Null<Natural>();
         Period tenor_;
         Date startDate_, endDate_;
         ext::shared_ptr<OvernightIndex> overnightIndex_;

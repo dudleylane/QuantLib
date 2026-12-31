@@ -130,11 +130,11 @@ namespace QuantLib
         Leg premiumLeg_; /////////////////// LEG AND SCHEDULE BOTH MEMBERS..... REVISE THIS!
 
         // results
-        mutable Rate premiumValue_;
-        mutable Real protectionValue_;
-        mutable Real upfrontPremiumValue_;
-        mutable Real fairPremium_;
-        mutable Real errorEstimate_;
+        mutable Rate premiumValue_ = Null<Rate>();
+        mutable Real protectionValue_ = Null<Real>();
+        mutable Real upfrontPremiumValue_ = Null<Real>();
+        mutable Real fairPremium_ = Null<Real>();
+        mutable Real errorEstimate_ = Null<Real>();
     };
 
 

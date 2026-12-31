@@ -53,7 +53,7 @@ namespace QuantLib
         void setupExpired() const override;
         Integer Q1_;
         Integer Q2_;
-        mutable Real delta1_, delta2_, gamma1_, gamma2_;
+        mutable Real delta1_ = Null<Real>(), delta2_ = Null<Real>(), gamma1_ = Null<Real>(), gamma2_ = Null<Real>();
     };
 
     //! Extra %arguments for Margrabe option

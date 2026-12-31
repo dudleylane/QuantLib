@@ -120,7 +120,7 @@ namespace QuantLib
 
       private:
         Date seasonalityBaseDate_;
-        Frequency frequency_;
+        Frequency frequency_ = NoFrequency;
         std::vector<Rate> seasonalityFactors_;
 
       public:

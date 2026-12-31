@@ -76,7 +76,7 @@ namespace QuantLib
         void performCalculations() const override;
         //@}
       protected:
-        mutable Real amount_;
+        mutable Real amount_ = Null<Real>();
 
       private:
         Real notional_;

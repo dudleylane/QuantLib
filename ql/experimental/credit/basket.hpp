@@ -310,15 +310,15 @@ namespace QuantLib
         //! The claim is the same for all names
         const ext::shared_ptr<Claim> claim_;
 
-        Real attachmentRatio_;
-        Real detachmentRatio_;
-        Real basketNotional_;
+        Real attachmentRatio_ = 0.0;
+        Real detachmentRatio_ = 1.0;
+        Real basketNotional_ = 0.0;
         //! basket tranched inception attachment amount:
-        mutable Real attachmentAmount_;
+        mutable Real attachmentAmount_ = 0.0;
         //! basket tranched inception detachment amount:
-        mutable Real detachmentAmount_;
+        mutable Real detachmentAmount_ = 0.0;
         //! basket tranched notional amount:
-        mutable Real trancheNotional_;
+        mutable Real trancheNotional_ = 0.0;
         /* Caches. Most of the times one wants statistics on the distribution of
         futures losses at arbitrary dates but some problems (e.g. derivatives
         pricing) work with todays (evalDate) magnitudes which do not require a

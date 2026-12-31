@@ -36,6 +36,7 @@ namespace QuantLib
 
     Time ForwardMeasureProcess::getForwardMeasureTime() const
     {
+        QL_REQUIRE(T_ != Null<Time>(), "no time given for the forward measure");
         return T_;
     }
 
@@ -54,6 +55,7 @@ namespace QuantLib
 
     Time ForwardMeasureProcess1D::getForwardMeasureTime() const
     {
+        QL_REQUIRE(T_ != Null<Time>(), "no time given for the forward measure");
         return T_;
     }
 }

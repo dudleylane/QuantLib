@@ -100,11 +100,11 @@ namespace QuantLib
         // working variables
         std::vector<Volatility> usedCapletVols_;
         // results
-        bool calibrated_;
-        Natural failures_;
-        Real deformationSize_;
-        Real capletRmsError_, capletMaxError_;
-        Real swaptionRmsError_, swaptionMaxError_;
+        bool calibrated_ = false;
+        Natural failures_ = 0;
+        Real deformationSize_ = Null<Real>();
+        Real capletRmsError_ = Null<Real>(), capletMaxError_ = Null<Real>();
+        Real swaptionRmsError_ = Null<Real>(), swaptionMaxError_ = Null<Real>();
         std::vector<Matrix> swapCovariancePseudoRoots_;
     };
 

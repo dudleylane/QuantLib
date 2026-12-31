@@ -74,7 +74,7 @@ namespace QuantLib
         bool isValid() const override;
 
       private:
-        Real delta_;
+        Real delta_ = Null<Real>();
         Handle<Quote> vol_;
         DeltaType deltaType_;
         Time maturity_;

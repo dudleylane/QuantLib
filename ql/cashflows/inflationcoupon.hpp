@@ -104,7 +104,7 @@ namespace QuantLib
         Period observationLag_;
         DayCounter dayCounter_;
         Natural fixingDays_;
-        mutable Real rate_;
+        mutable Real rate_ = Null<Real>();
 
         //! makes sure you were given the correct type of pricer
         // this can also done in external pricer setter classes via

@@ -69,8 +69,10 @@ namespace QuantLib
       protected:
         void setupExpired() const override;
         // results
-        mutable Real delta_, deltaForward_, elasticity_, gamma_, theta_, thetaPerDay_, vega_, rho_, dividendRho_,
-            strikeSensitivity_, itmCashProbability_;
+        mutable Real delta_ = Null<Real>(), deltaForward_ = Null<Real>(), elasticity_ = Null<Real>(),
+                     gamma_ = Null<Real>(), theta_ = Null<Real>(), thetaPerDay_ = Null<Real>(), vega_ = Null<Real>(),
+                     rho_ = Null<Real>(), dividendRho_ = Null<Real>(), strikeSensitivity_ = Null<Real>(),
+                     itmCashProbability_ = Null<Real>();
     };
 
     //! %Results from single-asset option calculation

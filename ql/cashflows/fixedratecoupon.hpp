@@ -83,7 +83,7 @@ namespace QuantLib
         //@}
       private:
         InterestRate rate_;
-        mutable Real amount_;
+        mutable Real amount_ = Null<Real>();
     };
 
 

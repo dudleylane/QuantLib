@@ -73,7 +73,7 @@ namespace QuantLib
         Real notional_;
         Date startDate_, maturityDate_;
         // results
-        mutable Real variance_;
+        mutable Real variance_ = Null<Real>();
     };
 
 
