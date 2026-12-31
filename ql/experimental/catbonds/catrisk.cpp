@@ -117,13 +117,14 @@ namespace QuantLib
             }
             else
                 break;
-            eventFraction = exponential_(rng_);
+            eventFraction += exponential_(rng_);
         }
         return true;
     }
 
     BetaRisk::BetaRisk(Real maxLoss, Real years, Real mean, Real stdDev) : maxLoss_(maxLoss), lambda_(1.0 / years)
     {
+        QL_REQUIRE(years > 0.0, "the years between two events (" << years << ") must be positive");
         QL_REQUIRE(mean < maxLoss,
                    "Mean " << mean << "of the loss distribution must be less than the maximum loss " << maxLoss);
         Real normalizedMean = mean / maxLoss;
