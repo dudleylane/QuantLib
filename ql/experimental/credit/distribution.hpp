@@ -132,8 +132,8 @@ namespace QuantLib
         Real trancheExpectedShortfall(Real percValue, Real attachmentPoint, Real detachmentPoint);
 
       private:
-        int size_;
-        Real xmin_, xmax_;
+        int size_ = 0;
+        Real xmin_ = 0.0, xmax_ = 0.0;
         std::vector<int> count_;
         // x: coordinate of left hand cell bundary
         // dx: cell width
@@ -147,8 +147,8 @@ namespace QuantLib
         // average loss in cell i
         std::vector<Real> average_;
 
-        int overFlow_, underFlow_;
-        bool isNormalized_;
+        int overFlow_ = 0, underFlow_ = 0;
+        bool isNormalized_ = false;
     };
 
     class ManipulateDistribution

@@ -74,7 +74,7 @@ namespace QuantLib
         Size numberOfSteps() const;
 
       private:
-        Size numberOfRates_;
+        Size numberOfRates_ = 0;
         std::vector<Time> rateTimes_, evolutionTimes_;
         std::vector<std::pair<Size, Size>> relevanceRates_;
         // convenience variables

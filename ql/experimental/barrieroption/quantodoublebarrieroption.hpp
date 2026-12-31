@@ -54,7 +54,7 @@ namespace QuantLib
       private:
         void setupExpired() const override;
         // results
-        mutable Real qvega_, qrho_, qlambda_;
+        mutable Real qvega_ = Null<Real>(), qrho_ = Null<Real>(), qlambda_ = Null<Real>();
     };
 
 }

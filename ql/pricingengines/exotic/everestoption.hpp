@@ -45,7 +45,7 @@ namespace QuantLib
         void setupExpired() const override;
         Real notional_;
         Rate guarantee_;
-        mutable Rate yield_;
+        mutable Rate yield_ = Null<Rate>();
     };
 
     class EverestOption::arguments : public MultiAssetOption::arguments

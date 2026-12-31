@@ -171,16 +171,16 @@ namespace QuantLib
 
         std::vector<Real> lgds_;
 
-        Real nominal_; // total basket volume (sum of nominals_)
-        Real lgd_;     // maximum loss given default (sum of lgds_)
-        Real xMax_;    // tranche detachment point (tranche_ * nominal_)
-        Real xMin_;    // tranche attachment point (tranche_ * nominal_)
+        Real nominal_;   // total basket volume (sum of nominals_)
+        Real lgd_ = 0.0; // maximum loss given default (sum of lgds_)
+        Real xMax_;      // tranche detachment point (tranche_ * nominal_)
+        Real xMin_;      // tranche attachment point (tranche_ * nominal_)
 
-        mutable Size error_;
+        mutable Size error_ = 0;
 
-        mutable Real premiumValue_;
-        mutable Real protectionValue_;
-        mutable Real upfrontPremiumValue_;
+        mutable Real premiumValue_ = Null<Real>();
+        mutable Real protectionValue_ = Null<Real>();
+        mutable Real upfrontPremiumValue_ = Null<Real>();
     };
 
 }

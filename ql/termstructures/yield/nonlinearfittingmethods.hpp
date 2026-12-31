@@ -296,7 +296,7 @@ namespace QuantLib
         // underlying parametric method
         ext::shared_ptr<FittingMethod> method_;
         // adjustment in case underlying discount curve has different reference date
-        DiscountFactor rebase_;
+        DiscountFactor rebase_ = 1.0;
         // discount curve from on top of which the spread will be calculated
         Handle<YieldTermStructure> discountingCurve_;
     };

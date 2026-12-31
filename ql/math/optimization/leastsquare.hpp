@@ -126,13 +126,13 @@ namespace QuantLib
         //! solution vector
         Array results_, initialValue_;
         //! least square residual norm
-        Real resnorm_;
+        Real resnorm_ = Null<Real>();
         //! Exit flag of the optimization process
         Integer exitFlag_;
         //! required accuracy of the solver
-        Real accuracy_, bestAccuracy_;
+        Real accuracy_, bestAccuracy_ = Null<Real>();
         //! maximum and real number of iterations
-        Size maxIterations_, nbIterations_;
+        Size maxIterations_, nbIterations_ = 0;
         //! Optimization method
         ext::shared_ptr<OptimizationMethod> om_;
         // constraint

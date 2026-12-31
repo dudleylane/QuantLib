@@ -127,7 +127,7 @@ namespace QuantLib
         bool isInArrears_;
         BusinessDayConvention fixingConvention_;
         ext::shared_ptr<FloatingRateCouponPricer> pricer_;
-        mutable Real rate_;
+        mutable Real rate_ = Null<Real>();
     };
 
     // inline definitions

@@ -266,7 +266,7 @@ namespace QuantLib
       protected:
         void initialize(const ext::shared_ptr<IborIndex>& iborIndex, Date customPillarDate);
         void initializeDates() override;
-        Natural settlementDays_;
+        Natural settlementDays_ = Null<Natural>();
         Period tenor_;
         Date startDate_, endDate_;
         Pillar::Choice pillarChoice_;
@@ -405,10 +405,10 @@ namespace QuantLib
         void initializeDates() override;
         Handle<Quote> spot_;
         Period tenor_;
-        Natural fixingDays_;
+        Natural fixingDays_ = 0;
         Calendar cal_;
-        BusinessDayConvention conv_;
-        bool eom_;
+        BusinessDayConvention conv_ = Unadjusted;
+        bool eom_ = false;
         bool isFxBaseCurrencyCollateralCurrency_;
 
         RelinkableHandle<YieldTermStructure> termStructureHandle_;

@@ -136,7 +136,7 @@ namespace QuantLib
       private:
         void calculateForwardRate() const;
         void calculateAmount() const;
-        mutable Real amount_;
+        mutable Real amount_ = Null<Real>();
     };
 
     inline const Calendar& ForwardRateAgreement::calendar() const

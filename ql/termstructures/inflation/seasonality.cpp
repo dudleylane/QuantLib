@@ -161,6 +161,7 @@ namespace QuantLib
         Date from = seasonalityBaseDate();
         Frequency factorFrequency = frequency();
         Size nFactors = seasonalityFactors().size();
+        QL_REQUIRE(nFactors > 0, "no seasonality factors given");
         Period factorPeriod(factorFrequency);
         Size which = 0;
         if (from == to)

@@ -297,12 +297,12 @@ namespace QuantLib
         Natural cashSettlementDays_;
         Date maturity_;
         // results
-        mutable Rate fairUpfront_;
-        mutable Rate fairSpread_;
-        mutable Real couponLegBPS_, couponLegNPV_;
-        mutable Real upfrontBPS_, upfrontNPV_;
-        mutable Real defaultLegNPV_;
-        mutable Real accrualRebateNPV_;
+        mutable Rate fairUpfront_ = Null<Rate>();
+        mutable Rate fairSpread_ = Null<Rate>();
+        mutable Real couponLegBPS_ = Null<Real>(), couponLegNPV_ = Null<Real>();
+        mutable Real upfrontBPS_ = Null<Real>(), upfrontNPV_ = Null<Real>();
+        mutable Real defaultLegNPV_ = Null<Real>();
+        mutable Real accrualRebateNPV_ = Null<Real>();
 
       private:
         //! Shared initialisation.

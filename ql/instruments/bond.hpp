@@ -283,7 +283,7 @@ namespace QuantLib
         Leg redemptions_; // the redemptions
 
         Date maturityDate_, issueDate_;
-        mutable Real settlementValue_;
+        mutable Real settlementValue_ = Null<Real>();
     };
 
     class Bond::arguments : public PricingEngine::arguments

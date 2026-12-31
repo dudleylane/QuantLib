@@ -25,6 +25,7 @@
 #define quantlib_forward_measure_processes_hpp
 
 #include <ql/stochasticprocess.hpp>
+#include <ql/utilities/null.hpp>
 
 namespace QuantLib
 {
@@ -45,7 +46,7 @@ namespace QuantLib
         ForwardMeasureProcess() = default;
         explicit ForwardMeasureProcess(Time T) : T_(T) {}
         explicit ForwardMeasureProcess(const ext::shared_ptr<discretization>&);
-        Time T_;
+        Time T_ = Null<Time>();
     };
 
     //! forward-measure 1-D stochastic process
@@ -64,7 +65,7 @@ namespace QuantLib
         ForwardMeasureProcess1D() = default;
         explicit ForwardMeasureProcess1D(Time T) : T_(T) {}
         explicit ForwardMeasureProcess1D(const ext::shared_ptr<discretization>&);
-        Time T_;
+        Time T_ = Null<Time>();
     };
 
 }

@@ -123,8 +123,8 @@ namespace QuantLib
         DayCounter floatingDayCount_;
         BusinessDayConvention paymentConvention_;
         // results
-        mutable Rate fairRate_;
-        mutable Spread fairSpread_;
+        mutable Rate fairRate_ = Null<Rate>();
+        mutable Spread fairSpread_ = Null<Spread>();
 
         bool constantNominals_, sameNominals_;
     };

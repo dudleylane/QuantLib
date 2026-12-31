@@ -159,8 +159,8 @@ namespace QuantLib
         CPI::InterpolationType observationInterpolation_;
         Real inflationNominal_;
         // results
-        mutable Spread fairSpread_;
-        mutable Rate fairRate_;
+        mutable Spread fairSpread_ = Null<Spread>();
+        mutable Rate fairRate_ = Null<Rate>();
     };
 
 

@@ -88,9 +88,9 @@ namespace QuantLib
         Integer roundingDigit() const { return digit_; }
 
       private:
-        Integer precision_;
+        Integer precision_ = 0;
         Type type_ = None;
-        Integer digit_;
+        Integer digit_ = 5;
     };
 
 

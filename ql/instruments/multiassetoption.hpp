@@ -57,7 +57,8 @@ namespace QuantLib
       protected:
         void setupExpired() const override;
         // results
-        mutable Real delta_, gamma_, theta_, vega_, rho_, dividendRho_;
+        mutable Real delta_ = Null<Real>(), gamma_ = Null<Real>(), theta_ = Null<Real>(), vega_ = Null<Real>(),
+                     rho_ = Null<Real>(), dividendRho_ = Null<Real>();
     };
 
     //! %Results from multi-asset option calculation
