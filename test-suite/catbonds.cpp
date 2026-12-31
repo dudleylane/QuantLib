@@ -160,7 +160,8 @@ BOOST_AUTO_TEST_CASE(testBetaRisk)
 {
     BOOST_TEST_MESSAGE("Testing that beta risk gives correct terminal distribution...");
 
-    const size_t PATHS = 1000000;
+    // so many that the smallest tolerance below, 1 % on the variance, is three standard errors
+    const size_t PATHS = 25000000;
     BetaRisk catRisk(100.0, 100.0, 10.0, 15.0);
     ext::shared_ptr<CatSimulation> simulation = catRisk.newSimulation(Date(2, January, 2015), Date(2, January, 2018));
     BOOST_REQUIRE(simulation);
