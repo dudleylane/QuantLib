@@ -283,6 +283,7 @@ namespace QuantLib
     Day Calendar::WesternImpl::easterMonday(Year y)
     {
         static const unsigned char EasterMonday[] = {
+            93,  107,                                         // 1899-1900
             98,  90,  103, 95,  114, 106, 91,  111, 102,      // 1901-1909
             87,  107, 99,  83,  103, 95,  115, 99,  91,  111, // 1910-1919
             96,  87,  107, 92,  112, 103, 95,  108, 100, 91,  // 1920-1929
@@ -314,7 +315,7 @@ namespace QuantLib
             108, 92,  112, 104, 89,  108, 100, 85,  105, 96,  // 2180-2189
             116, 101, 93,  112, 97,  89,  109, 100, 85,  105  // 2190-2199
         };
-        return EasterMonday[y - 1901];
+        return EasterMonday[y - 1899];
     }
 
     // Orthodox calendars
@@ -327,6 +328,7 @@ namespace QuantLib
     Day Calendar::OrthodoxImpl::easterMonday(Year y)
     {
         static const unsigned char EasterMonday[] = {
+            121, 114,                                         // 1899-1900
             105, 118, 110, 102, 121, 106, 126, 118, 102,      // 1901-1909
             122, 114, 99,  118, 110, 95,  115, 106, 126, 111, // 1910-1919
             103, 122, 107, 99,  119, 110, 123, 115, 107, 126, // 1920-1929
@@ -358,7 +360,7 @@ namespace QuantLib
             108, 99,  119, 104, 124, 115, 100, 120, 112, 103, // 2180-2189
             116, 108, 128, 119, 104, 124, 116, 100, 120, 112  // 2190-2199
         };
-        return EasterMonday[y - 1901];
+        return EasterMonday[y - 1899];
     }
 
     std::vector<Date> Calendar::holidayList(const Date& from, const Date& to, bool includeWeekEnds) const

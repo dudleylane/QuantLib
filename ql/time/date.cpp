@@ -178,7 +178,9 @@ namespace QuantLib
     // inlined accessors share the same data.
     namespace detail
     {
-        const bool YearIsLeapTable[301] = {
+        const bool LeapYearsFrom1899[302] = {
+            // 1899
+            false,
             // 1900 is leap in agreement with Excel's bug
             // 1900 is out of valid date range anyway
             // 1900-1909
@@ -259,8 +261,10 @@ namespace QuantLib
         };
 
         // the list of all December 31st in the preceding year
-        // e.g. for 1901 YearOffsetTable[1] is 366, that is, December 31 1900
-        const Date::serial_type YearOffsetTable[301] = {
+        // e.g. for 1901 YearOffsetsFrom1899[2] is 366, that is, December 31 1900
+        const Date::serial_type YearOffsetsFrom1899[302] = {
+            // 1899
+            -365,
             // 1900-1909
             0, 366, 731, 1096, 1461, 1827, 2192, 2557, 2922, 3288,
             // 1910-1919
