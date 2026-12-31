@@ -78,7 +78,11 @@ namespace QuantLib
                                                                         Real xiRightLimit = 100.0);
         void calculate() const override;
 
-        // Equation (21) - must be public so the integrand can access it.
+        /*! Equation (21): the mean of exp(s Y + w log S(T)) seen from t, with Y the sum of log S over the times in t_n
+            from kStar on, divided by the size of t_n. The discount factors are those that the process's two curves have
+            at t, T and those times. tauK has the first kStar times of t_n, then t, the other times of t_n and T, and
+            from t on none is before the one in front of it.
+        */
         std::complex<Real> Phi(std::complex<Real> s,
                                std::complex<Real> w,
                                Time t,
@@ -108,12 +112,25 @@ namespace QuantLib
         // Integrand
         class Integrand;
 
-        // We need to set up several variables inside calculate as they depend on fixing times. Rather
-        // than pass them between a, omega, F etc. which makes for very messy method signatures, we
-        // make them mutable class properties instead.
-        mutable Real tr_t_;
-        mutable Real Tr_T_;
-        mutable std::vector<Real> tkr_tk_;
+        // The logs of the discount factors that Eq (16) needs: what the risk-free rate less the dividend yield comes to
+        // until the start, the expiry and each fixing
+        struct Carry
+        {
+            Real toStart = 0.0, toExpiry = 0.0;
+            std::vector<Real> toFixing;
+        };
+
+        Carry carryTo(Time t, Time T, const std::vector<Time>& t_n) const;
+
+        // Equation (21), on what carryTo() returns for the same times
+        std::complex<Real> phiOnCarry(std::complex<Real> s,
+                                      std::complex<Real> w,
+                                      Time t,
+                                      Time T,
+                                      Size kStar,
+                                      const std::vector<Time>& t_n,
+                                      const std::vector<Time>& tauK,
+                                      const Carry& carry) const;
 
         // Equation (11)
         std::complex<Real> F(const std::complex<Real>& z1, const std::complex<Real>& z2, Time tau) const;
@@ -133,7 +150,8 @@ namespace QuantLib
                              Time t,
                              Time T,
                              Size kStar,
-                             const std::vector<Time>& t_n) const;
+                             const std::vector<Time>& t_n,
+                             const Carry& carry) const;
 
         // Equation (19)
         std::complex<Real> omega_tilde(const std::complex<Real>& s,
