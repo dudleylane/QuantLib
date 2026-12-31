@@ -410,8 +410,9 @@ namespace QuantLib
         // self-time on inflation pricing because the out-of-line
         // implementations went through the PLT on every call from
         // within libQuantLib.so.
-        extern const bool YearIsLeapTable[301];
-        extern const Date::serial_type YearOffsetTable[301];
+        // The two by year start at 1899, whose December 31st is the null date's serial number, 0.
+        extern const bool LeapYearsFrom1899[302];
+        extern const Date::serial_type YearOffsetsFrom1899[302];
         extern const Integer MonthLengthTable[12];
         extern const Integer MonthLeapLengthTable[12];
         extern const Integer MonthOffsetTable[13];
@@ -427,8 +428,8 @@ namespace QuantLib
         inline std::uint32_t monthAndDay(Date::serial_type serial, Year y)
         {
             // y is the serial's year, so the index is in range and the difference is 1 to 366.
-            const auto t = static_cast<std::uint32_t>(serial - YearOffsetTable[y - 1900]) - 1;
-            const std::uint32_t march = YearIsLeapTable[y - 1900] ? 60 : 59; // March 1st, from 0
+            const auto t = static_cast<std::uint32_t>(serial - YearOffsetsFrom1899[y - 1899]) - 1;
+            const std::uint32_t march = LeapYearsFrom1899[y - 1899] ? 60 : 59; // March 1st, from 0
             const std::uint32_t r = t >= march ? t - march : t + 306;
             return 2141 * r + 197913;
         }
@@ -437,7 +438,7 @@ namespace QuantLib
     inline bool Date::isLeap(Year y)
     {
         QL_REQUIRE(y >= 1900 && y <= 2200, "year outside valid range");
-        return detail::YearIsLeapTable[y - 1900];
+        return detail::LeapYearsFrom1899[y - 1899];
     }
 
     inline Integer Date::monthLength(Month m, bool leapYear)
@@ -452,7 +453,7 @@ namespace QuantLib
 
     inline Date::serial_type Date::yearOffset(Year y)
     {
-        return detail::YearOffsetTable[y - 1900];
+        return detail::YearOffsetsFrom1899[y - 1899];
     }
 
     inline Year Date::year() const
