@@ -70,6 +70,9 @@ namespace QuantLib
         QL_REQUIRE(numberSmallSteps == numberSmallRates,
                    "periodic calibration class requires evolution to the reset of each rate");
 
+        QL_REQUIRE(period > 0, "no period given");
+        QL_REQUIRE(maxPeriodIterations > 0, "no iterations for the period given");
+        QL_REQUIRE(!capletVols.empty(), "no caplet volatilities given");
         Size numberBigRates = numberSmallRates / period;
         Size offset = numberSmallRates % period;
 

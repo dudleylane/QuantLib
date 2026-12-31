@@ -244,6 +244,8 @@ namespace QuantLib
     template <class Interpolator>
     void InterpolatedSmileSection<Interpolator>::checkStrikes()
     {
+        QL_REQUIRE(strikes_.size() == stdDevHandles_.size(),
+                   strikes_.size() << " strikes and " << stdDevHandles_.size() << " standard deviations given");
         QL_REQUIRE(std::is_sorted(strikes_.begin(), strikes_.end()), "Strikes have to be sorted in ascending order");
     }
 

@@ -44,6 +44,9 @@ namespace QuantLib
     //! check for strictly increasing times, first time greater than zero
     void checkIncreasingTimes(const std::vector<Time>& times);
     void checkIncreasingTimesAndCalculateTaus(const std::vector<Time>& times, std::vector<Time>& taus);
+
+    //! check that there are at least as many of something as needed
+    void checkNumberOf(const char* what, Size given, Size needed);
 }
 
 #endif

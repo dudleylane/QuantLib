@@ -50,6 +50,9 @@ namespace QuantLib
       brownianGeneratorFactory_(std::move(brownianGeneratorFactory)), endDate_(endDate), nBins_(nBins),
       calibrationPaths_(calibrationPaths), mixingFactor_(mixingFactor)
     {
+        QL_REQUIRE(nBins_ > 0, "no bins given");
+        QL_REQUIRE(calibrationPaths_ >= nBins_,
+                   "at least a path for each of the " << nBins_ << " bins needed, " << calibrationPaths_ << " given");
 
         registerWith(localVol_);
         registerWith(hestonModel_);

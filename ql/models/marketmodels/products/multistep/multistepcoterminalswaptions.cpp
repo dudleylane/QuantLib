@@ -34,6 +34,8 @@ namespace QuantLib
         checkIncreasingTimes(paymentTimes);
 
         lastIndex_ = rateTimes.size() - 1;
+        checkNumberOf("payoffs", payoffs_.size(), lastIndex_);
+        checkNumberOf("payment times", paymentTimes_.size(), lastIndex_);
     }
 
     bool MultiStepCoterminalSwaptions::nextTimeStep(

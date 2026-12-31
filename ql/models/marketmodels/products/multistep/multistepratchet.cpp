@@ -41,6 +41,8 @@ namespace QuantLib
       initialFloor_(initialFloor)
     {
         checkIncreasingTimes(paymentTimes);
+        checkNumberOf("accruals", accruals_.size(), lastIndex_);
+        checkNumberOf("payment times", paymentTimes_.size(), lastIndex_);
     }
 
     bool MultiStepRatchet::nextTimeStep(const CurveState& currentState,

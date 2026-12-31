@@ -36,6 +36,9 @@ namespace QuantLib
       multiplier_(payer ? 1.0 : -1.0), lastIndex_(rateTimes.size() - 1)
     {
         checkIncreasingTimes(paymentTimes);
+        checkNumberOf("fixed accruals", fixedAccruals_.size(), lastIndex_);
+        checkNumberOf("floating accruals", floatingAccruals_.size(), lastIndex_);
+        checkNumberOf("payment times", paymentTimes_.size(), lastIndex_);
     }
 
     bool MultiStepSwap::nextTimeStep(const CurveState& currentState,

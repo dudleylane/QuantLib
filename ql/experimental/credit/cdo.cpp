@@ -48,6 +48,8 @@ namespace QuantLib
     {
 
         QL_REQUIRE(!basket.empty(), "basket is empty");
+        QL_REQUIRE(!nominals_.empty(), "no nominals given");
+        QL_REQUIRE(!premiumSchedule_.empty(), "no premium schedule given");
         QL_REQUIRE(attachment_ >= 0 && attachment_ < detachment_ && detachment_ <= 1,
                    "illegal attachment/detachment point");
 

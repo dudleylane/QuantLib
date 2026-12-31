@@ -127,6 +127,8 @@ namespace QuantLib
 
     Real LocalVolRNDCalculator::cdf(Real x, Time t) const
     {
+        QL_REQUIRE(t >= 0.0, "negative time (" << t << ") given");
+
         calculate();
 
         // get the left side of the integral

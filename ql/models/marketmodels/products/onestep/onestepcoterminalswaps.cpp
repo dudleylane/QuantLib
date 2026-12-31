@@ -36,6 +36,9 @@ namespace QuantLib
         checkIncreasingTimes(paymentTimes);
 
         lastIndex_ = rateTimes.size() - 1;
+        checkNumberOf("fixed accruals", fixedAccruals_.size(), lastIndex_);
+        checkNumberOf("floating accruals", floatingAccruals_.size(), lastIndex_);
+        checkNumberOf("payment times", paymentTimes_.size(), lastIndex_);
     }
 
     bool OneStepCoterminalSwaps::nextTimeStep(const CurveState& currentState,

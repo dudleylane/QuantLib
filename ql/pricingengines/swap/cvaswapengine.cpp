@@ -107,7 +107,7 @@ namespace QuantLib
 
         auto nextFD = arguments_.fixedPayDates.begin();
         Date swapletStart = priceDate;
-        while (*nextFD < priceDate)
+        while (nextFD != arguments_.fixedPayDates.end() && *nextFD <= priceDate)
             ++nextFD;
 
         // Compute fair spread for strike value:

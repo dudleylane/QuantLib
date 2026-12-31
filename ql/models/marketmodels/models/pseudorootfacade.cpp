@@ -51,6 +51,9 @@ namespace QuantLib
         QL_REQUIRE(numberOfRates_ == displacements.size(), "mismatch between number of rates ("
                                                                << numberOfRates_ << ") and displacements ("
                                                                << displacements.size() << ")");
+        QL_REQUIRE(numberOfRates_ == initialRates_.size(), "mismatch between number of rates ("
+                                                               << numberOfRates_ << ") and initial rates ("
+                                                               << initialRates_.size() << ")");
         QL_REQUIRE(numberOfRates_ <= numberOfFactors_ * numberOfSteps_,
                    "number of rates (" << numberOfRates_ << ") greater than number of factors (" << numberOfFactors_
                                        << ") times number of steps (" << numberOfSteps_ << ")");

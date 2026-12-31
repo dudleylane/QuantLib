@@ -90,6 +90,8 @@ namespace QuantLib
                                            arguments_.exercise->date(0) - 1) -
                           arguments_.fixedResetDates.begin();
         // only consider coupons with start date >= exercise dates
+        QL_REQUIRE(startIndex < arguments_.fixedResetDates.size(),
+                   "no fixed coupon starts on or after the exercise date");
 
         rStarFinder finder(*model_, arguments_.nominal, arguments_.exercise->date(0),
                            arguments_.fixedResetDates[startIndex], arguments_.fixedPayDates, amounts, startIndex);
