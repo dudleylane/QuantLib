@@ -19,6 +19,7 @@
 
 #include <ql/math/expm1.hpp>
 #include <ql/pricingengines/asian/analytic_discr_geom_av_price_heston.hpp>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -33,6 +34,7 @@ namespace QuantLib
         Real t_, T_, K_, logK_;
         Size kStar_;
         const std::vector<Time> t_n_, tauK_;
+        const Carry& carry_;
         const AnalyticDiscreteGeometricAveragePriceAsianHestonEngine* const parent_;
         Real xiRightLimit_;
         std::complex<Real> i_;
@@ -43,11 +45,12 @@ namespace QuantLib
                   Size kStar,
                   std::vector<Time> t_n,
                   std::vector<Time> tauK,
+                  const Carry& carry,
                   Real K,
                   const AnalyticDiscreteGeometricAveragePriceAsianHestonEngine* const parent,
                   Real xiRightLimit)
         : t_(t), T_(T), K_(K), logK_(std::log(K)), kStar_(kStar), t_n_(std::move(t_n)), tauK_(std::move(tauK)),
-          parent_(parent), xiRightLimit_(xiRightLimit), i_(std::complex<Real>(0.0, 1.0))
+          carry_(carry), parent_(parent), xiRightLimit_(xiRightLimit), i_(std::complex<Real>(0.0, 1.0))
         {
         }
 
@@ -55,8 +58,8 @@ namespace QuantLib
         {
             Real xiDash = (0.5 + 1e-8 + 0.5 * xi) * xiRightLimit_; // Map xi to full range
 
-            std::complex<Real> inner1 = parent_->Phi(1.0 + xiDash * i_, 0, t_, T_, kStar_, t_n_, tauK_);
-            std::complex<Real> inner2 = -K_ * parent_->Phi(xiDash * i_, 0, t_, T_, kStar_, t_n_, tauK_);
+            std::complex<Real> inner1 = parent_->phiOnCarry(1.0 + xiDash * i_, 0, t_, T_, kStar_, t_n_, tauK_, carry_);
+            std::complex<Real> inner2 = -K_ * parent_->phiOnCarry(xiDash * i_, 0, t_, T_, kStar_, t_n_, tauK_, carry_);
 
             return 0.5 * xiRightLimit_ * std::real((inner1 + inner2) * std::exp(-xiDash * logK_ * i_) / (xiDash * i_));
         }
@@ -139,7 +142,8 @@ namespace QuantLib
                                                                                  Time t,
                                                                                  Time T,
                                                                                  Size kStar,
-                                                                                 const std::vector<Time>& t_n) const
+                                                                                 const std::vector<Time>& t_n,
+                                                                                 const Carry& carry) const
     {
         auto kStar_ = Real(kStar);
         auto n_ = Real(t_n.size());
@@ -150,11 +154,12 @@ namespace QuantLib
         for (Size i = kStar + 1; i <= t_n.size(); i++)
         {
             summation += t_n[i - 1];
-            summation2 += tkr_tk_[i - 1];
+            summation2 += carry.toFixing[i - 1];
         }
         // This is Eq (16) modified for non-constant rates
-        std::complex<Real> term1 = (s * (n_ - kStar_) / n_ + w) * (logS0_ - rho_ * v0_ / sigma_ - t * temp - tr_t_);
-        std::complex<Real> term2 = temp * (s * summation / n_ + w * T) + w * Tr_T_ + summation2 * s / n_;
+        std::complex<Real> term1 =
+            (s * (n_ - kStar_) / n_ + w) * (logS0_ - rho_ * v0_ / sigma_ - t * temp - carry.toStart);
+        std::complex<Real> term2 = temp * (s * summation / n_ + w * T) + w * carry.toExpiry + summation2 * s / n_;
 
         return term1 + term2;
     }
@@ -221,6 +226,29 @@ namespace QuantLib
         }
     }
 
+    AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::Carry
+    AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::carryTo(Time t, Time T, const std::vector<Time>& t_n) const
+    {
+        Carry result;
+        result.toStart = -std::log(riskFreeRate_->discount(t) / dividendYield_->discount(t));
+        result.toExpiry = -std::log(riskFreeRate_->discount(T) / dividendYield_->discount(T));
+        result.toFixing.reserve(t_n.size());
+        for (Time fixingTime : t_n)
+        {
+            // no curve has a discount factor for the times of -1 that calculate() puts in front, and a() skips them
+            if (fixingTime < 0)
+            {
+                result.toFixing.push_back(1.0);
+            }
+            else
+            {
+                result.toFixing.push_back(
+                    -std::log(riskFreeRate_->discount(fixingTime) / dividendYield_->discount(fixingTime)));
+            }
+        }
+        return result;
+    }
+
     std::complex<Real> AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::Phi(const std::complex<Real> s,
                                                                                    const std::complex<Real> w,
                                                                                    Time t,
@@ -229,12 +257,36 @@ namespace QuantLib
                                                                                    const std::vector<Time>& t_n,
                                                                                    const std::vector<Time>& tauK) const
     {
+        const Size n = t_n.size();
+        QL_REQUIRE(n > 0, "no fixing times given");
+        QL_REQUIRE(kStar <= n, "kStar (" << kStar << ") exceeds the number of fixings (" << n << ")");
+        QL_REQUIRE(tauK.size() >= n + 2, "at least " << n + 2 << " times needed in tauK, " << tauK.size() << " given");
+        QL_REQUIRE(tauK[kStar] == t && tauK[n + 1] == T &&
+                       std::equal(t_n.begin() + kStar, t_n.end(), tauK.begin() + kStar + 1) &&
+                       std::is_sorted(tauK.begin() + kStar, tauK.begin() + n + 2),
+                   "tauK must have the start, the fixing times from kStar on and the expiry, in the order of time");
+
+        return phiOnCarry(s, w, t, T, kStar, t_n, tauK, carryTo(t, T, t_n));
+    }
+
+    std::complex<Real> AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::phiOnCarry(const std::complex<Real> s,
+                                                                                          const std::complex<Real> w,
+                                                                                          Time t,
+                                                                                          Time T,
+                                                                                          Size kStar,
+                                                                                          const std::vector<Time>& t_n,
+                                                                                          const std::vector<Time>& tauK,
+                                                                                          const Carry& carry) const
+    {
 
         // Clear the mutable lookup map before evaluating Phi
         omegaTildeLookupTable_ = std::map<Size, std::complex<Real>>();
 
         Size n = t_n.size();
-        std::complex<Real> aTerm = a(s, w, t, T, kStar, t_n);
+        // from the last interval down, so that each value finds the next one in the table
+        for (Size k = n; k > kStar; --k)
+            omega_tilde(s, w, k, kStar, n, tauK);
+        std::complex<Real> aTerm = a(s, w, t, T, kStar, t_n, carry);
         std::complex<Real> omegaTerm = v0_ * omega_tilde(s, w, kStar, kStar, n, tauK);
 
         // term3 - term4, kappa^2 theta (T - t) / sigma^2 - (2 kappa theta / sigma^2) sum log F, an interval at a time:
@@ -301,6 +353,10 @@ namespace QuantLib
             runningLog = 0.0;
             pastFixings = 0;
         }
+        // each fixing has its time in the lists below and in the results
+        constexpr Size most = 1000000;
+        QL_REQUIRE(pastFixings <= most && arguments_.fixingDates.size() <= most - pastFixings,
+                   "more than " << most << " fixings given");
 
         ext::shared_ptr<PlainVanillaPayoff> payoff = ext::dynamic_pointer_cast<PlainVanillaPayoff>(arguments_.payoff);
         QL_REQUIRE(payoff, "non-plain payoff given");
@@ -330,41 +386,24 @@ namespace QuantLib
         // In the paper, seasoned asians are dealt with by letting the start time variable be greater
         // than 0. We can achieve the same by fixing the start time to 0.0, but attaching 'dummy'
         // fixing times at t=-1 for each past fixing, at the front of the fixing times arrays
-        for (Size i = 0; i < pastFixings; i++)
-        {
-            fixingTimes.insert(fixingTimes.begin(), -1.0);
-            tauK.insert(tauK.begin(), -1.0);
-        }
+        fixingTimes.insert(fixingTimes.begin(), pastFixings, -1.0);
+        tauK.insert(tauK.begin(), pastFixings, -1.0);
 
         Size kStar = pastFixings;
 
         // Need the log of some discount factors to calculate the r-adjusted a factor (Eq 16)
-        tr_t_ = 0;
-        Tr_T_ = 0;
-        tkr_tk_ = std::vector<Real>();
-        tr_t_ = -std::log(riskFreeRate_->discount(startTime) / dividendYield_->discount(startTime));
-        Tr_T_ = -std::log(riskFreeRate_->discount(expiryTime) / dividendYield_->discount(expiryTime));
-        for (Real fixingTime : fixingTimes)
-        {
-            if (fixingTime < 0)
-            {
-                tkr_tk_.push_back(1.0);
-            }
-            else
-            {
-                tkr_tk_.push_back(
-                    -std::log(riskFreeRate_->discount(fixingTime) / dividendYield_->discount(fixingTime)));
-            }
-        }
+        const Carry carry = carryTo(startTime, expiryTime, fixingTimes);
 
         // To account for seasoning, we need to calculate an 'adjusted' strike (Eq 6)
         Real prefactor = std::exp(runningLog / fixingTimes.size());
         Real adjustedStrike = strike / prefactor;
 
         // Calculate the two terms in eq (23) - Phi(1,0) is real (asian forward) but need to type convert
-        Real term1 = 0.5 * (std::real(Phi(1, 0, startTime, expiryTime, kStar, fixingTimes, tauK)) - adjustedStrike);
+        Real term1 = 0.5 * (std::real(phiOnCarry(1, 0, startTime, expiryTime, kStar, fixingTimes, tauK, carry)) -
+                            adjustedStrike);
 
-        Integrand integrand(startTime, expiryTime, kStar, fixingTimes, tauK, adjustedStrike, this, xiRightLimit_);
+        Integrand integrand(startTime, expiryTime, kStar, fixingTimes, tauK, carry, adjustedStrike, this,
+                            xiRightLimit_);
         Real term2 = integrator_(integrand) / M_PI;
 
         // Apply the payoff functions
