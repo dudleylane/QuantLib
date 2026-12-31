@@ -22,6 +22,7 @@
 */
 
 #include <ql/math/matrixutilities/tqreigendecomposition.hpp>
+#include <algorithm>
 #include <vector>
 
 namespace QuantLib
@@ -48,14 +49,21 @@ namespace QuantLib
             ev_[i][i] = 1.0;
         }
 
+        // two or three for the closest eigenvalue's shift, but for the overrelaxed one up to about two thirds of the
+        // square of the number of nodes of a Gaussian quadrature, and for no shift millions on some matrices
+        const Size maxSteps = std::max<Size>(10000000, 10 * n * n);
         for (Size k = n - 1; k >= 1; --k)
         {
+            const Size first = iter_;
             while (!offDiagIsZero(k, e))
             {
                 Size l = k;
                 while (--l > 0 && !offDiagIsZero(l, e))
                     ; // NOLINT(bugprone-inc-dec-in-conditions)
                 iter_++;
+                QL_REQUIRE(std::isfinite(d_[k - 1]) && std::isfinite(d_[k]) && std::isfinite(e[k]),
+                           "no eigenvalues: an element isn't finite");
+                QL_REQUIRE(iter_ - first < maxSteps, "an eigenvalue hasn't converged after " << maxSteps << " steps");
 
                 Real q = d_[l];
                 if (strategy != NoShift)

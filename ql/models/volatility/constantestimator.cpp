@@ -24,6 +24,8 @@ namespace QuantLib
     TimeSeries<Volatility> ConstantEstimator::calculate(const TimeSeries<Volatility>& volatilitySeries)
     {
         TimeSeries<Volatility> retval;
+        if (volatilitySeries.size() <= size_)
+            return retval;
         const std::vector<Volatility> u = volatilitySeries.values();
         TimeSeries<Volatility>::const_iterator prev, next, cur, start;
         cur = volatilitySeries.begin();

@@ -82,6 +82,7 @@ namespace QuantLib
         explicit IntegralCDOEngine(Handle<YieldTermStructure> discountCurve, Period stepSize = 3 * Months)
         : stepSize_(stepSize), discountCurve_(std::move(discountCurve))
         {
+            QL_REQUIRE(stepSize_.length() > 0, "positive integration step expected, " << stepSize_ << " given");
         }
         void calculate() const override;
 

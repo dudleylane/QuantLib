@@ -99,6 +99,7 @@ namespace QuantLib
 
         m_ = A.rows();
         n_ = A.columns();
+        QL_REQUIRE(n_ > 0, "null matrix given");
 
         // we're sure that m_ >= n_
 
@@ -327,12 +328,17 @@ namespace QuantLib
         Integer p = n_, pp = p - 1;
         Integer iter = 0;
         Real eps = std::pow(2.0, -52.0);
+        // eps times an element underflows from about here on
+        const Real smallest = std::pow(2.0, -966.0);
+        // each takes a few steps, whichever of the cases below they are, but about as many as there are columns where
+        // the rows or the columns differ by many powers of ten or depend on one another
+        const Integer maxSteps = 100 + 10 * n_;
         while (p > 0)
         {
             Integer k;
             Integer kase;
 
-            // Here is where a test for too many iterations would go.
+            QL_REQUIRE(iter < maxSteps, "a singular value hasn't converged after " << iter << " steps");
 
             // This section of the program inspects for
             // negligible elements in the s and e arrays.  On
@@ -350,7 +356,7 @@ namespace QuantLib
                 {
                     break;
                 }
-                if (std::fabs(e[k]) <= eps * (std::fabs(s_[k]) + std::fabs(s_[k + 1])))
+                if (std::fabs(e[k]) <= smallest + eps * (std::fabs(s_[k]) + std::fabs(s_[k + 1])))
                 {
                     e[k] = 0.0;
                     break;
@@ -370,7 +376,7 @@ namespace QuantLib
                         break;
                     }
                     Real t = (ks != p ? Real(std::fabs(e[ks])) : 0.) + (ks != k + 1 ? Real(std::fabs(e[ks - 1])) : 0.);
-                    if (std::fabs(s_[ks]) <= eps * t)
+                    if (std::fabs(s_[ks]) <= smallest + eps * t)
                     {
                         s_[ks] = 0.0;
                         break;
@@ -391,6 +397,7 @@ namespace QuantLib
                 }
             }
             k++;
+            iter = iter + 1;
 
             // Perform the task indicated by kase.
 
@@ -516,7 +523,6 @@ namespace QuantLib
                         }
                     }
                     e[p - 2] = f;
-                    iter = iter + 1;
                 }
                 break;
 

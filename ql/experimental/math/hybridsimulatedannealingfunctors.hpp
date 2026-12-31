@@ -35,6 +35,26 @@ FOR A PARTICULAR PURPOSE.  See the license for more details.
 
 namespace QuantLib
 {
+    namespace detail
+    {
+        inline void checkSamplerBounds(const Array& lower, const Array& upper)
+        {
+            QL_REQUIRE(lower.size() == upper.size(), "Incompatible input");
+            for (Size i = 0; i < lower.size(); i++)
+                QL_REQUIRE(lower[i] <= upper[i],
+                           "lower bound (" << lower[i] << ") above the upper bound (" << upper[i] << ")");
+        }
+
+        //! a point more than 1,000 widths outside its bounds, less all the turns of the given length it is away
+        inline Real withoutWholeTurns(Real point, Real lower, Real upper, Real turn)
+        {
+            const Real far = 1000.0 * (upper - lower);
+            if (point >= lower - far && point <= upper + far)
+                return point;
+            return turn > 0.0 ? lower + std::fmod(point - lower, turn) : lower;
+        }
+    }
+
     //! Lognormal Sampler
     /*!    Sample from lognormal distribution. This means that the parameter space
     must have support on the positve side of the real line only.
@@ -90,25 +110,34 @@ namespace QuantLib
     {
       public:
         SamplerRingGaussian(Array lower, Array upper, unsigned long seed = SeedGenerator::instance().get())
-        : generator_(seed), distribution_(0.0, 1.0), lower_(std::move(lower)), upper_(std::move(upper)) {};
+        : generator_(seed), distribution_(0.0, 1.0), lower_(std::move(lower)), upper_(std::move(upper))
+        {
+            detail::checkSamplerBounds(lower_, upper_);
+        }
 
         void operator()(Array& newPoint, const Array& currentPoint, const Array& temp)
         {
             QL_REQUIRE(newPoint.size() == currentPoint.size(), "Incompatible input");
+            QL_REQUIRE(newPoint.size() <= lower_.size(), "Incompatible input");
             QL_REQUIRE(newPoint.size() == temp.size(), "Incompatible input");
             for (Size i = 0; i < currentPoint.size(); i++)
             {
                 newPoint[i] = currentPoint[i] + std::sqrt(temp[i]) * distribution_(generator_);
+                newPoint[i] = detail::withoutWholeTurns(newPoint[i], lower_[i], upper_[i], upper_[i] - lower_[i]);
                 while (newPoint[i] < lower_[i] || newPoint[i] > upper_[i])
                 {
-                    if (newPoint[i] < lower_[i])
+                    const Real point = newPoint[i];
+                    if (point < lower_[i])
                     {
-                        newPoint[i] = upper_[i] + newPoint[i] - lower_[i];
+                        newPoint[i] = upper_[i] + point - lower_[i];
                     }
                     else
                     {
-                        newPoint[i] = lower_[i] + newPoint[i] - upper_[i];
+                        newPoint[i] = lower_[i] + point - upper_[i];
                     }
+                    // between bounds a rounding apart a turn can round to nothing
+                    if (newPoint[i] == point)
+                        newPoint[i] = std::clamp(point, lower_[i], upper_[i]);
                 }
             }
         };
@@ -128,15 +157,21 @@ namespace QuantLib
     {
       public:
         SamplerMirrorGaussian(Array lower, Array upper, unsigned long seed = SeedGenerator::instance().get())
-        : generator_(seed), distribution_(0.0, 1.0), lower_(std::move(lower)), upper_(std::move(upper)) {};
+        : generator_(seed), distribution_(0.0, 1.0), lower_(std::move(lower)), upper_(std::move(upper))
+        {
+            detail::checkSamplerBounds(lower_, upper_);
+        }
 
         void operator()(Array& newPoint, const Array& currentPoint, const Array& temp)
         {
             QL_REQUIRE(newPoint.size() == currentPoint.size(), "Incompatible input");
+            QL_REQUIRE(newPoint.size() <= lower_.size(), "Incompatible input");
             QL_REQUIRE(newPoint.size() == temp.size(), "Incompatible input");
             for (Size i = 0; i < currentPoint.size(); i++)
             {
                 newPoint[i] = currentPoint[i] + std::sqrt(temp[i]) * distribution_(generator_);
+                newPoint[i] =
+                    detail::withoutWholeTurns(newPoint[i], lower_[i], upper_[i], 2.0 * (upper_[i] - lower_[i]));
                 while (newPoint[i] < lower_[i] || newPoint[i] > upper_[i])
                 {
                     if (newPoint[i] < lower_[i])
@@ -192,23 +227,31 @@ namespace QuantLib
         SamplerVeryFastAnnealing(Array lower, Array upper, unsigned long seed = SeedGenerator::instance().get())
         : lower_(std::move(lower)), upper_(std::move(upper)), generator_(seed)
         {
-            QL_REQUIRE(lower_.size() == upper_.size(), "Incompatible input");
+            detail::checkSamplerBounds(lower_, upper_);
+            for (Size i = 0; i < lower_.size(); i++)
+                QL_REQUIRE(std::isfinite(upper_[i] - lower_[i]),
+                           "bounds a finite distance apart needed, " << lower_[i] << " and " << upper_[i] << " given");
         };
 
         void operator()(Array& newPoint, const Array& currentPoint, const Array& temp)
         {
             QL_REQUIRE(newPoint.size() == currentPoint.size(), "Incompatible input");
-            QL_REQUIRE(newPoint.size() == lower_.size(), "Incompatible input");
+            QL_REQUIRE(newPoint.size() <= lower_.size(), "Incompatible input");
             QL_REQUIRE(newPoint.size() == temp.size(), "Incompatible input");
             for (Size i = 0; i < currentPoint.size(); i++)
             {
+                // no step is longer than the bounds are apart, so each starts between them
+                const Real start = std::clamp(currentPoint[i], lower_[i], upper_[i]);
                 newPoint[i] = lower_[i] - 1.0;
                 while (newPoint[i] < lower_[i] || newPoint[i] > upper_[i])
                 {
                     Real draw = distribution_(generator_);
                     Real sign = static_cast<int>(0.5 < draw) - static_cast<int>(draw < 0.5);
                     Real y = sign * temp[i] * (std::pow(1.0 + 1.0 / temp[i], std::abs(2 * draw - 1.0)) - 1.0);
-                    newPoint[i] = currentPoint[i] + y * (upper_[i] - lower_[i]);
+                    // where the inverse of the temperature overflows, that is all but this
+                    if (!std::isfinite(1.0 / temp[i]))
+                        y = sign * std::pow(temp[i], 1.0 - std::abs(2 * draw - 1.0));
+                    newPoint[i] = start + y * (upper_[i] - lower_[i]);
                 }
             }
         };

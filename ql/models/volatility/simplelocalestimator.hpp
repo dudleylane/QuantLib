@@ -43,6 +43,8 @@ namespace QuantLib
         TimeSeries<Volatility> calculate(const TimeSeries<Real>& quoteSeries) override
         {
             TimeSeries<Volatility> retval;
+            if (quoteSeries.empty())
+                return retval;
             TimeSeries<Real>::const_iterator prev, next, cur, start;
             start = quoteSeries.begin();
             ++start;
