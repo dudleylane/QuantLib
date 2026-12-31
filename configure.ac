@@ -1,8 +1,14 @@
 # Process this file with autoconf to produce a configure script.
-AC_INIT([QuantLib], [1.43-dev],
+# The version has one place, ql/version.hpp, which CMake reads too.  The file is
+# also included, with nothing kept of it, so that autoconf's cache and make know
+# that configure depends on it.
+m4_divert_push([KILL])
+m4_include([ql/version.hpp])
+m4_divert_pop([KILL])
+AC_INIT([QuantLib], m4_esyscmd_s([sed -n 's/^#define QL_VERSION "\(.*\)"$/\1/p' ql/version.hpp]),
         [quantlib-dev@lists.sourceforge.net],
         [QuantLib])
-AC_PREREQ(2.62)
+AC_PREREQ(2.64)
 AC_CONFIG_SRCDIR([ql/qldefines.hpp])
 AC_CONFIG_AUX_DIR([config])
 AC_CONFIG_HEADERS([ql/config.hpp])
