@@ -6,7 +6,7 @@ m4_divert_push([KILL])
 m4_include([ql/version.hpp])
 m4_divert_pop([KILL])
 AC_INIT([QuantLib], m4_esyscmd_s([sed -n 's/^#define QL_VERSION "\(.*\)"$/\1/p' ql/version.hpp]),
-        [quantlib-dev@lists.sourceforge.net],
+        [https://github.com/dudleylane/QuantLib/issues],
         [QuantLib])
 AC_PREREQ(2.64)
 AC_CONFIG_SRCDIR([ql/qldefines.hpp])
@@ -34,6 +34,11 @@ ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
 FOR A PARTICULAR PURPOSE.  See the license for more details.])
 
 AC_PROG_AWK
+
+# Programs load the library by the version's first number, as with CMake.  libtool makes that name
+# and the file's, libdudleylane-quantLib.so.X.Y.Z, of its current, revision and age: X + Y, Z and Y.
+QL_LIBTOOL_VERSION=`echo "$PACKAGE_VERSION" | $AWK -F. '{ printf "%d:%d:%d", $1 + $2, $3, $2 }'`
+AC_SUBST([QL_LIBTOOL_VERSION])
 AC_PROG_INSTALL
 
 # Help the compiler find external software

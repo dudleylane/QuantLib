@@ -42,7 +42,7 @@ while test $# -gt 0; do
       echo -I@includedir@ @BOOST_INCLUDE@ @OPENMP_CXXFLAGS@ @PTHREAD_CXXFLAGS@ @CPP23_CXXFLAGS@
       ;;
     --libs)
-      echo -L@libdir@ -lQuantLib @OPENMP_CXXFLAGS@ @PTHREAD_LIB@
+      echo -L@libdir@ -ldudleylane-quantLib @OPENMP_CXXFLAGS@ @PTHREAD_LIB@
       ;;
     *)
       echo "${usage}" 1>&2

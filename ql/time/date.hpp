@@ -409,7 +409,7 @@ namespace QuantLib
         // Issue #2: these accessors plus year()/month() were ~52% of
         // self-time on inflation pricing because the out-of-line
         // implementations went through the PLT on every call from
-        // within libQuantLib.so.
+        // within the library.
         // The two by year start at 1899, whose December 31st is the null date's serial number, 0.
         extern const bool LeapYearsFrom1899[302];
         extern const Date::serial_type YearOffsetsFrom1899[302];

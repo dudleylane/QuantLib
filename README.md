@@ -7,10 +7,16 @@
 > **This is a personal fork of [lballabio/QuantLib](https://github.com/lballabio/QuantLib).**
 > It was taken from upstream's master on 2026-04-19 and does not track
 > upstream: nothing upstream has merged since, including its 1.43 and 1.44
-> releases, has come across. Several correctness fixes have been applied
-> that are **not** in upstream. Master history has been rewritten to remove a
-> 79 MB legacy binary blob (2014), so every commit from upstream's
-> `51d4bb377` on has a different SHA here.
+> releases, has come across. More than 300 corrections made here are listed
+> [below](#correctness-fixes-applied-not-in-upstream). Master history has
+> been rewritten to remove a 79 MB legacy binary blob (2014), so every
+> commit from upstream's `51d4bb377` on has a different SHA here.
+>
+> **Releases** have version numbers of their own, from 1.0.0 on, which
+> don't compare with upstream's, and [NEWS](./NEWS) says what each one
+> changes. The library's file has a name of its own too, and programs load
+> it by the first number (`libdudleylane-quantLib.so.1`): when that goes
+> up, rebuild everything that uses the library.
 >
 > **License note:** this fork's *combined work* and all *new* files introduced in
 > the fork (e.g. `ql/indexes/fallbackiborindex.{hpp,cpp}`) are distributed under
@@ -505,12 +511,12 @@ cut.
 
 ### Verified on this fork
 
-The three case counts are from CI's full run 41806352468 on 2026-11-04, with no failures, and the names in parentheses are that run's jobs. They grow as tests are added, so CI's latest run has the current figure for the first, in its CMake release job. Since 2026-11-23 the `tsan` job runs only the test cases that start threads, so no CI job runs the whole suite built with Clang. CI no longer builds the third preset (since 2026-11-21); its non-default job stacks the same flags through autotools.
+The case counts are release 1.0.0's, of 2027-01-01, with no failures. They grow as tests are added, so CI's latest run has the current ones, in its CMake release job and its non-default job.
 
-- **GCC 15.2.1 + C++23 + Boost 1.83** (`linux / Default`): 1,331 cases
-- **Clang 22.1.8 + C++23 + Boost 1.83** (the `tsan` job, CI's only Clang build, with sessions and the thread-safe observer on; it ran the whole suite until 2026-11-23): 1,333 cases
-- **`linux-ci-build-with-nonstandard-options` preset** (`cmake-linux-with-options`: sessions on, thread-safe observer on, `QL_FASTER_LAZY_OBJECTS=OFF`, `QL_THROW_IN_CYCLES=ON`, high-res date on, indexed coupons, warnings-as-errors): 1,337 cases
-- **`QL_ENABLE_AAD=ON`** (GCC 15.2.1, CoDi-Pack 3.1.0 at the commit `CMakeLists.txt` pins): CI's non-default job builds with it since 2026-12-24 and runs the whole suite, `AadTests` and the `AADReal` cases of `BlackFormulaTemplateTests` among it.
+- **CMake's release build**, GCC 15.2.1, C++23, Boost 1.83 (CI's `release` job): 2,127 cases; the 22 examples run too
+- **Every non-default `QL_*` flag of the library at once**, through autotools (CI's `nondefault` job: sessions, thread-safe observer, `QL_FASTER_LAZY_OBJECTS=OFF`, `QL_THROW_IN_CYCLES=ON`, high-res date, indexed coupons, OpenMP, `QL_ENABLE_AAD=ON` on CoDi-Pack at the commit `CMakeLists.txt` pins, warnings-as-errors): 2,133 cases, and 4 more that don't apply under indexed coupons
+- **Clang 22.1.8** compiles the library and the suite in CI's `tsan` job, with sessions and the thread-safe observer on, and runs the 7 cases that start threads. No CI job has run the whole suite built with Clang since 2026-11-23
+- **The release's archive**, without git, by both recipes under *Build, test, run*, and by CMake's with `QL_ENABLE_AAD=ON` and `QL_ENABLE_JSON_MARKETDATA=OFF`: the whole suite each time
 
 CI runs on four self-hosted runners on one machine, which take a run's
 jobs as each comes free. Every pull request and every push to master
@@ -586,6 +592,7 @@ to run before pushing.
 ## Issues and questions
 
 - **Fork-specific issues, PRs, and discussions:** <https://github.com/dudleylane/QuantLib/issues>
+- **Security problems:** in private, as [SECURITY.md](./SECURITY.md) says, not as an issue or a pull request.
 - **Upstream general questions / the wider QuantLib community:** [quantlib-users mailing list](https://www.quantlib.org/mailinglists.shtml) — maintained by the upstream project, not this fork.
 - **Upstream bugs / patches:** report to [lballabio/QuantLib/issues](https://github.com/lballabio/QuantLib/issues). A fix merged there does not reach this fork, which does not track upstream, so if the bug affects the fork too, open an issue here as well.
 

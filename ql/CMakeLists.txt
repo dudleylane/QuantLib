@@ -2424,9 +2424,11 @@ add_library(ql_library
     ${QL_CONFIGURED_HEADERS}
     ${QL_GENERATED_HEADERS})
 
+# The file's name is the fork's own, so that no program built for upstream's library loads this one,
+# nor the other way round: their classes have other members
 set_target_properties(ql_library PROPERTIES
     EXPORT_NAME ${PACKAGE_NAME}
-    OUTPUT_NAME ${PACKAGE_NAME}
+    OUTPUT_NAME dudleylane-quantLib
     VERSION ${QUANTLIB_VERSION}
     SOVERSION ${QUANTLIB_VERSION_MAJOR})
 
@@ -2500,7 +2502,7 @@ include(CMakePackageConfigHelpers)
 write_basic_package_version_file(
     "${PROJECT_BINARY_DIR}/cmake/QuantLibConfigVersion.cmake"
     VERSION ${QL_VERSION}
-    COMPATIBILITY AnyNewerVersion
+    COMPATIBILITY SameMajorVersion
 )
 export(EXPORT QuantLibTargets
     FILE "${PROJECT_BINARY_DIR}/cmake/QuantLibTargets.cmake"

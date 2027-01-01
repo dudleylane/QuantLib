@@ -26,6 +26,8 @@
     <code>ql/experimental/</code>, correctness fixes, the C++23 /
     GCC ≥ 15.2.1 toolchain floor, the AGPL-3.0+ aggregate license)
     are tracked in <code>FORK_CHANGES.md</code> at the repo root.
+    <code>NEWS</code>, beside it, says what each of the fork's own
+    releases changes, from 1.0.0 on.
     The fork was taken from upstream's master on 2026-04-19 and does
     not track upstream. Its history was rewritten in 2026-04 to remove
     a binary committed in 2014, so every commit from upstream's

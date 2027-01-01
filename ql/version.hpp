@@ -32,10 +32,19 @@
 /*! @{ */
 
 //! version string
-#define QL_VERSION "1.43-dev"
+#define QL_VERSION "1.0.0"
 
-//! version hexadecimal number
+//! upstream's version whose interface this has, as a hexadecimal number: after 1.42.1, before 1.43
 #define QL_HEX_VERSION 0x01430000
+
+//! the fork this is, whose version numbers are its own
+#define QL_FORK "dudleylane"
+
+//! the fork's version as a hexadecimal number
+#define QL_FORK_HEX_VERSION 0x010000f0
+
+//! where the fork is
+#define QL_FORK_URL "https://github.com/dudleylane/QuantLib"
 
 /*! @}  */
 

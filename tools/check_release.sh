@@ -21,6 +21,7 @@ version=${tag#v}
 major=${BASH_REMATCH[1]}
 # as upstream writes a final version: 1.42.1 is 0x014201f0
 hex=$(printf '0x%02d%02d%02df0' "${BASH_REMATCH[@]:1:3}")
+library=libdudleylane-quantLib
 build=build/linux-gcc-ninja-release
 if [ -e "$build" ] || [ -e Makefile ]; then
   echo "There is a build in this checkout already: use a fresh one."
@@ -51,7 +52,7 @@ defined() {
   sed -n "s/^#define $2 \"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" "$1"
 }
 
-same "QL_HEX_VERSION" "$(defined ql/version.hpp QL_HEX_VERSION)" "$hex"
+same "QL_FORK_HEX_VERSION" "$(defined ql/version.hpp QL_FORK_HEX_VERSION)" "$hex"
 same "NEWS' section" \
   "$(awk -v v="$version" 'prev == v && /^-+$/ { print v; exit } { prev = $0 }' NEWS 2> /dev/null)" "$version"
 
@@ -69,8 +70,8 @@ same "CMake's quantlib.pc" \
 same "CMake's package version" \
   "$(find "$installed" -name QuantLibConfigVersion.cmake -exec sed -n 's/^set(PACKAGE_VERSION "\(.*\)")$/\1/p' {} +)" \
   "$version"
-same "CMake's library, libQuantLib.so.$version" \
-  "$(soname "$(find "$installed" -type f -name "libQuantLib.so.$version")")" "libQuantLib.so.$major"
+same "CMake's library, $library.so.$version" \
+  "$(soname "$(find "$installed" -type f -name "$library.so.$version")")" "$library.so.$major"
 
 # autotools: its version, and the name that libtool gives a library under the library's own flags
 run ./autogen.sh
@@ -78,14 +79,14 @@ run ./configure --disable-static
 same "configure's quantlib-config" "$(sh ./quantlib-config --version)" "$version"
 same "configure's quantlib.pc" "$(sed -n 's/^Version: //p' quantlib.pc)" "$version"
 # shellcheck disable=SC2016  # make expands it
-printf 'print-flags:\n\t@echo $(libQuantLib_la_LDFLAGS)\n' > "$work/flags.mk"
+printf 'print-flags:\n\t@echo $(%s_la_LDFLAGS)\n' "${library//-/_}" > "$work/flags.mk"
 read -ra flags < <(make -s --no-print-directory -C ql -f Makefile -f "$work/flags.mk" print-flags)
 echo 'int nothing;' > "$work/nothing.cpp"
 run ./libtool --tag=CXX --mode=compile "${CXX:-g++}" -c "$work/nothing.cpp" -o "$work/nothing.lo"
 run ./libtool --tag=CXX --mode=link "${CXX:-g++}" "${flags[@]}" -rpath /usr/local/lib \
-  -o "$work/libQuantLib.la" "$work/nothing.lo"
-same "libtool's library, libQuantLib.so.$version" \
-  "$(soname "$work/.libs/libQuantLib.so.$version")" "libQuantLib.so.$major"
+  -o "$work/$library.la" "$work/nothing.lo"
+same "libtool's library, $library.so.$version" \
+  "$(soname "$work/.libs/$library.so.$version")" "$library.so.$major"
 
 echo "(installed under $work)"
 if [ "$failed" -ne 0 ]; then

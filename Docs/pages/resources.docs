@@ -18,6 +18,12 @@
 
 /*! \page resources Additional resources
 
+    This is the documentation of the dudleylane fork of %QuantLib
+    (https://github.com/dudleylane/QuantLib). Problems with the fork go to
+    its own issues (https://github.com/dudleylane/QuantLib/issues), and
+    vulnerabilities where its <code>SECURITY.md</code> says. What follows
+    is upstream's.
+
     The main %QuantLib resource is the %QuantLib web site
     (https://www.quantlib.org).
 
