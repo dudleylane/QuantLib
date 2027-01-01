@@ -24,6 +24,7 @@ set(QL_TEST_SOURCES
     blackvolsurfacedelta.cpp
     bondforward.cpp
     bonds.cpp
+    boundaryinputs.cpp
     brownianbridge.cpp
     businessdayconventions.cpp
     calendars.cpp

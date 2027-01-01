@@ -69,7 +69,8 @@ namespace QuantLib
             return 0.0;
         const Real dx = (b - a) / intervals_;
         Real sum = 0.5 * (f(a) + f(b));
-        // each node from its index, as the class documentation gives it
+        // each node from its index, as the class documentation gives it: stepped one after another they drift with
+        // their count
         for (Size i = 1; i < intervals_; ++i)
             sum += f(a + i * dx);
         return sum * dx;

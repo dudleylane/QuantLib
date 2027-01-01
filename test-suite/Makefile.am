@@ -25,6 +25,7 @@ QL_TEST_SRCS = \
 	blackvolsurfacedelta.cpp \
 	bondforward.cpp \
 	bonds.cpp \
+	boundaryinputs.cpp \
 	brownianbridge.cpp \
 	businessdayconventions.cpp \
 	calendars.cpp \

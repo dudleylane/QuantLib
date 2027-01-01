@@ -142,6 +142,46 @@ BOOST_AUTO_TEST_CASE(testSegment)
     testDegeneratedDomain(SegmentIntegral(10000));
 }
 
+BOOST_AUTO_TEST_CASE(testSegmentIntegralTakesEachNodeFromItsIndex)
+{
+    BOOST_TEST_MESSAGE("Testing that the segment rule takes each node from its index...");
+
+    // SegmentIntegral(n) reads f at a and b and at the n - 1 nodes a + i (b - a) / n between them: n + 1 calls on
+    // any interval close_enough() doesn't take as empty. The integrand counts its calls and throws past n + 1, so a
+    // rule that reads more ends on that error. Stepped as x += dx, the nodes drifted, and where dx was at most half a
+    // spacing of the doubles at a node, x could stop moving and the loop never ended: over [-1 - L 2^-52, -1] in 1000
+    // intervals at L = 498 and 500, where dx is 0.498 and 0.5 of a spacing, and over [1e-310, 1e-310 + d] in 7, d the
+    // least subnormal, where dx rounds to 0. At L = 503, where each step rounded up to a whole spacing, the rule read
+    // about half its nodes and returned about half the interval's length.
+    Size calls = 0, limit = 0;
+    const std::function<Real(Real)> one = [&calls, &limit](Real) -> Real
+    {
+        QL_REQUIRE(++calls <= limit, "more than " << limit << " calls");
+        return 1.0;
+    };
+    const auto check = [&](Size n, Real a, Real b)
+    {
+        calls = 0;
+        limit = n + 1;
+        Real value = Null<Real>();
+        BOOST_CHECK_NO_THROW(value = SegmentIntegral(n)(one, a, b));
+        BOOST_CHECK_EQUAL(calls, n + 1);
+        return value;
+    };
+
+    // At normal magnitudes the rule integrates 1 to the interval's length, b - a being exact here (Sterbenz)
+    for (Real spacings : {498.0, 500.0, 503.0})
+    {
+        const Real a = -1.0 - spacings * std::ldexp(1.0, -52), b = -1.0;
+        const Real value = check(1000, a, b);
+        BOOST_CHECK_SMALL(value / (b - a) - 1.0, 4.0 * QL_EPSILON);
+    }
+
+    // Among subnormals dx = d / 7 rounds to 0, so every node is a and the value 0; only the count is the rule's to keep
+    const Real p = 1e-310, d = std::numeric_limits<Real>::denorm_min();
+    check(7, p, p + d);
+}
+
 BOOST_AUTO_TEST_CASE(testTrapezoid)
 {
     BOOST_TEST_MESSAGE("Testing trapezoid integration...");
