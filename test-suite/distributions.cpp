@@ -32,6 +32,7 @@
 #include <ql/math/distributions/gammadistribution.hpp>
 #include <ql/math/distributions/normaldistribution.hpp>
 #include <ql/math/distributions/poissondistribution.hpp>
+#include <ql/math/distributions/studenttdistribution.hpp>
 #include <ql/math/errorfunction.hpp>
 #include <ql/math/incompletegamma.hpp>
 #include <ql/math/randomnumbers/stochasticcollocationinvcdf.hpp>
@@ -591,6 +592,36 @@ BOOST_AUTO_TEST_CASE(testBivariateCumulativeStudentVsBivariate)
             BOOST_ERROR("Failed to reproduce average limit value:" << "\n    rho: " << rho
                                                                    << "\n    average error: " << avgDiff);
     }
+}
+
+BOOST_AUTO_TEST_CASE(testStudentDensityAtAnyDegreesOfFreedom)
+{
+    BOOST_TEST_MESSAGE("Testing the Student t density from 1 to 2147483647 degrees of freedom...");
+
+    const struct
+    {
+        Integer n;
+        Real x, expected; // in 50 digits
+    } values[] = {{1, 4.0, 0.018724110951987685},           {5, 4.0, 0.0051237270519179142},
+                  {30, 40.0, 5.0554892861733149e-28},       {300, 40.0, 9.013221548623403e-122},
+                  {341, 4.0, 0.000156792585295754},         {342, 0.0, 0.39865076290462004},
+                  {343, 4.0, 0.00015665238704741974},       {1000, 40.0, 8.0656771237521826e-209},
+                  {100000, 0.0, 0.3989412830469784},        {1000000, 4.0, 0.00013383768692515205},
+                  {2147483647, 4.0, 0.00013383022923920058}};
+
+    for (const auto& v : values)
+    {
+        const Real calculated = StudentDistribution(v.n)(v.x);
+        BOOST_CHECK_MESSAGE(std::fabs(calculated - v.expected) <= 1e-12 * v.expected,
+                            "density of " << v.n << " degrees of freedom at " << v.x << std::setprecision(16)
+                                          << ":\n    expected:   " << v.expected << "\n    calculated: " << calculated);
+    }
+
+    // the inverse steps by the density
+    const Real calculated = InverseCumulativeStudent(1000, 1e-10)(0.975), expected = 1.962339080826408;
+    BOOST_CHECK_MESSAGE(std::fabs(calculated - expected) <= 1e-8,
+                        "97.5 % quantile of 1000 degrees of freedom:" << "\n    expected:   " << expected
+                                                                      << "\n    calculated: " << calculated);
 }
 
 BOOST_AUTO_TEST_CASE(testInvCDFviaStochasticCollocation)

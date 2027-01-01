@@ -56,7 +56,13 @@ namespace QuantLib
 
 
     //! %OptimizationMethod using Differential Evolution algorithm
-    /*! \ingroup optimizers */
+    /*! Its first population is the problem's current values and random ones between the bounds given by
+        withLowerBound() and withUpperBound() or, where those aren't used, by the problem's constraint. So every
+        parameter needs a bound on each side, which NoConstraint and PositiveConstraint alone don't give, unless
+        withInitialPopulation() gives the population.
+
+        \ingroup optimizers
+    */
     class DifferentialEvolution : public OptimizationMethod
     {
       public:

@@ -103,7 +103,8 @@ namespace QuantLib
             }
             Real primitive(Real x) const override
             {
-                if (std::distance(this->xBegin_, this->xEnd_) == 1)
+                // before the first point too the function is the first value
+                if (x <= this->xBegin_[0] || std::distance(this->xBegin_, this->xEnd_) == 1)
                     return (x - this->xBegin_[0]) * this->yBegin_[0];
 
                 Size i = this->locate(x);

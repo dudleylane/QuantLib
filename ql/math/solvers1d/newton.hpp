@@ -60,14 +60,16 @@ namespace QuantLib
 
             while (evaluationNumber_ <= maxEvaluations_)
             {
+                const Real previous = root_;
                 dx = froot / dfroot;
                 root_ -= dx;
-                // jumped out of brackets, switch to NewtonSafe
-                if ((xMin_ - root_) * (root_ - xMax_) < 0.0)
+                // jumped out of brackets, or not to a number: switch to NewtonSafe from the estimate before
+                // the step, which an infinite step, or a large one, added back wouldn't give (#844)
+                if (!((xMin_ - root_) * (root_ - xMax_) >= 0.0))
                 {
                     NewtonSafe s;
                     s.setMaxEvaluations(maxEvaluations_ - evaluationNumber_);
-                    return s.solve(f, xAccuracy, root_ + dx, xMin_, xMax_);
+                    return s.solve(f, xAccuracy, previous, xMin_, xMax_);
                 }
                 if (std::fabs(dx) < xAccuracy)
                 {

@@ -18,21 +18,25 @@
 */
 
 #include <ql/math/beta.hpp>
-#include <ql/math/distributions/gammadistribution.hpp>
 #include <ql/math/distributions/studenttdistribution.hpp>
+#include <ql/mathconstants.hpp>
+#include <boost/math/special_functions/gamma.hpp>
+#include <cmath>
 
 namespace QuantLib
 {
 
+    StudentDistribution::StudentDistribution(Integer n) : n_(n)
+    {
+        QL_REQUIRE(n > 0, "invalid parameter for t-distribution");
+        // the ratio of the two gamma functions, which overflow from 343 and 344 degrees of freedom (#844)
+        normalization_ = 1.0 / (boost::math::tgamma_delta_ratio(0.5 * n, Real(0.5)) * std::sqrt(M_PI * n));
+    }
+
     Real StudentDistribution::operator()(Real x) const
     {
-        static GammaFunction G;
-        Real g1 = std::exp(G.logValue(0.5 * (n_ + 1)));
-        Real g2 = std::exp(G.logValue(0.5 * n_));
-
-        Real power = std::pow(1. + x * x / n_, 0.5 * (n_ + 1));
-
-        return g1 / (g2 * power * std::sqrt(M_PI * n_));
+        const Real n = n_;
+        return normalization_ * std::exp(-0.5 * (n + 1.0) * std::log1p(x * x / n));
     }
 
     Real CumulativeStudentDistribution::operator()(Real x) const

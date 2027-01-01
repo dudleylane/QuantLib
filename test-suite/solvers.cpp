@@ -244,6 +244,59 @@ BOOST_AUTO_TEST_CASE(testHalley)
     test_solver(Halley(), "Halley", 1.0e-6);
 }
 
+namespace
+{
+
+    // (x - 2)^3 - shift, whose derivative is 0 at 2
+    class CubeFromTwo
+    {
+      public:
+        explicit CubeFromTwo(Real shift) : shift_(shift) {}
+        Real operator()(Real x) const { return (x - 2.0) * (x - 2.0) * (x - 2.0) - shift_; }
+        Real derivative(Real x) const { return 3.0 * (x - 2.0) * (x - 2.0); }
+        Real secondDerivative(Real x) const { return 6.0 * (x - 2.0); }
+
+      private:
+        Real shift_;
+    };
+
+    template <class S>
+    void checkFromAFlatStart(const S& solver, const std::string& name)
+    {
+        const Real accuracy = 1e-10;
+        const auto check = [&](Real shift, Real guess, Real expected)
+        {
+            try
+            {
+                const Real root = solver.solve(CubeFromTwo(shift), accuracy, guess, 1.0, 5.0);
+                BOOST_CHECK_MESSAGE(std::fabs(root - expected) <= accuracy, name << " solver from " << guess
+                                                                                 << ":\n    expected:   " << expected
+                                                                                 << "\n    calculated: " << root);
+            }
+            catch (std::exception& e)
+            {
+                BOOST_ERROR(name << " solver from " << guess << " for the root " << expected << ": " << e.what());
+            }
+        };
+        // Newton's first step is infinite, so long that adding it back leaves nothing of the guess, or just out of the
+        // bracket; Halley's isn't a number, or is about as short as the distance, though the root is 1 away
+        for (Real distance : {0.0, 1e-12, 1e-10, 1e-3})
+            check(1.0, 2.0 + distance, 3.0);
+        // the guess is the root, and the step 0 / 0
+        check(0.0, 2.0, 2.0);
+    }
+
+}
+
+BOOST_AUTO_TEST_CASE(testNewtonAndHalleyFromAFlatStart)
+{
+    BOOST_TEST_MESSAGE("Testing Newton and Halley solvers where a step can't be taken or leaves the bracket...");
+
+    checkFromAFlatStart(Newton(), "Newton");
+    checkFromAFlatStart(Halley(), "Halley");
+    checkFromAFlatStart(NewtonSafe(), "Newton-safe");
+}
+
 
 BOOST_AUTO_TEST_SUITE_END()
 

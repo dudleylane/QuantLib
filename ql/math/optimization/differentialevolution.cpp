@@ -415,6 +415,14 @@ namespace QuantLib
 
     void DifferentialEvolution::fillInitialPopulation(std::vector<Candidate>& population, const Problem& p) const
     {
+        // where nothing gives a parameter any bounds, they are minus and plus the largest double, and what is drawn
+        // between those is infinite or useless (#844)
+        for (Size i = 0; i < lowerBound_.size(); ++i)
+            QL_REQUIRE(lowerBound_[i] > -QL_MAX_REAL && upperBound_[i] < QL_MAX_REAL &&
+                           std::isfinite(upperBound_[i] - lowerBound_[i]),
+                       "differential evolution needs bounds to draw its first population from, and those of parameter "
+                           << i << " are " << lowerBound_[i] << " and " << upperBound_[i]
+                           << "; its constraint or withLowerBound() and withUpperBound() can give them");
 
         // use initial values provided by the user
         population.front().values = p.currentValue();

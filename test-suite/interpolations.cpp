@@ -1028,6 +1028,28 @@ BOOST_AUTO_TEST_CASE(testBackwardFlat)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testFlatInterpolationsPrimitiveIsTheirIntegral)
+{
+    BOOST_TEST_MESSAGE("Testing the flat interpolations' primitives inside and outside the range...");
+
+    const std::vector<Real> x = {1.0, 2.0, 4.0}, y = {10.0, 20.0, 30.0};
+    const std::pair<std::string, Interpolation> functions[] = {
+        {"backward-flat", BackwardFlatInterpolation(x.begin(), x.end(), y.begin())},
+        {"forward-flat", ForwardFlatInterpolation(x.begin(), x.end(), y.begin())}};
+
+    for (const auto& [name, f] : functions)
+        // none of these steps of 1/2 crosses a point, so the value in its middle times its width is the integral
+        for (Real t : {-1.25, 0.25, 0.75, 1.25, 1.75, 2.75, 3.75, 4.25, 4.75, 7.25})
+        {
+            const Real calculated = f.primitive(t + 0.25, true) - f.primitive(t - 0.25, true);
+            const Real expected = 0.5 * f(t, true);
+            BOOST_CHECK_MESSAGE(std::fabs(calculated - expected) <= 1e-12,
+                                "integral of the " << name << " interpolation from " << t - 0.25 << " to " << t + 0.25
+                                                   << ":\n    expected:   " << expected
+                                                   << "\n    calculated: " << calculated);
+        }
+}
+
 BOOST_AUTO_TEST_CASE(testForwardFlat)
 {
 

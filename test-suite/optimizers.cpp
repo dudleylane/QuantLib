@@ -508,6 +508,40 @@ BOOST_AUTO_TEST_CASE(testDifferentialEvolution)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testDifferentialEvolutionNeedsBounds)
+{
+    BOOST_TEST_MESSAGE("Testing differential evolution where parameters have no bounds...");
+
+    const auto configuration = []
+    { return DifferentialEvolution::Configuration().withPopulationMembers(40).withStepsizeWeight(0.4).withSeed(42); };
+    const EndCriteria endCriteria(200, 50, 1e-12, 1e-12, Null<Real>());
+    FirstDeJong sphere;
+    const Array start(3, 5.0), below(3, -10.0), above(3, 10.0);
+    const auto minimum = [&](const DifferentialEvolution::Configuration& c, Constraint constraint)
+    {
+        Problem problem(sphere, constraint, start);
+        DifferentialEvolution(c).minimize(problem, endCriteria);
+        return problem.functionValue();
+    };
+    const auto refused = [](const Error& e)
+    { return std::string(e.what()).find("those of parameter 0 are") != std::string::npos; };
+
+    // no bounds, none above, none below, and bounds too far apart to draw between
+    BOOST_CHECK_EXCEPTION(minimum(configuration(), NoConstraint()), Error, refused);
+    BOOST_CHECK_EXCEPTION(minimum(configuration(), PositiveConstraint()), Error, refused);
+    BOOST_CHECK_EXCEPTION(minimum(configuration().withUpperBound(above), NoConstraint()), Error, refused);
+    BOOST_CHECK_EXCEPTION(minimum(configuration(), BoundaryConstraint(-1e308, 1e308)), Error, refused);
+
+    // bounds from the constraint, from the configuration or from both, and a population of the caller's own
+    BOOST_CHECK_SMALL(minimum(configuration(), BoundaryConstraint(-10.0, 10.0)), 1e-8);
+    BOOST_CHECK_SMALL(minimum(configuration().withLowerBound(below).withUpperBound(above), NoConstraint()), 1e-8);
+    BOOST_CHECK_SMALL(minimum(configuration().withUpperBound(above), PositiveConstraint()), 1e-8);
+    std::vector<Array> population;
+    for (Size i = 0; i < 40; ++i)
+        population.push_back(Array(3, -10.0 + 0.5 * i) + Array(3, 0.0, 0.1 * (i % 7)));
+    BOOST_CHECK_SMALL(minimum(configuration().withInitialPopulation(population), NoConstraint()), 1e-8);
+}
+
 namespace
 {
     struct StationarySampler

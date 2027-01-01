@@ -762,6 +762,45 @@ BOOST_AUTO_TEST_CASE(testIterativeSolvers)
     }
 }
 
+BOOST_AUTO_TEST_CASE(testBiCGstabOnItsLastIteration)
+{
+    BOOST_TEST_MESSAGE("Testing BiCGstab where it converges on the last iteration it may take...");
+
+    const auto A = [](const Array& v)
+    {
+        Array r(v.size());
+        for (Size i = 0; i < v.size(); ++i)
+            r[i] = Real(1 + i % 5) * v[i] + (i + 1 < v.size() ? 0.3 * v[i + 1] : 0.0);
+        return r;
+    };
+    const Array b(12, 1.0, 0.1);
+
+    // the tolerances lie below the error in the middle of the last iteration and above the one at its end
+    const std::pair<Real, Size> solves[] = {{0.3, 1}, {0.06, 2}, {0.01, 3}, {7e-4, 4}, {1e-8, 8}};
+    for (const auto& [relTol, needed] : solves)
+    {
+        for (Size allowed : {needed, needed + 1})
+        {
+            try
+            {
+                const BiCGStabResult r = BiCGstab(A, allowed, relTol).solve(b);
+                const Real error = norm2(b - A(r.x)) / norm2(b);
+                BOOST_CHECK_MESSAGE(r.iterations == needed && r.error < relTol && std::fabs(error - r.error) <= 1e-12,
+                                    "allowed " << allowed << " iterations at " << relTol << ", it took " << r.iterations
+                                               << " to an error of " << r.error << ", of " << error
+                                               << " by the solution");
+            }
+            catch (std::exception& e)
+            {
+                BOOST_ERROR("allowed " << allowed << " iterations at " << relTol << " and needing " << needed << ": "
+                                       << e.what());
+            }
+        }
+        BOOST_CHECK_EXCEPTION(BiCGstab(A, needed - 1, relTol).solve(b), Error,
+                              ExpectedErrorMessage("max number of iterations exceeded"));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testInitializers)
 {
     BOOST_TEST_MESSAGE("Testing matrix initializers...");
