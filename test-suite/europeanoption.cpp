@@ -1245,6 +1245,55 @@ BOOST_AUTO_TEST_CASE(testIntegralEngines)
     testEngineConsistency(engine, timeSteps, gridPoints, relativeTol);
 }
 
+BOOST_AUTO_TEST_CASE(testIntegralEngineAtVerySmallVariances)
+{
+    BOOST_TEST_MESSAGE("Testing the integral engine at very small variances...");
+
+    // The payoff counts its calls and throws past the 5001 the engine's SegmentIntegral(5000) makes, so a price that
+    // reads more ends on that error. At r = 5 %, with no dividend and a year to the expiry, the logarithm of the price
+    // over the spot has a mean of about 0.05, where a spacing of the doubles is 2^-57. Taken over drift +- 10 standard
+    // deviations in that logarithm, the rule's interval was empty below about 2 QL_EPSILON of the drift, and the price
+    // 0; up to about 78 the nodes stopped moving and the loop never ended; above, the nodes drifted, 0.6 % off at
+    // 1e-13. Taken over the standardized variable, each is the value without volatility, S - K D, where the strike lies
+    // some 5e11 standard deviations from the forward. Without variance the engine takes the payoff at the forward
+    // alone.
+    class CountingCall : public PlainVanillaPayoff
+    {
+      public:
+        CountingCall(Real strike, Size& calls) : PlainVanillaPayoff(Option::Call, strike), calls_(calls) {}
+        Real operator()(Real price) const override
+        {
+            QL_REQUIRE(++calls_ <= 5001, "more than 5001 calls");
+            return PlainVanillaPayoff::operator()(price);
+        }
+
+      private:
+        Size& calls_;
+    };
+
+    const Date today(15, January, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const auto vol = ext::make_shared<SimpleQuote>(0.0);
+    const auto process = ext::make_shared<BlackScholesMertonProcess>(
+        Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), Handle<YieldTermStructure>(flatRate(today, 0.0, dc)),
+        Handle<YieldTermStructure>(flatRate(today, 0.05, dc)), Handle<BlackVolTermStructure>(flatVol(today, vol, dc)));
+    Size calls = 0;
+    VanillaOption option(ext::make_shared<CountingCall>(100.0, calls), ext::make_shared<EuropeanExercise>(today + 365));
+    option.setPricingEngine(ext::make_shared<IntegralEngine>(process));
+    const Real expected = 100.0 - 100.0 * std::exp(-0.05);
+
+    for (Real volatility : {0.0, 1e-18, 1e-16, 1e-13})
+    {
+        vol->setValue(volatility);
+        calls = 0;
+        Real value = Null<Real>();
+        BOOST_CHECK_NO_THROW(value = option.NPV());
+        BOOST_CHECK_EQUAL(calls, Size(volatility == 0.0 ? 1 : 5001));
+        BOOST_CHECK_SMALL(value / expected - 1.0, 1e-12);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testMcEngines)
 {
 

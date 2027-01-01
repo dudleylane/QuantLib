@@ -88,7 +88,8 @@ namespace QuantLib
         Rate drift = std::log(dividendDiscount / riskFreeDiscount) - 0.5 * variance;
 
         // The integral is taken over z = (x - drift) / sqrt(variance), x the logarithm of the price over the spot, from
-        // -10 to 10. Without variance the value is the payoff at the forward, discounted.
+        // -10 to 10, so neither its nodes nor the density's argument depend on how the standard deviation compares with
+        // the drift.
         Integrand f(arguments_.payoff, process_->stateVariable()->value(), drift, std::sqrt(variance));
         SegmentIntegral integrator(5000);
         results_.value = riskFreeDiscount / std::sqrt(2.0 * M_PI) * integrator(f, -10.0, 10.0);

@@ -145,8 +145,9 @@ namespace QuantLib
             std::transform(U.column_begin(i), U.column_end(i), v.column_begin(i),
                            [i, &sv](Real x) -> Real { return sv[i] * x; });
 
-        // With a maximum from the caller lambda falls until the rule is within these limits. Without one it stays as it
-        // is, and a larger rule is refused.
+        // The time a direction's rule takes grows as the square of its nodes, and the time of the whole as the product
+        // of the directions' numbers. With a maximum from the caller lambda falls until the rule is within these
+        // limits. Without one it stays as it is, and a larger rule is refused.
         constexpr Size maxOrder = 10000;
         const bool rescaleLambda = maxNrIntegrationSteps_ != std::numeric_limits<Size>::max();
         const Real maxNodes = rescaleLambda ? Real(maxNrIntegrationSteps_) : 1e7;
@@ -162,6 +163,7 @@ namespace QuantLib
             for (Size i = 0; i < n_ - 1; ++i)
             {
                 const Real order = 1 + intScale * sv[i];
+                // false for an order that isn't finite, too
                 if (order <= Real(maxOrder))
                     nIntOrder[i] = Size(std::lround(order));
                 else

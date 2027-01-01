@@ -341,6 +341,7 @@ namespace QuantLib
         gridPoints_ = mesher_->locations(0);
         gridInFwd_ = Exp(gridPoints_) * spot_->value();
 
+        // both keep interpolations over gridPoints_
         priceCache_.clear();
         localVolCache_.clear();
         calibrationResults_.clear();
@@ -479,6 +480,7 @@ namespace QuantLib
 
     Real AndreasenHugeVolatilityInterpl::optionPrice(Time t, Real strike, Option::Type optionType) const
     {
+        // first, since a new calibration empties the cache
         calculate();
 
         auto f = priceCache_.find(t);
@@ -554,6 +556,7 @@ namespace QuantLib
 
     Volatility AndreasenHugeVolatilityInterpl::localVol(Time t, Real strike) const
     {
+        // first, since a new calibration empties the cache
         calculate();
 
         auto f = localVolCache_.find(t);

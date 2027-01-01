@@ -118,6 +118,7 @@ namespace QuantLib
         QL_REQUIRE(arguments_.putCallSchedule.size() == 1, "Must have exactly one call/put date to use Black Engine");
 
         Date settle = arguments_.settlementDate;
+        // a call or put date on or before the settlement date isn't among the arguments
         QL_REQUIRE(!arguments_.callabilityDates.empty(), "must have exercise Date >= settlement Date");
         Date exerciseDate = arguments_.callabilityDates[0];
         QL_REQUIRE(exerciseDate >= settle, "must have exercise Date >= settlement Date");

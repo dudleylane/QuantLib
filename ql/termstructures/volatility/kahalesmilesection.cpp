@@ -190,7 +190,8 @@ namespace QuantLib
                                                       // hardcoded here
                 sh1(s);
                 ext::shared_ptr<cFunction> cFct1(new cFunction(sh1.f_, s, 0.0, sh1.b_));
-                // every interval's until it has its own
+                // Every interval's until it has its own, as the check below
+                // may ask for a strike above k1.
                 std::fill(cFunctions_.begin(), cFunctions_.end(), cFct1);
                 // sanity check - in rare cases we can get digitials
                 // which are not monotonic or greater than 1.0
