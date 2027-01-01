@@ -425,6 +425,7 @@ no longer checks them, and no CI job builds any of them.
 | #849 | `ql/pricingengines/basket/singlefactorbsmbasketengine.cpp` | `SingleFactorBsmBasketEngine` no longer refuses spreads whose legs have small standard deviations, and prices the others there to within 6.2e-13 of themselves out to eight standard deviations from the forward, from 7.9e-7 |
 | #848 | `ql/time/calendars/` | Six exchange calendars have the days their exchanges traded: Good Friday in Warsaw, the two days before each Lunar New Year, typhoons and Saturday sessions in Taiwan, storm days in Hong Kong, Bangkok's holidays of 2002 to 2004 that aren't fixed dates and four later days, and single days in Shanghai and Sydney. Schedules and counts of business days that touch them move |
 | #844 | `ql/math/` | The Student density has a value beyond 341 degrees of freedom, so the one-factor Student copulas do too; `Newton` and `Halley` go on from the estimate before a step that leaves the bracket, and `Halley` no longer stops next to a point where the derivative is 0; `BiCGstab` may converge on its last iteration; the flat interpolations' primitives are right outside their points; `DifferentialEvolution` refuses parameters without bounds, for which it had returned the start |
+| #819 | `ql/pricingengines/swaption/`, `ql/legacy/libormarketmodels/` | Three one-factor Gaussian swaption engines refuse an American exercise, which they priced as a Bermudan one on two dates, and `G2SwaptionEngine` and `LfmSwaptionEngine` any but a European one, which they priced as European |
 
 ### New in this fork
 
