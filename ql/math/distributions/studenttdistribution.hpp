@@ -43,11 +43,12 @@ namespace QuantLib
     class StudentDistribution
     {
       public:
-        StudentDistribution(Integer n) : n_(n) { QL_REQUIRE(n > 0, "invalid parameter for t-distribution"); }
+        StudentDistribution(Integer n);
         Real operator()(Real x) const;
 
       private:
         Integer n_;
+        Real normalization_; // the density at 0
     };
 
     //! Cumulative Student t-distribution

@@ -81,6 +81,14 @@ namespace QuantLib
 
             while (evaluationNumber_ <= maxEvaluations_)
             {
+                // at a root where the derivative is 0 too, the step would be 0 / 0 (#844)
+                if (froot == 0.0 && dfroot == 0.0)
+                {
+                    f(root_);
+                    ++evaluationNumber_;
+                    return root_;
+                }
+
                 // Bisect if (out of range || not decreasing fast enough)
                 if ((((root_ - xh) * dfroot - froot) * ((root_ - xl) * dfroot - froot) > 0.0) ||
                     (std::fabs(2.0 * froot) > std::fabs(dxold * dfroot)))
