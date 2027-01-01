@@ -2718,13 +2718,13 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineNearTheForward)
         }
     }
 
-    // Where sum_i F_i s_i is at least 2^-26 (detail::blackNearForwardStdDev) of sum_i |F_i|, and either the forward
-    // lies beyond a factor 2 of the strike or sum_i F_i s_i is at least 2^-3 (detail::blackSeriesStdDev) of it, the
-    // engine takes d as before, SumExponentialsRootSolver's root of sum_i F_i exp(s_i x - s_i^2 / 2) = K, to the bit;
-    // within both it takes the form near the forward (#659)
+    // Where sum_i F_i s_i is at least 2^-10 (until #849 2^-26) of sum_i |F_i|, and either the forward lies beyond a
+    // factor 2 of the strike or sum_i F_i s_i is at least 2^-3 (detail::blackSeriesStdDev) of it, the engine takes d as
+    // before, SumExponentialsRootSolver's root of sum_i F_i exp(s_i x - s_i^2 / 2) = K, to the bit; within both it
+    // takes the form near the forward (#659)
     for (const auto& basket : baskets)
     {
-        for (Volatility vol : {0x1p-26, 1e-7, 0.125, 0.2})
+        for (Volatility vol : {0x1p-10, 0.01, 0.125, 0.2})
         {
             const Processes processes =
                 makeProcesses(basket.spots, std::vector<Volatility>(basket.spots.size(), vol), 0.03, 0.01);
@@ -2753,7 +2753,7 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineNearTheForward)
 
     // The same on an asset of 10 less a constant 15, whose forward, -5, and strikes lie below 0, where the factor 2 is
     // 2 K <= F <= K / 2
-    for (Volatility vol : {1e-7, 0.01, 0.1, 0.3})
+    for (Volatility vol : {0.0025, 0.01, 0.1, 0.3})
     {
         const Processes processes = makeProcesses({15.0, 10.0}, {0.0, vol}, 0.0, 0.0);
         const Array weights({-1.0, 1.0});
@@ -3461,6 +3461,98 @@ BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineNearTheForwardBelowAnEighth)
         {
             check(makeProcesses({15.0, 10.0}, {0.0, vol}, 0.0, 0.0), Array({-1.0, 1.0}), -15.0, vol,
                   {-8.0, -4.0, -2.0, -0.5, 0.5, 2.0, 4.0, 8.0});
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testSingleFactorBsmBasketEngineSpreadsOfSmallDeviations)
+{
+    BOOST_TEST_MESSAGE("Testing the single factor BSM basket engine on spreads of small standard deviations...");
+
+    // Below a sum_i F_i s_i of 2^-10 of sum_i |F_i| the engine takes the form it takes near the forward at every
+    // strike. Until #849, from 2^-26 up, it took a spread's d from sum_i a_i exp(s_i x) = K unless the strike lay
+    // within a factor 2 of the forward. The spread's terms cancel in that sum: the engine ran out of evaluations on
+    // some spreads, which ones depending on the build, and lost digits of the others' prices
+    const Date today(10, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const DayCounter dc = Actual365Fixed();
+    const ext::shared_ptr<Exercise> exercise = ext::make_shared<EuropeanExercise>(today + 365);
+    const Handle<YieldTermStructure> zeroRate(flatRate(today, 0.0, dc));
+
+    // an option on the first asset less the second, whose volatility the engine takes as a negative one
+    const auto spreadOption =
+        [&](Option::Type type, Real strike, Real forward1, Volatility vol1, Real forward2, Volatility vol2)
+    {
+        const auto process = [&](Real forward, Volatility vol)
+        {
+            return ext::make_shared<GeneralizedBlackScholesProcess>(
+                Handle<Quote>(ext::make_shared<SimpleQuote>(forward)), zeroRate, zeroRate,
+                Handle<BlackVolTermStructure>(flatVol(today, vol, dc)));
+        };
+        const auto option =
+            ext::make_shared<BasketOption>(ext::make_shared<AverageBasketPayoff>(
+                                               ext::make_shared<PlainVanillaPayoff>(type, strike), Array({1.0, -1.0})),
+                                           exercise);
+        option->setPricingEngine(
+            ext::make_shared<SingleFactorBsmBasketEngine>(std::vector<ext::shared_ptr<GeneralizedBlackScholesProcess>>{
+                process(forward1, vol1), process(forward2, -vol2)}));
+        return option;
+    };
+
+    // Strikes so many standard deviations from the forward that the option is worth its intrinsic value: CI's release
+    // build refused the first four, and its non-default build the others
+    const struct
+    {
+        Real forward1;
+        Volatility vol1;
+        Real forward2;
+        Volatility vol2;
+        Real strike;
+    } spreads[] = {{143.78, 4.6e-8, 143.85, 6.2e-8, 0.78}, {67.49, 7.8e-8, 66.52, 1.0e-7, 0.39},
+                   {104.67, 2.1e-8, 101.9, 1.9e-8, 1.11},  {139.35, 1.9e-7, 135.19, 1.7e-7, 1.47},
+                   {110.88, 1.5e-7, 110.56, 1.8e-7, 1.01}, {143.9, 6.1e-8, 144.01, 6.5e-8, 0.27},
+                   {140.29, 9.4e-8, 140.07, 6.0e-8, 0.76}, {106.44, 3.6e-8, 105.42, 2.8e-8, 0.5}};
+    for (const auto& s : spreads)
+    {
+        for (Option::Type type : {Option::Call, Option::Put})
+        {
+            BOOST_TEST_CONTEXT(type << " struck at " << s.strike << " on " << s.forward1 << " less " << s.forward2)
+            {
+                const Real cp = (type == Option::Call) ? 1.0 : -1.0;
+                const auto option = spreadOption(type, s.strike, s.forward1, s.vol1, s.forward2, s.vol2);
+                BOOST_CHECK_NO_THROW(
+                    BOOST_CHECK_EQUAL(option->NPV(), std::max(cp * (s.forward1 - s.forward2 - s.strike), 0.0)));
+            }
+        }
+    }
+
+    // Two assets of forward f and standard deviation s, struck at m times 2 f s, the standard deviation of their
+    // difference, which is f exp(-s^2 / 2) (exp(s x) - exp(-s x)): so d is -asinh(K / (2 f exp(-s^2 / 2))) / s, and the
+    // price D [f (N(d + s) - N(d - s)) - cp K N(cp d)], whose difference is 2 s n(d) (1 + s^2 (d^2 - 1) / 6 + s^4
+    // (d^4 - 6 d^2 + 3) / 120) to QL_EPSILON. Out of the money its two terms are each about m^2 times the price, and
+    // keep about m^2 QL_EPSILON of themselves
+    const Real f = 572.33;
+    const CumulativeNormalDistribution N;
+    for (Real s : {0x1p-25, 1e-7, 1e-6, 1e-5, 1e-4, 9e-4})
+    {
+        for (Real m : {-8.0, -4.0, -2.0, -0.5, 0.5, 2.0, 4.0, 8.0})
+        {
+            const Real strike = m * 2.0 * f * s, d = -std::asinh(strike / (2.0 * f * std::exp(-0.5 * s * s))) / s;
+            const Real ss = s * s, dd = d * d;
+            const Real difference =
+                2.0 * s * N.derivative(d) * (1.0 + ss * (dd - 1.0) / 6.0 + ss * ss * ((dd - 6.0) * dd + 3.0) / 120.0);
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                BOOST_TEST_CONTEXT(type << " struck at " << m << " standard deviations, each asset's " << s)
+                {
+                    const Real cp = (type == Option::Call) ? 1.0 : -1.0;
+                    const auto option = spreadOption(type, strike, f, s, f, s);
+                    const Real w = 1.0 + m * m;
+                    BOOST_CHECK_CLOSE_FRACTION(option->NPV(), f * difference - cp * strike * N(cp * d),
+                                               6.0 * QL_EPSILON * w * w);
+                    BOOST_CHECK_CLOSE_FRACTION(option->result<Real>("d"), d, 1.0e-12);
+                }
+            }
         }
     }
 }
