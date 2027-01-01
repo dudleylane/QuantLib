@@ -100,6 +100,9 @@ namespace QuantLib
             || (dd == em)
             // ANZAC Day, April 25th
             || (d == 25 && m == April)
+            // the Monday after ANZAC Day on a Sunday (only 2010) and Easter Tuesday, as Easter Monday fell on ANZAC Day
+            // (only 2011)
+            || (d == 26 && m == April && (y == 2010 || y == 2011))
             // Queen's Birthday, second Monday in June
             || ((d > 7 && d <= 14) && w == Monday && m == June)
             // Christmas, December 25th (possibly Monday or Tuesday)

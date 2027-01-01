@@ -20,6 +20,7 @@
 */
 
 #include <ql/time/calendars/taiwan.hpp>
+#include <set>
 
 namespace QuantLib
 {
@@ -42,6 +43,23 @@ namespace QuantLib
         Day d = date.dayOfMonth();
         Month m = date.month();
         Year y = date.year();
+
+        if (w == Saturday && y >= 2006 && y <= 2018)
+        {
+            // Saturdays on which the exchange traded, for a day of a week given off beside a holiday
+            static const std::set<Date> tradingSaturdays = {
+                Date(14, October, 2006),  Date(3, March, 2007),      Date(14, April, 2007),
+                Date(23, June, 2007),     Date(29, September, 2007), Date(10, January, 2009),
+                Date(17, January, 2009),  Date(6, June, 2009),       Date(6, February, 2010),
+                Date(4, February, 2012),  Date(3, March, 2012),      Date(22, December, 2012),
+                Date(23, February, 2013), Date(14, September, 2013), Date(27, December, 2014),
+                Date(30, January, 2016),  Date(4, June, 2016),       Date(10, September, 2016),
+                Date(18, February, 2017), Date(3, June, 2017),       Date(30, September, 2017),
+                Date(31, March, 2018),    Date(22, December, 2018)};
+            return tradingSaturdays.find(date) != tradingSaturdays.end();
+        }
+
+        // Before the Lunar New Year the exchange settles for two days without trading: both are holidays here.
 
         if (isWeekend(w)
             // New Year's Day (possibly moved to Friday or Monday since 2015)
@@ -69,9 +87,11 @@ namespace QuantLib
         {
             // Dragon Boat Festival and Moon Festival fall on Saturday
             if ( // Chinese Lunar New Year
-                (d >= 9 && d <= 17 && m == February)
+                (d >= 7 && d <= 17 && m == February)
                 // Tomb Sweeping Day
-                || (d == 5 && m == April))
+                || (d == 5 && m == April)
+                // no trade, for a typhoon
+                || (d == 6 && m == September))
                 return false;
         }
 
@@ -79,7 +99,7 @@ namespace QuantLib
         {
             // Tomb Sweeping Day falls on Saturday
             if ( // Chinese Lunar New Year
-                ((d >= 31 && m == January) || (d <= 5 && m == February))
+                ((d >= 29 && m == January) || (d <= 5 && m == February))
                 // Dragon Boat Festival
                 || (d == 4 && m == June)
                 // Moon Festival
@@ -91,11 +111,13 @@ namespace QuantLib
         {
             // Tomb Sweeping Day falls on Sunday
             if ( // Chinese Lunar New Year
-                (d >= 21 && d <= 26 && m == January)
+                (d >= 19 && d <= 26 && m == January)
                 // Dragon Boat Festival
                 || (d == 22 && m == June)
                 // Moon Festival
-                || (d == 28 && m == September))
+                || (d == 28 && m == September)
+                // no trade, for typhoons
+                || ((d == 24 || d == 25) && m == August) || (d == 25 && m == October))
                 return false;
         }
 
@@ -103,11 +125,13 @@ namespace QuantLib
         {
             // Dragon Boat and Moon Festival fall on Saturday or Sunday
             if ( // Chinese Lunar New Year
-                (d >= 6 && d <= 13 && m == February)
+                (d >= 4 && d <= 13 && m == February)
                 // Tomb Sweeping Day
                 || (d == 5 && m == April)
                 // make up for Labor Day, not seen in other years
-                || (d == 2 && m == May))
+                || (d == 2 && m == May)
+                // no trade, for typhoons
+                || (d == 18 && m == July) || (d == 5 && m == August) || (d == 1 && m == September))
                 return false;
         }
 
@@ -115,20 +139,22 @@ namespace QuantLib
         {
             // Dragon Boat and Moon Festival fall on Saturday or Sunday
             if ( // Chinese Lunar New Year
-                ((d >= 28 && m == January) || (d <= 5 && m == February))
+                ((d >= 26 && m == January) || (d <= 2 && m == February))
                 // Tomb Sweeping Day
                 || (d == 5 && m == April)
                 // Dragon Boat Festival
                 || (d == 31 && m == May)
                 // Moon Festival
-                || (d == 6 && m == October))
+                || (d == 6 && m == October)
+                // adjusted holiday
+                || (d == 9 && m == October))
                 return false;
         }
 
         if (y == 2007)
         {
             if ( // Chinese Lunar New Year
-                (d >= 17 && d <= 25 && m == February)
+                (d >= 15 && d <= 25 && m == February)
                 // Tomb Sweeping Day
                 || (d == 5 && m == April)
                 // adjusted holidays
@@ -139,7 +165,9 @@ namespace QuantLib
                 // adjusted holiday
                 || (d == 24 && m == September)
                 // Moon Festival
-                || (d == 25 && m == September))
+                || (d == 25 && m == September)
+                // no trade, for a typhoon
+                || (d == 18 && m == September))
                 return false;
         }
 
@@ -148,7 +176,9 @@ namespace QuantLib
             if ( // Chinese Lunar New Year
                 (d >= 4 && d <= 11 && m == February)
                 // Tomb Sweeping Day
-                || (d == 4 && m == April))
+                || (d == 4 && m == April)
+                // no trade, for typhoons
+                || (d == 28 && m == July) || (d == 29 && m == September))
                 return false;
         }
 
@@ -157,24 +187,26 @@ namespace QuantLib
             if ( // Public holiday
                 (d == 2 && m == January)
                 // Chinese Lunar New Year
-                || (d >= 24 && m == January)
+                || (d >= 22 && m == January)
                 // Tomb Sweeping Day
                 || (d == 4 && m == April)
                 // Dragon Boat Festival
                 || ((d == 28 || d == 29) && m == May)
                 // Moon Festival
-                || (d == 3 && m == October))
+                || (d == 3 && m == October)
+                // no trade, for a typhoon
+                || (d == 7 && m == August))
                 return false;
         }
 
         if (y == 2010)
         {
             if ( // Chinese Lunar New Year
-                (d >= 13 && d <= 21 && m == January)
+                (d >= 11 && d <= 19 && m == February)
                 // Tomb Sweeping Day
                 || (d == 5 && m == April)
                 // Dragon Boat Festival
-                || (d == 16 && m == May)
+                || (d == 16 && m == June)
                 // Moon Festival
                 || (d == 22 && m == September))
                 return false;
@@ -183,7 +215,7 @@ namespace QuantLib
         if (y == 2011)
         {
             if ( // Spring Festival
-                (d >= 2 && d <= 7 && m == February)
+                ((d == 31 && m == January) || (d <= 7 && m == February))
                 // Children's Day
                 || (d == 4 && m == April)
                 // Tomb Sweeping Day
@@ -200,7 +232,7 @@ namespace QuantLib
         if (y == 2012)
         {
             if ( // Spring Festival
-                (d >= 23 && d <= 27 && m == January)
+                (d >= 19 && d <= 27 && m == January)
                 // Peace Memorial Day
                 || (d == 27 && m == February)
                 // Children's Day
@@ -214,14 +246,16 @@ namespace QuantLib
                 || (d == 30 && m == September)
                 // Memorial Day:
                 // Founding of the Republic of China
-                || (d == 31 && m == December))
+                || (d == 31 && m == December)
+                // no trade, for a typhoon
+                || (d == 2 && m == August))
                 return false;
         }
 
         if (y == 2013)
         {
             if ( // Spring Festival
-                (d >= 10 && d <= 15 && m == February)
+                (d >= 7 && d <= 15 && m == February)
                 // Children's Day
                 || (d == 4 && m == April)
                 // Tomb Sweeping Day
@@ -231,7 +265,9 @@ namespace QuantLib
                 // Dragon Boat Festival
                 || (d == 12 && m == June)
                 // Mid-Autumn Festival
-                || (d >= 19 && d <= 20 && m == September))
+                || (d >= 19 && d <= 20 && m == September)
+                // no trade, for a typhoon
+                || (d == 21 && m == August))
                 return false;
         }
 
@@ -248,7 +284,9 @@ namespace QuantLib
                 // Dragon Boat Festival
                 || (d == 2 && m == June)
                 // Mid-Autumn Festival
-                || (d == 8 && m == September))
+                || (d == 8 && m == September)
+                // no trade, for a typhoon
+                || (d == 23 && m == July))
                 return false;
         }
 
@@ -257,7 +295,7 @@ namespace QuantLib
             if ( // adjusted holidays
                 (d == 2 && m == January)
                 // Lunar New Year
-                || (d >= 18 && d <= 23 && m == February)
+                || (d >= 16 && d <= 23 && m == February)
                 // adjusted holidays
                 || (d == 3 && m == April)
                 // adjusted holidays
@@ -265,14 +303,16 @@ namespace QuantLib
                 // adjusted holidays
                 || (d == 19 && m == June)
                 // adjusted holidays
-                || (d == 28 && m == September))
+                || (d == 28 && m == September)
+                // no trade, for typhoons
+                || (d == 10 && m == July) || (d == 29 && m == September))
                 return false;
         }
 
         if (y == 2016)
         {
             if ( // Lunar New Year
-                (d >= 8 && d <= 12 && m == February)
+                (d >= 4 && d <= 12 && m == February)
                 // Children's Day
                 || (d == 4 && m == April)
                 // adjusted holidays
@@ -284,14 +324,16 @@ namespace QuantLib
                 // Mid-Autumn Festival
                 || (d == 15 && m == September)
                 // adjusted holidays
-                || (d == 16 && m == September))
+                || (d == 16 && m == September)
+                // no trade, for typhoons
+                || (d == 8 && m == July) || ((d == 27 || d == 28) && m == September))
                 return false;
         }
 
         if (y == 2017)
         {
             if ( // Lunar New Year
-                ((d >= 27 && m == January) || (d == 1 && m == February))
+                ((d >= 25 && m == January) || (d == 1 && m == February))
                 // adjusted holidays
                 || (d == 27 && m == February)
                 // adjusted holidays
@@ -312,7 +354,7 @@ namespace QuantLib
         if (y == 2018)
         {
             if ( // Lunar New Year
-                (d >= 15 && d <= 20 && m == February)
+                (d >= 13 && d <= 20 && m == February)
                 // Children's Day
                 || (d == 4 && m == April)
                 // Tomb Sweeping Day
@@ -331,7 +373,7 @@ namespace QuantLib
         if (y == 2019)
         {
             if ( // Lunar New Year
-                (d >= 4 && d <= 8 && m == February)
+                ((d == 31 && m == January) || (d <= 8 && m == February))
                 // adjusted holidays
                 || (d == 1 && m == March)
                 // Children's Day
@@ -343,14 +385,16 @@ namespace QuantLib
                 // Mid-Autumn Festival
                 || (d == 13 && m == September)
                 // adjusted holidays
-                || (d == 11 && m == October))
+                || (d == 11 && m == October)
+                // no trade, for typhoons
+                || (d == 9 && m == August) || (d == 30 && m == September))
                 return false;
         }
 
         if (y == 2020)
         {
             if ( // adjusted holiday
-                (d == 23 && m == January)
+                (d >= 21 && d <= 23 && m == January)
                 // Lunar New Year
                 || (d >= 24 && d <= 29 && m == January)
                 // adjusted holiday
@@ -372,7 +416,7 @@ namespace QuantLib
         {
             // Tomb Sweeping Day falls on Sunday
             if ( // adjusted holiday
-                (d == 10 && m == February)
+                (d >= 8 && d <= 10 && m == February)
                 // Lunar New Year
                 || (d >= 11 && d <= 16 && m == February)
                 // Children's Day
@@ -392,7 +436,7 @@ namespace QuantLib
         {
             // Mid-Autumn Festival falls on Saturday
             if ( // Lunar New Year
-                ((d == 31 && m == January) || (d <= 4 && m == February))
+                ((d >= 27 && m == January) || (d <= 4 && m == February))
                 // Children's Day
                 || (d == 4 && m == April)
                 // Tomb Sweeping Day
@@ -407,7 +451,7 @@ namespace QuantLib
         if (y == 2023)
         {
             if ( // adjusted holiday
-                (d == 20 && m == January)
+                (d >= 18 && d <= 20 && m == January)
                 // Lunar New Year
                 || (d >= 21 && d <= 24 && m == January)
                 // adjusted holiday
@@ -427,14 +471,16 @@ namespace QuantLib
                 // Mid-Autumn Festival
                 || (d == 29 && m == September)
                 // adjusted holiday
-                || (d == 9 && m == October))
+                || (d == 9 && m == October)
+                // no trade, for a typhoon
+                || (d == 3 && m == August))
                 return false;
         }
 
         if (y == 2024)
         {
             if ( // adjusted holiday
-                (d == 8 && m == February)
+                (d >= 6 && d <= 8 && m == February)
                 // Lunar New Year
                 || (d >= 9 && d <= 12 && m == February)
                 // adjusted holiday
@@ -446,7 +492,9 @@ namespace QuantLib
                 // Dragon Boat Festival
                 || (d == 10 && m == June)
                 // Mid-autumn/Moon Festival
-                || (d == 17 && m == September))
+                || (d == 17 && m == September)
+                // no trade, for typhoons
+                || ((d == 24 || d == 25) && m == July) || ((d == 2 || d == 3 || d == 31) && m == October))
                 return false;
         }
 
@@ -481,7 +529,9 @@ namespace QuantLib
                 // Dragon Boat Festival
                 || (d == 19 && m == June)
                 // Mid-Autumn Festival
-                || (d == 25 && m == September))
+                || (d == 25 && m == September)
+                // no trade, for typhoons
+                || (d == 10 && m == July) || (d == 23 && m == October))
                 return false;
         }
 
