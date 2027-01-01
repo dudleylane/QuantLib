@@ -31,7 +31,6 @@ Examples/*/*.trs
 build/
 install/
 lib/
-test-suite/bin/QuantLib-test-suite-*.manifest
 test-suite/build/
 test-suite/*.trs
 
@@ -66,7 +65,6 @@ testCaseCollection.xml
 *.ncb
 *.suo
 *.vcproj.*.user
-*.vcxproj.user
 *.VC.db
 *.VC.opendb
 *.log
@@ -105,9 +103,6 @@ Examples/AsianOption/AsianOption
 Examples/XvaSnapshot/XvaSnapshot
 test-suite/quantlib-test-suite
 test-suite/quantlib-benchmark
-test-suite/bin/*.exp
-test-suite/bin/*.lib
-test-suite/bin/*.pdb
 test-suite/.unit_test_profile.txt
 
 # IDEs

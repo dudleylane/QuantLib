@@ -2,46 +2,6 @@
   "version": 3,
   "configurePresets": [
     {
-      "name": "windows-base",
-      "hidden": true,
-      "binaryDir": "${sourceDir}/build/${presetName}",
-      "architecture": {
-        "value": "x64",
-        "strategy": "external"
-      },
-      "condition": {
-        "type": "equals",
-        "lhs": "${hostSystemName}",
-        "rhs": "Windows"
-      }
-    },
-    {
-      "name": "windows-msvc-base",
-      "hidden": true,
-      "inherits": "windows-base",
-      "cacheVariables": {
-        "CMAKE_CXX_COMPILER": "cl.exe"
-      },
-      "vendor": {
-        "microsoft.com/VisualStudioSettings/CMake/1.0": {
-          "intelliSenseMode": "windows-msvc-x64"
-        }
-      }
-    },
-    {
-      "name": "windows-clang-base",
-      "hidden": true,
-      "inherits": "windows-base",
-      "cacheVariables": {
-        "CMAKE_CXX_COMPILER": "clang-cl.exe"
-      },
-      "vendor": {
-        "microsoft.com/VisualStudioSettings/CMake/1.0": {
-          "intelliSenseMode": "windows-clang-x64"
-        }
-      }
-    },
-    {
       "name": "linux-base",
       "hidden": true,
       "binaryDir": "${sourceDir}/build/${presetName}",
@@ -76,20 +36,6 @@
       "inherits": "linux-base",
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "clang++"
-      }
-    },
-    {
-      "name": "apple-arm64-base",
-      "hidden": true,
-      "binaryDir": "${sourceDir}/build/${presetName}",
-      "architecture": {
-          "value": "arm64",
-          "strategy": "external"
-      },
-      "condition": {
-          "type": "equals",
-          "lhs": "${hostSystemName}",
-          "rhs": "Darwin"
       }
     },
     {
@@ -224,54 +170,6 @@
       }
     },
     {
-      "name": "windows-clang-release",
-      "inherits": [
-        "windows-clang-base",
-        "ninja",
-        "_release"
-      ]
-    },
-    {
-      "name": "windows-clang-debug",
-      "inherits": [
-        "windows-clang-base",
-        "ninja",
-        "_debug"
-      ]
-    },
-    {
-      "name": "windows-clang-relwithdebinfo",
-      "inherits": [
-        "windows-clang-base",
-        "ninja",
-        "_relwithdebinfo"
-      ]
-    },
-    {
-      "name": "windows-msvc-release",
-      "inherits": [
-        "windows-msvc-base",
-        "ninja",
-        "_release"
-      ]
-    },
-    {
-      "name": "windows-msvc-debug",
-      "inherits": [
-        "windows-msvc-base",
-        "ninja",
-        "_debug"
-      ]
-    },
-    {
-      "name": "windows-msvc-relwithdebinfo",
-      "inherits": [
-        "windows-msvc-base",
-        "ninja",
-        "_relwithdebinfo"
-      ]
-    },
-    {
       "name": "linux-ci-build-with-clang-tidy",
       "inherits": [
         "linux-gcc-debug"
@@ -306,54 +204,6 @@
         "QL_USE_STD_OPTIONAL": "OFF",
         "QL_COMPILE_WARNING_AS_ERROR": "ON"
       }
-    },
-    {
-      "name": "windows-ci-build-with-nonstandard-options",
-      "inherits": [
-        "windows-msvc-release"
-      ],
-      "cacheVariables": {
-        "CMAKE_UNITY_BUILD": "ON",
-        "QL_ENABLE_SESSIONS": "ON",
-        "QL_ENABLE_THREAD_SAFE_OBSERVER_PATTERN": "ON",
-        "QL_HIGH_RESOLUTION_DATE": "ON",
-        "QL_FASTER_LAZY_OBJECTS": "OFF",
-        "QL_THROW_IN_CYCLES": "ON",
-        "QL_NULL_AS_FUNCTIONS": "ON",
-        "QL_USE_INDEXED_COUPON": "ON",
-        "QL_USE_STD_SHARED_PTR": "ON",
-        "QL_USE_STD_ANY": "OFF",
-        "QL_USE_STD_OPTIONAL": "OFF",
-        "QL_COMPILE_WARNING_AS_ERROR": "ON",
-        "CMAKE_CXX_COMPILER_LAUNCHER": "sccache"
-      }
-    },
-    {
-      "name": "apple-arm64-ninja-debug",
-      "description": "Apple M series preset Debug",
-      "inherits": [
-          "apple-arm64-base",
-          "ninja",
-          "_debug"
-      ]
-    },
-    {
-      "name": "apple-arm64-ninja-release",
-      "description": "Apple M series preset Release",
-      "inherits": [
-          "apple-arm64-base",
-          "ninja",
-          "_release"
-      ]
-    },
-    {
-      "name": "apple-arm64-ninja-relwithdebinfo",
-      "description": "Apple M series preset RelWithDebInfo",
-      "inherits": [
-          "apple-arm64-base",
-          "ninja",
-          "_relwithdebinfo"
-      ]
     }
   ]
 }

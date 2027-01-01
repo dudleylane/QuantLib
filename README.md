@@ -66,11 +66,11 @@ toolchain.
 ### Supported platform
 
 RHEL/CentOS 10 and later is the only supported platform, and the only
-one CI builds. The Windows and macOS build files are upstream's:
-`QuantLib.sln`, the `*.vcxproj` files, and the `windows-*` and
-`apple-arm64-*` presets in `CMakePresets.json`. The project files stay
-in the tree, but the file-list gate (`tools/check_filelists_diffs.py`)
-no longer checks them, and no CI job builds any of them.
+one CI builds. Upstream's build files for Windows and macOS, the
+Visual Studio projects and the `windows-*` and `apple-arm64-*` presets
+in `CMakePresets.json`, are gone (#80). The branches for other
+compilers in upstream's sources and CMake files are left as they are;
+nothing here builds them.
 
 ### Correctness fixes applied (not in upstream)
 

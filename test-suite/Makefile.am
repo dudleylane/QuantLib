@@ -205,8 +205,6 @@ QL_TESTS = ${QL_TEST_SRCS} ${QL_TEST_HDRS}
 
 dist-hook:
 	mkdir -p $(distdir)/build
-	mkdir -p $(distdir)/bin
-	cp -p $(srcdir)/bin/runtest.bat $(distdir)/bin
 
 if BUILD_TEST_SUITE
 
@@ -276,9 +274,7 @@ benchmark: quantlib-benchmark$(EXEEXT)
 EXTRA_DIST += \
 	CMakeLists.txt \
 	paralleltestrunner.hpp \
-	README.txt \
-	testsuite.vcxproj \
-	testsuite.vcxproj.filters
+	README.txt
 
 else
 
@@ -287,8 +283,6 @@ EXTRA_DIST = \
 	CMakeLists.txt \
 	paralleltestrunner.hpp \
 	quantlibbenchmark.cpp \
-	README.txt \
-	testsuite.vcxproj \
-	testsuite.vcxproj.filters
+	README.txt
 
 endif

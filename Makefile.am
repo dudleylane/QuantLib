@@ -23,11 +23,6 @@ EXTRA_DIST = \
 	LICENSE \
 	LICENSE.TXT \
 	NEWS \
-	QuantLib.natvis \
-	QuantLib.props \
-	QuantLib.sln \
-	QuantLib.vcxproj \
-	QuantLib.vcxproj.filters \
 	README.md \
 	USE_CASES.md \
 	autogen.sh

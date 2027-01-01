@@ -32,8 +32,6 @@ EXTRA_DIST = CMakeLists.txt README.txt
 dist-hook:
 	for i in $(notdir $(EXAMPLES)); do \
 	    cp $(srcdir)/$$i/$$i.cpp $(distdir)/$$i/ && \
-	    { [ ! -f $(srcdir)/$$i/$$i.vcxproj ] || cp $(srcdir)/$$i/$$i.vcxproj $(distdir)/$$i/; } && \
-	    { [ ! -f $(srcdir)/$$i/$$i.vcxproj.filters ] || cp $(srcdir)/$$i/$$i.vcxproj.filters $(distdir)/$$i/; } && \
 	    cp $(srcdir)/$$i/CMakeLists.txt $(distdir)/$$i/ \
 	; done
 
@@ -115,8 +113,6 @@ EXTRA_DIST = CMakeLists.txt README.txt
 
 dist-hook:
 	for i in $(notdir $(EXAMPLES)); do \
-	    { [ ! -f $(srcdir)/$$i/$$i.vcxproj ] || cp $(srcdir)/$$i/$$i.vcxproj $(distdir)/$$i/; } && \
-	    { [ ! -f $(srcdir)/$$i/$$i.vcxproj.filters ] || cp $(srcdir)/$$i/$$i.vcxproj.filters $(distdir)/$$i/; } && \
 	    cp $(srcdir)/$$i/CMakeLists.txt $(distdir)/$$i/ \
 	; done
 
