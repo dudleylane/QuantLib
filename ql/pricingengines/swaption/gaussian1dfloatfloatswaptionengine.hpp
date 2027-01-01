@@ -52,6 +52,8 @@ namespace QuantLib
          of the underlying (as seen from "today") including
          all fixings greater (or greater equal depending
          on includeTodaysExercise) today.
+
+         \warning American swaptions are not supported
    */
 
     class Gaussian1dFloatFloatSwaptionEngine

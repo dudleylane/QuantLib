@@ -40,6 +40,8 @@ namespace QuantLib
         part of the exercise into right.
 
         \warning Cash settled swaptions are not supported
+
+        \warning American swaptions are not supported
     */
 
     class Gaussian1dSwaptionEngine : public GenericModelEngine<Gaussian1dModel, Swaption::arguments, Swaption::results>
