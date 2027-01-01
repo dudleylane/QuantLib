@@ -36,6 +36,8 @@ namespace QuantLib
 
         \warning The engine assumes that the exercise date equals the
                  start date of the passed swap.
+
+        \warning Only European swaptions are supported
     */
     class G2SwaptionEngine : public GenericModelEngine<G2, Swaption::arguments, Swaption::results>
     {
@@ -52,6 +54,7 @@ namespace QuantLib
             QL_REQUIRE(arguments_.settlementType == Settlement::Physical,
                        "cash-settled swaptions not priced with G2 engine");
             QL_REQUIRE(!model_.empty(), "no model specified");
+            QL_REQUIRE(arguments_.exercise->type() == Exercise::European, "not a European option");
 
             // adjust the fixed rate of the swap for the spread on the
             // floating leg (which is not taken into account by the

@@ -126,6 +126,7 @@ namespace QuantLib
         QL_REQUIRE(arguments_.settlementMethod != Settlement::ParYieldCurve,
                    "cash settled (ParYieldCurve) swaptions not priced with "
                    "Gaussian1dNonstandardSwaptionEngine");
+        QL_REQUIRE(arguments_.exercise->type() != Exercise::American, "American exercise isn't supported");
 
         Date settlement = model_->termStructure()->referenceDate();
 

@@ -39,6 +39,7 @@ namespace QuantLib
 
         QL_REQUIRE(arguments_.settlementMethod != Settlement::ParYieldCurve,
                    "cash settled (ParYieldCurve) swaptions not priced with Lfm engine");
+        QL_REQUIRE(arguments_.exercise->type() == Exercise::European, "not a European option");
 
         static const Spread basisPoint = 1.0e-4;
 

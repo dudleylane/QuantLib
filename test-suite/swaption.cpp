@@ -30,12 +30,24 @@
 #include <ql/indexes/ibor/eonia.hpp>
 #include <ql/indexes/ibor/euribor.hpp>
 #include <ql/indexes/swap/euriborswap.hpp>
+#include <ql/instruments/floatfloatswap.hpp>
+#include <ql/instruments/floatfloatswaption.hpp>
 #include <ql/instruments/makeois.hpp>
 #include <ql/instruments/makeswaption.hpp>
 #include <ql/instruments/makevanillaswap.hpp>
+#include <ql/instruments/nonstandardswaption.hpp>
 #include <ql/instruments/swaption.hpp>
+#include <ql/legacy/libormarketmodels/lfmswaptionengine.hpp>
+#include <ql/legacy/libormarketmodels/lmexpcorrmodel.hpp>
+#include <ql/legacy/libormarketmodels/lmlinexpvolmodel.hpp>
+#include <ql/models/shortrate/onefactormodels/gsr.hpp>
+#include <ql/models/shortrate/twofactormodels/g2.hpp>
 #include <ql/pricingengines/swap/discountingswapengine.hpp>
 #include <ql/pricingengines/swaption/blackswaptionengine.hpp>
+#include <ql/pricingengines/swaption/g2swaptionengine.hpp>
+#include <ql/pricingengines/swaption/gaussian1dfloatfloatswaptionengine.hpp>
+#include <ql/pricingengines/swaption/gaussian1dnonstandardswaptionengine.hpp>
+#include <ql/pricingengines/swaption/gaussian1dswaptionengine.hpp>
 #include <ql/quotes/simplequote.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
 #include <ql/termstructures/yield/zerospreadedtermstructure.hpp>
@@ -911,6 +923,88 @@ BOOST_AUTO_TEST_CASE(testSwaptionDeltaInBachelierModel)
     BOOST_TEST_MESSAGE("Testing swaption delta in Bachelier model...");
 
     checkSwaptionDelta<BachelierSwaptionEngine>(true);
+}
+
+BOOST_AUTO_TEST_CASE(testEnginesRefuseExercisesTheyDontPrice)
+{
+    BOOST_TEST_MESSAGE("Testing that swaption engines refuse the exercises that they don't price...");
+
+    // Three engines took an American exercise, whose dates are its first and its last, for a Bermudan one on the two.
+    // Two others took any exercise for a European one (#819).
+    const CommonVars vars;
+    const Handle<YieldTermStructure> curve = vars.termStructure;
+    const DayCounter dayCounter = vars.index->dayCounter();
+    const ext::shared_ptr<VanillaSwap> swap = MakeVanillaSwap(4 * Years, vars.index, 0.05)
+                                                  .withType(Swap::Receiver)
+                                                  .withEffectiveDate(vars.calendar.advance(vars.settlement, 1 * Years))
+                                                  .withNominal(vars.nominal);
+    const Schedule& schedule = swap->floatingSchedule();
+    // pays half the index and 2.5 %, and receives the index
+    const auto floatFloatSwap =
+        ext::make_shared<FloatFloatSwap>(Swap::Payer, vars.nominal, vars.nominal, schedule, vars.index, dayCounter,
+                                         schedule, vars.index, dayCounter, false, false, 0.5, 0.025);
+
+    std::vector<Date> dates;
+    for (Size i : {0, 2, 4, 6})
+        dates.push_back(vars.index->fixingDate(schedule.date(i)));
+    const ext::shared_ptr<Exercise> european = ext::make_shared<EuropeanExercise>(dates.front());
+    const ext::shared_ptr<Exercise> bermudan = ext::make_shared<BermudanExercise>(dates);
+    const ext::shared_ptr<Exercise> american = ext::make_shared<AmericanExercise>(dates.front(), dates.back());
+
+    const auto gsr = ext::make_shared<Gsr>(curve, std::vector<Date>(), std::vector<Real>{0.01}, 0.03, 60.0);
+    const auto g2 = ext::make_shared<G2>(curve, 0.03, 0.007, 0.1, 0.004, -0.5);
+    const auto process = ext::make_shared<LiborForwardModelProcess>(10, vars.index);
+    const auto marketModel = ext::make_shared<LiborForwardModel>(
+        process,
+        ext::make_shared<LmLinearExponentialVolatilityModel>(process->fixingTimes(), 0.291, 1.483, 0.116, 0.00001),
+        ext::make_shared<LmExponentialCorrelationModel>(10, 0.5));
+
+    const auto value = [](Option&& swaption, const ext::shared_ptr<PricingEngine>& engine)
+    {
+        swaption.setPricingEngine(engine);
+        return swaption.NPV();
+    };
+    const auto check = [&](const std::string& name, const auto& priced, bool pricesBermudan)
+    {
+        BOOST_TEST_CONTEXT(name)
+        {
+            const Real expected = priced(european);
+            BOOST_CHECK_GT(expected, 0.0);
+            if (pricesBermudan)
+                BOOST_CHECK_GT(priced(bermudan), 1.01 * expected);
+            else
+                BOOST_CHECK_EXCEPTION(priced(bermudan), Error, ExpectedErrorMessage("not a European option"));
+            BOOST_CHECK_EXCEPTION(
+                priced(american), Error,
+                ExpectedErrorMessage(pricesBermudan ? "American exercise isn't supported" : "not a European option"));
+        }
+    };
+
+    check(
+        "Gaussian1dSwaptionEngine", [&](const ext::shared_ptr<Exercise>& exercise)
+        { return value(Swaption(swap, exercise), ext::make_shared<Gaussian1dSwaptionEngine>(gsr)); }, true);
+    check(
+        "Gaussian1dNonstandardSwaptionEngine",
+        [&](const ext::shared_ptr<Exercise>& exercise)
+        {
+            return value(NonstandardSwaption(Swaption(swap, exercise)),
+                         ext::make_shared<Gaussian1dNonstandardSwaptionEngine>(gsr));
+        },
+        true);
+    check(
+        "Gaussian1dFloatFloatSwaptionEngine",
+        [&](const ext::shared_ptr<Exercise>& exercise)
+        {
+            return value(FloatFloatSwaption(floatFloatSwap, exercise),
+                         ext::make_shared<Gaussian1dFloatFloatSwaptionEngine>(gsr));
+        },
+        true);
+    check(
+        "G2SwaptionEngine", [&](const ext::shared_ptr<Exercise>& exercise)
+        { return value(Swaption(swap, exercise), ext::make_shared<G2SwaptionEngine>(g2, 6.0, 32)); }, false);
+    check(
+        "LfmSwaptionEngine", [&](const ext::shared_ptr<Exercise>& exercise)
+        { return value(Swaption(swap, exercise), ext::make_shared<LfmSwaptionEngine>(marketModel, curve)); }, false);
 }
 
 BOOST_AUTO_TEST_CASE(testMakeSwaptionWithExerciseCalendar)

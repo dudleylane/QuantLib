@@ -32,7 +32,10 @@ namespace QuantLib
 {
 
     //! %Libor forward model swaption engine based on Black formula
-    /*! \ingroup swaptionengines */
+    /*! \ingroup swaptionengines
+
+        \warning Only European swaptions are supported
+    */
     class LfmSwaptionEngine : public GenericModelEngine<LiborForwardModel, Swaption::arguments, Swaption::results>
     {
       public:

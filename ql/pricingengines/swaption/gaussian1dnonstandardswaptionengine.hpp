@@ -49,6 +49,8 @@ namespace QuantLib
 
        \warning Cash settled swaptions are not supported
 
+       \warning American swaptions are not supported
+
     */
 
     class Gaussian1dNonstandardSwaptionEngine
