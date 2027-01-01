@@ -1968,6 +1968,18 @@ nothing ordered the three stores that published the cache.
   - `testSharedTablesFromSeveralThreads` starts threads, so CI's `tsan`
     job runs eight cases now.
 
+- Upstream's Windows and macOS build files are gone (2027-01-01,
+  [PR #975](https://github.com/dudleylane/QuantLib/pull/975),
+  `e82ecae26`; [#80](https://github.com/dudleylane/QuantLib/issues/80)).
+  They were `QuantLib.sln`, `QuantLib.props`, `QuantLib.natvis`, every
+  `*.vcxproj` with its filters, `.ci/`, `.appveyor.yml`,
+  `.msvc-analysis.ruleset` and a batch file in `test-suite/bin/`, 61
+  files, and the `windows-*` and `apple-arm64-*` configure presets.
+  RHEL/CentOS 10 is the only supported platform, nothing here read the
+  files but `make dist`, and they had drifted from the tree. The branches
+  for other compilers in upstream's sources and CMake files are left as
+  they are.
+
 ## Sibling repositories
 
 - **dudleylane/QuantLib-SWIG — deleted 2026-08-15.** It was a real GitHub
