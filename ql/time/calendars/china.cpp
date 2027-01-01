@@ -87,8 +87,8 @@ namespace QuantLib
             (y == 2025 && ((d >= 28 && d <= 31 && m == January) || (d >= 3 && d <= 4 && m == February))) ||
             (y == 2026 && ((d >= 16 && d <= 20) || d == 23) && m == February) ||
             (y == 2027 && d >= 5 && d <= 12 && m == February)
-            // Ching Ming Festival
-            || (y <= 2008 && d == 4 && m == April) || (y == 2009 && d == 6 && m == April) ||
+            // Ching Ming Festival (a holiday since 2008, as the next two)
+            || (y == 2008 && d == 4 && m == April) || (y == 2009 && d == 6 && m == April) ||
             (y == 2010 && d == 5 && m == April) || (y == 2011 && d >= 3 && d <= 5 && m == April) ||
             (y == 2012 && d >= 2 && d <= 4 && m == April) || (y == 2013 && d >= 4 && d <= 5 && m == April) ||
             (y == 2014 && d == 7 && m == April) || (y == 2015 && d >= 5 && d <= 6 && m == April) ||
@@ -114,7 +114,7 @@ namespace QuantLib
             (y == 2026 && (d == 1 || d == 4 || d == 5) && m == May) ||
             (y == 2027 && d >= 3 && d <= 5 && m == May)
             // Tuen Ng Festival
-            || (y <= 2008 && d == 9 && m == June) || (y == 2009 && (d == 28 || d == 29) && m == May) ||
+            || (y == 2008 && d == 9 && m == June) || (y == 2009 && (d == 28 || d == 29) && m == May) ||
             (y == 2010 && d >= 14 && d <= 16 && m == June) || (y == 2011 && d >= 4 && d <= 6 && m == June) ||
             (y == 2012 && d >= 22 && d <= 24 && m == June) || (y == 2013 && d >= 10 && d <= 12 && m == June) ||
             (y == 2014 && d == 2 && m == June) || (y == 2015 && d == 22 && m == June) ||
@@ -126,7 +126,7 @@ namespace QuantLib
             (y == 2026 && d == 19 && m == June) ||
             (y == 2027 && d == 9 && m == June)
             // Mid-Autumn Festival
-            || (y <= 2008 && d == 15 && m == September) || (y == 2010 && d >= 22 && d <= 24 && m == September) ||
+            || (y == 2008 && d == 15 && m == September) || (y == 2010 && d >= 22 && d <= 24 && m == September) ||
             (y == 2011 && d >= 10 && d <= 12 && m == September) || (y == 2012 && d == 30 && m == September) ||
             (y == 2013 && d >= 19 && d <= 20 && m == September) || (y == 2014 && d == 8 && m == September) ||
             (y == 2015 && d == 27 && m == September) || (y == 2016 && d >= 15 && d <= 16 && m == September) ||

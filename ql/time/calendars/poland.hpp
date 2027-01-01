@@ -48,6 +48,14 @@ namespace QuantLib
         <li>2nd Day of Christmas, December 26th</li>
         </ul>
 
+        The Warsaw stock exchange has these besides:
+        <ul>
+        <li>Good Friday</li>
+        <li>Christmas Eve, December 24th</li>
+        <li>New Year's Eve, December 31st (but from 2001 to 2004 and from 2008 to 2010, when it traded)</li>
+        <li>April 8th, 2005, May 2nd, 2008, January 2nd, 2009, January 2nd, 2018 and November 12th, 2018</li>
+        </ul>
+
         \ingroup calendars
     */
     class Poland : public Calendar

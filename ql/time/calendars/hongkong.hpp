@@ -56,6 +56,7 @@ namespace QuantLib
         <li>Tuen NG Festival</li>
         <li>Mid-autumn Festival</li>
         <li>Chung Yeung Festival</li>
+        <li>Days without trade for typhoons and rainstorms (from 2008 to 2024)</li>
         </ul>
 
         Data from <http://www.hkex.com.hk> and <https://www.gov.hk/en/about/abouthk/holiday/>

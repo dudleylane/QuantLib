@@ -52,6 +52,8 @@ namespace QuantLib
         Sunday up to 2010, April 26th, 2011, April 27th, 2026, April 26th, 2027 and, for the APEC meeting in
         Sydney, September 7th, 2007.
 
+        The exchange's calendar has neither the Bank Holiday nor Labour Day; its others are April 26th, 2010 and 2011.
+
         \ingroup calendars
     */
     class Australia : public Calendar

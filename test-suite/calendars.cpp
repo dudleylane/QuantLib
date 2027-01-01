@@ -64,6 +64,7 @@
 #include <algorithm>
 #include <fstream>
 #include <map>
+#include <tuple>
 
 using namespace QuantLib;
 using namespace boost::unit_test_framework;
@@ -4040,26 +4041,28 @@ BOOST_AUTO_TEST_CASE(testHongKongExchangeFrom2007To2027)
 {
     BOOST_TEST_MESSAGE("Testing the Hong Kong exchange's holidays from 2007 to 2027...");
 
-    // the government's lists of general holidays, on which the exchange doesn't trade
+    // the government's lists of general holidays, on which the exchange doesn't trade, and the days on which it didn't
+    // for a typhoon or a rainstorm: 806 and 822 of 2008, 929 of 2011, 814 of 2013, 802 and 1021 of 2016, 823 of 2017,
+    // 1013 of 2020 and 2021, 717, 901 and 908 of 2023 and 906 of 2024
     const std::map<Year, std::vector<Integer>> listed = {
         {2007, {101, 219, 220, 405, 406, 409, 501, 524, 619, 702, 926, 1001, 1019, 1225, 1226}},
-        {2008, {101, 207, 208, 321, 324, 404, 501, 512, 609, 701, 915, 1001, 1007, 1225, 1226}},
+        {2008, {101, 207, 208, 321, 324, 404, 501, 512, 609, 701, 806, 822, 915, 1001, 1007, 1225, 1226}},
         {2009, {101, 126, 127, 128, 410, 413, 501, 528, 701, 1001, 1026, 1225}},
         {2010, {101, 215, 216, 402, 405, 406, 521, 616, 701, 923, 1001, 1227}},
-        {2011, {203, 204, 405, 422, 425, 502, 510, 606, 701, 913, 1005, 1226, 1227}},
+        {2011, {203, 204, 405, 422, 425, 502, 510, 606, 701, 913, 929, 1005, 1226, 1227}},
         {2012, {102, 123, 124, 125, 404, 406, 409, 501, 702, 1001, 1002, 1023, 1225, 1226}},
-        {2013, {101, 211, 212, 213, 329, 401, 404, 501, 517, 612, 701, 920, 1001, 1014, 1225, 1226}},
+        {2013, {101, 211, 212, 213, 329, 401, 404, 501, 517, 612, 701, 814, 920, 1001, 1014, 1225, 1226}},
         {2014, {101, 131, 203, 418, 421, 501, 506, 602, 701, 909, 1001, 1002, 1225, 1226}},
         {2015, {101, 219, 220, 403, 406, 407, 501, 525, 701, 903, 928, 1001, 1021, 1225}},
-        {2016, {101, 208, 209, 210, 325, 328, 404, 502, 609, 701, 916, 1010, 1226, 1227}},
-        {2017, {102, 130, 131, 404, 414, 417, 501, 503, 530, 1002, 1005, 1225, 1226}},
+        {2016, {101, 208, 209, 210, 325, 328, 404, 502, 609, 701, 802, 916, 1010, 1021, 1226, 1227}},
+        {2017, {102, 130, 131, 404, 414, 417, 501, 503, 530, 823, 1002, 1005, 1225, 1226}},
         {2018, {101, 216, 219, 330, 402, 405, 501, 522, 618, 702, 925, 1001, 1017, 1225, 1226}},
         {2019, {101, 205, 206, 207, 405, 419, 422, 501, 513, 607, 701, 1001, 1007, 1225, 1226}},
-        {2020, {101, 127, 128, 410, 413, 430, 501, 625, 701, 1001, 1002, 1026, 1225}},
-        {2021, {101, 212, 215, 402, 405, 406, 519, 614, 701, 922, 1001, 1014, 1227}},
+        {2020, {101, 127, 128, 410, 413, 430, 501, 625, 701, 1001, 1002, 1013, 1026, 1225}},
+        {2021, {101, 212, 215, 402, 405, 406, 519, 614, 701, 922, 1001, 1013, 1014, 1227}},
         {2022, {201, 202, 203, 405, 415, 418, 502, 509, 603, 701, 912, 1004, 1226, 1227}},
-        {2023, {102, 123, 124, 125, 405, 407, 410, 501, 526, 622, 1002, 1023, 1225, 1226}},
-        {2024, {101, 212, 213, 329, 401, 404, 501, 515, 610, 701, 918, 1001, 1011, 1225, 1226}},
+        {2023, {102, 123, 124, 125, 405, 407, 410, 501, 526, 622, 717, 901, 908, 1002, 1023, 1225, 1226}},
+        {2024, {101, 212, 213, 329, 401, 404, 501, 515, 610, 701, 906, 918, 1001, 1011, 1225, 1226}},
         {2025, {101, 129, 130, 131, 404, 418, 421, 501, 505, 701, 1001, 1007, 1029, 1225, 1226}},
         {2026, {101, 217, 218, 219, 403, 406, 407, 501, 525, 619, 701, 1001, 1019, 1225}},
         {2027, {101, 208, 209, 326, 329, 405, 513, 609, 701, 916, 1001, 1008, 1227}}};
@@ -4257,7 +4260,7 @@ BOOST_AUTO_TEST_CASE(testTaiwanExchangeIn2025And2026)
     BOOST_TEST_MESSAGE("Testing the Taiwan Stock Exchange's holidays of 2025 and 2026...");
 
     // from TWSE's holiday schedule, with the two days before each Lunar New Year when it settles but doesn't trade
-    const std::vector<Date> expected = {
+    std::vector<Date> expected = {
         {1, January, 2025},   {23, January, 2025},  {24, January, 2025},  {27, January, 2025},   {28, January, 2025},
         {29, January, 2025},  {30, January, 2025},  {31, January, 2025},  {28, February, 2025},  {3, April, 2025},
         {4, April, 2025},     {1, May, 2025},       {30, May, 2025},      {29, September, 2025}, {6, October, 2025},
@@ -4268,6 +4271,8 @@ BOOST_AUTO_TEST_CASE(testTaiwanExchangeIn2025And2026)
         {6, April, 2026},     {1, May, 2026},       {19, June, 2026},     {25, September, 2026}, {28, September, 2026},
         {9, October, 2026},   {26, October, 2026},  {25, December, 2026},
     };
+    expected.emplace_back(10, July, 2026); // closed for typhoons
+    expected.emplace_back(23, October, 2026);
     const Calendar c = Taiwan();
     checkHolidays(c.holidayList(Date(1, January, 2025), Date(31, December, 2026)), expected);
 }
@@ -5334,6 +5339,177 @@ BOOST_AUTO_TEST_CASE(testPolandOnChristmasEve)
     // Warsaw's exchange was closed on it before
     BOOST_CHECK(exchange.isHoliday(Date(24, December, 2024)));
     BOOST_CHECK(exchange.isHoliday(Date(24, December, 2026)));
+}
+
+BOOST_AUTO_TEST_CASE(testWarsawExchangeAgainstItsSessions)
+{
+    BOOST_TEST_MESSAGE("Testing the Warsaw exchange's holidays against its sessions...");
+
+    const Calendar exchange = Poland(Poland::WSE), settlement = Poland(Poland::Settlement);
+
+    // the numbers of sessions the exchange gives, from the first date to the second
+    const std::vector<std::tuple<Date, Date, Integer>> sessions = {
+        {Date(1, January, 2001), Date(31, December, 2001), 250},
+        {Date(1, January, 2005), Date(31, December, 2005), 251},
+        {Date(1, January, 2006), Date(31, December, 2006), 251},
+        {Date(1, March, 2007), Date(29, February, 2008), 250},
+        {Date(1, January, 2008), Date(31, December, 2008), 251},
+        {Date(1, January, 2009), Date(31, December, 2009), 252},
+        {Date(1, February, 2012), Date(31, January, 2013), 250},
+        {Date(1, January, 2014), Date(31, December, 2014), 249},
+    };
+    for (const auto& [from, to, n] : sessions)
+        BOOST_CHECK_MESSAGE(exchange.businessDaysBetween(from, to, true, true) == n,
+                            "from " << from << " to " << to << " the calendar has "
+                                    << exchange.businessDaysBetween(from, to, true, true)
+                                    << " business days, and the exchange had " << n << " sessions");
+
+    // the weekdays on which it closed and the settlement calendar doesn't, which has Christmas Eve since 2025
+    const std::map<Year, std::vector<Integer>> closed = {
+        {2001, {413, 1224}},
+        {2002, {329, 1224}},
+        {2003, {418, 1224}},
+        {2004, {409, 1224}},
+        {2005, {325, 408}},
+        {2006, {414}},
+        {2007, {406, 1224, 1231}},
+        {2008, {321, 502, 1224}},
+        {2009, {102, 410, 1224}},
+        {2010, {402, 1224}},
+        {2011, {422}},
+        {2012, {406, 1224, 1231}},
+        {2013, {329, 1224, 1231}},
+        {2014, {418, 1224, 1231}},
+        {2015, {403, 1224, 1231}},
+        {2016, {325}},
+        {2017, {414}},
+        {2018, {102, 330, 1112, 1224, 1231}},
+        {2019, {419, 1224, 1231}},
+        {2020, {410, 1224, 1231}},
+        {2021, {402, 1224, 1231}},
+        {2022, {415}},
+        {2023, {407}},
+        {2024, {329, 1224, 1231}},
+        {2025, {418, 1231}},
+        {2026, {403, 1231}},
+        {2027, {326, 1231}},
+    };
+    for (const auto& [y, days] : closed)
+    {
+        std::vector<Date> besides;
+        for (const Date& d : exchange.holidayList(Date(1, January, y), Date(31, December, y)))
+            if (settlement.isBusinessDay(d))
+                besides.push_back(d);
+        checkHolidays(besides, datesOf(y, days));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testTaiwanExchangeFrom2002To2024)
+{
+    BOOST_TEST_MESSAGE("Testing the Taiwan Stock Exchange's holidays against its sessions from 2002 to 2024...");
+
+    const Calendar c = Taiwan();
+
+    // the weekdays without a session in the exchange's monthly record of its index
+    checkYears(
+        c,
+        {{2002, {101, 207, 208, 211, 212, 213, 214, 215, 228, 405, 501, 906, 1010}},
+         {2003, {101, 129, 130, 131, 203, 204, 205, 228, 501, 604, 911, 1010}},
+         {2004, {101, 119, 120, 121, 122, 123, 126, 622, 824, 825, 928, 1025}},
+         {2005, {204, 207, 208, 209, 210, 211, 228, 405, 502, 718, 805, 901, 1010}},
+         {2006, {126, 127, 130, 131, 201, 202, 228, 405, 501, 531, 1006, 1009, 1010}},
+         {2007, {101, 215, 216, 219, 220, 221, 222, 223, 228, 405, 406, 501, 618, 619, 918, 924, 925, 1010}},
+         {2008, {101, 204, 205, 206, 207, 208, 211, 228, 404, 501, 728, 929, 1010}},
+         {2009, {101, 102, 122, 123, 126, 127, 128, 129, 130, 501, 528, 529, 807}},
+         {2010, {101, 211, 212, 215, 216, 217, 218, 219, 405, 616, 922}},
+         {2011, {131, 201, 202, 203, 204, 207, 228, 404, 405, 502, 606, 912, 1010}},
+         {2012, {119, 120, 123, 124, 125, 126, 127, 227, 228, 404, 501, 802, 1010, 1231}},
+         {2013, {101, 207, 208, 211, 212, 213, 214, 215, 228, 404, 405, 501, 612, 821, 919, 920, 1010}},
+         {2014, {101, 128, 129, 130, 131, 203, 204, 228, 404, 501, 602, 723, 908, 1010}},
+         {2015, {101, 102, 216, 217, 218, 219, 220, 223, 227, 403, 406, 501, 619, 710, 928, 929, 1009}},
+         {2016, {101, 204, 205, 208, 209, 210, 211, 212, 229, 404, 405, 502, 609, 610, 708, 915, 916, 927, 928, 1010}},
+         {2017, {102, 125, 126, 127, 130, 131, 201, 227, 228, 403, 404, 501, 529, 530, 1004, 1009, 1010}},
+         {2018, {101, 213, 214, 215, 216, 219, 220, 228, 404, 405, 406, 501, 618, 924, 1010, 1231}},
+         {2019, {101, 131, 201, 204, 205, 206, 207, 208, 228, 301, 404, 405, 501, 607, 809, 913, 930, 1010, 1011}},
+         {2020, {101, 121, 122, 123, 124, 127, 128, 129, 228, 402, 403, 501, 625, 626, 1001, 1002, 1009}},
+         {2021, {101, 208, 209, 210, 211, 212, 215, 216, 301, 402, 405, 430, 614, 920, 921, 1011, 1231}},
+         {2022, {127, 128, 131, 201, 202, 203, 204, 228, 404, 405, 502, 603, 909, 1010}},
+         {2023,
+          {102, 118, 119, 120, 123, 124, 125, 126, 127, 227, 228, 403, 404, 405, 501, 622, 623, 803, 929, 1009, 1010}},
+         {2024,
+          {101, 206, 207, 208, 209, 212, 213, 214, 228, 404, 405, 501, 610, 724, 725, 917, 1002, 1003, 1010, 1031}}});
+
+    // the Saturdays with one, up to 2026
+    const std::vector<Date> expected = {
+        {14, October, 2006},   {3, March, 2007},      {14, April, 2007},    {23, June, 2007},
+        {29, September, 2007}, {10, January, 2009},   {17, January, 2009},  {6, June, 2009},
+        {6, February, 2010},   {4, February, 2012},   {3, March, 2012},     {22, December, 2012},
+        {23, February, 2013},  {14, September, 2013}, {27, December, 2014}, {30, January, 2016},
+        {4, June, 2016},       {10, September, 2016}, {18, February, 2017}, {3, June, 2017},
+        {30, September, 2017}, {31, March, 2018},     {22, December, 2018},
+    };
+    std::vector<Date> saturdays;
+    for (Date d(5, January, 2002); d <= Date(31, December, 2026); d += 7)
+        if (c.isBusinessDay(d))
+            saturdays.push_back(d);
+    BOOST_CHECK_EQUAL_COLLECTIONS(saturdays.begin(), saturdays.end(), expected.begin(), expected.end());
+}
+
+BOOST_AUTO_TEST_CASE(testChinaFestivalsSince2008)
+{
+    BOOST_TEST_MESSAGE("Testing that three of China's festivals are holidays since 2008...");
+
+    for (China::Market market : {China::SSE, China::IB})
+    {
+        const Calendar c = China(market);
+
+        // Ching Ming, Tuen Ng and Mid-Autumn
+        for (const Date& d : {Date(4, April, 2008), Date(9, June, 2008), Date(15, September, 2008)})
+            BOOST_CHECK_MESSAGE(c.isHoliday(d), c << ": " << d << " should be a holiday");
+
+        // those days of the years before, on which Shanghai's exchange traded
+        for (const Date& d : {Date(9, June, 2004), Date(15, September, 2004), Date(4, April, 2005), Date(9, June, 2005),
+                              Date(15, September, 2005), Date(4, April, 2006), Date(9, June, 2006),
+                              Date(15, September, 2006), Date(4, April, 2007)})
+            BOOST_CHECK_MESSAGE(c.isBusinessDay(d), c << ": " << d << " should be a business day");
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAustraliaExchangeAfterAnzacDay)
+{
+    BOOST_TEST_MESSAGE("Testing the Australian exchange on the days after Anzac Day...");
+
+    const Calendar c = Australia(Australia::ASX);
+
+    // a Monday after an Anzac Day on a Sunday, and Easter Tuesday, as Anzac Day was Easter Monday
+    for (const Date& d : {Date(26, April, 2010), Date(26, April, 2011)})
+        BOOST_CHECK_MESSAGE(c.isHoliday(d), d << " should be a holiday");
+
+    // it traded on the Mondays after its other Anzac Days at a weekend
+    for (const Date& d : {Date(26, April, 2004), Date(27, April, 2009), Date(27, April, 2015), Date(27, April, 2020),
+                          Date(26, April, 2021), Date(27, April, 2026)})
+        BOOST_CHECK_MESSAGE(c.isBusinessDay(d), d << " should be a business day");
+
+    // the numbers of trading days in the exchange's report of April 2011
+    BOOST_CHECK_EQUAL(c.businessDaysBetween(Date(1, April, 2010), Date(30, April, 2010), true, true), 19);
+    BOOST_CHECK_EQUAL(c.businessDaysBetween(Date(1, April, 2011), Date(30, April, 2011), true, true), 18);
+}
+
+BOOST_AUTO_TEST_CASE(testThailandExchangeFrom2002To2004)
+{
+    BOOST_TEST_MESSAGE("Testing the Thai exchange's holidays from 2002 to 2004...");
+
+    const Calendar c = Thailand();
+
+    // New Year's Eve of 2003 was a business day, and the holiday January 2nd
+    checkYears(c, {{2002, {101, 226, 408, 415, 416, 501, 506, 527, 701, 725, 812, 1023, 1205, 1210, 1230, 1231}},
+                   {2003, {101, 217, 407, 414, 415, 501, 505, 515, 701, 714, 812, 1023, 1205, 1210}},
+                   {2004, {101, 102, 305, 406, 413, 414, 415, 503, 505, 602, 701, 802, 812, 1025, 1206, 1210, 1231}}});
+
+    // the day after the coup of 2006, two days given for New Year's Eves on a Sunday, and a special holiday
+    for (const Date& d :
+         {Date(20, September, 2006), Date(2, January, 2007), Date(2, January, 2018), Date(3, January, 2017)})
+        BOOST_CHECK_MESSAGE(c.isHoliday(d), d << " should be a holiday");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -35,7 +35,7 @@ namespace QuantLib
     /*! Holidays for the Taiwan stock exchange
         (data from <https://www.twse.com.tw/en/trading/holiday.html>):
         <ul>
-        <li>Saturdays</li>
+        <li>Saturdays (but 23 from 2006 to 2018, on which the exchange traded)</li>
         <li>Sundays</li>
         <li>New Year's Day, January 1st (possibly moved to Friday or Monday since 2015)</li>
         <li>Peace Memorial Day, February 28 (possibly moved to Friday or Monday since 2015)</li>
@@ -49,10 +49,11 @@ namespace QuantLib
         Other holidays for which no rule is given
         (data available for 2002-2027 only:)
         <ul>
-        <li>Chinese Lunar New Year</li>
+        <li>Chinese Lunar New Year, with the two days before it on which the exchange settles and doesn't trade</li>
         <li>Tomb Sweeping Day</li>
         <li>Dragon Boat Festival</li>
         <li>Moon Festival</li>
+        <li>Days without trade for typhoons (until 2026)</li>
         </ul>
 
         \ingroup calendars

@@ -45,9 +45,9 @@ namespace QuantLib
         2004-2027 only):
         <ul>
         <li>Chinese New Year</li>
-        <li>Ching Ming Festival</li>
-        <li>Tuen Ng Festival</li>
-        <li>Mid-Autumn Festival</li>
+        <li>Ching Ming Festival (since 2008)</li>
+        <li>Tuen Ng Festival (since 2008)</li>
+        <li>Mid-Autumn Festival (since 2008)</li>
         <li>70th anniversary of the victory of anti-Japaneses war</li>
         </ul>
 

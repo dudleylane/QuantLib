@@ -82,10 +82,22 @@ namespace QuantLib
     {
         // Additional holidays for Warsaw Stock Exchange
         // see https://www.gpw.pl/session-details
-        Day d = date.dayOfMonth();
+        Day d = date.dayOfMonth(), dd = date.dayOfYear();
         Month m = date.month();
+        Year y = date.year();
 
-        if ((d == 24 && m == December) || (d == 31 && m == December))
+        if ( // Good Friday
+            (dd == easterMonday(y) - 3)
+            // Christmas Eve
+            || (d == 24 && m == December)
+            // New Year's Eve, but for the years in which the exchange traded on it
+            || (d == 31 && m == December && !(y >= 2001 && y <= 2004) && !(y >= 2008 && y <= 2010))
+            // the funeral of Pope John Paul II
+            || (d == 8 && m == April && y == 2005)
+            // days without a session after a public holiday
+            || (d == 2 && ((m == May && y == 2008) || (m == January && (y == 2009 || y == 2018))))
+            // the centenary of independence, a public holiday on which the payment systems ran
+            || (d == 12 && m == November && y == 2018))
             return false; // NOLINT(readability-simplify-boolean-expr)
 
         return SettlementImpl::isBusinessDay(date);

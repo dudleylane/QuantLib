@@ -148,7 +148,9 @@ namespace QuantLib
                 // Mid-autumn festival
                 || (d == 15 && m == September)
                 // Chung Yeung festival
-                || (d == 7 && m == October))
+                || (d == 7 && m == October)
+                // no trade, for typhoons
+                || ((d == 6 || d == 22) && m == August))
                 return false;
         }
 
@@ -197,7 +199,9 @@ namespace QuantLib
                 // Mid-autumn festival
                 || (d == 13 && m == September)
                 // Chung Yeung festival
-                || (d == 5 && m == October))
+                || (d == 5 && m == October)
+                // no trade, for a typhoon
+                || (d == 29 && m == September))
                 return false;
         }
 
@@ -227,7 +231,9 @@ namespace QuantLib
                 // Mid-autumn festival
                 || (d == 20 && m == September)
                 // Chung Yeung festival
-                || (d == 14 && m == October))
+                || (d == 14 && m == October)
+                // no trade, for a typhoon
+                || (d == 14 && m == August))
                 return false;
         }
 
@@ -277,7 +283,9 @@ namespace QuantLib
                 // Mid-autumn festival
                 || (d == 16 && m == September)
                 // Chung Yeung festival
-                || (d == 10 && m == October))
+                || (d == 10 && m == October)
+                // no trade, for typhoons
+                || ((d == 2 && m == August) || (d == 21 && m == October)))
                 return false;
         }
 
@@ -292,7 +300,9 @@ namespace QuantLib
                 // Tuen Ng festival
                 || (d == 30 && m == May)
                 // Mid-autumn festival
-                || (d == 5 && m == October))
+                || (d == 5 && m == October)
+                // no trade, for a typhoon
+                || (d == 23 && m == August))
                 return false;
         }
 
@@ -341,7 +351,9 @@ namespace QuantLib
                 // Mid-autumn festival
                 || (d == 2 && m == October)
                 // Chung Yeung festival
-                || (d == 26 && m == October))
+                || (d == 26 && m == October)
+                // no trade, for a typhoon
+                || (d == 13 && m == October))
                 return false;
         }
 
@@ -360,7 +372,9 @@ namespace QuantLib
                 // Mid-autumn festival
                 || (d == 22 && m == September)
                 // Chung Yeung festival
-                || (d == 14 && m == October))
+                || (d == 14 && m == October)
+                // no trade, for a typhoon
+                || (d == 13 && m == October))
                 return false;
         }
 
@@ -396,7 +410,9 @@ namespace QuantLib
                 // Tuen Ng festival
                 || (d == 22 && m == June)
                 // Chung Yeung festival
-                || (d == 23 && m == October))
+                || (d == 23 && m == October)
+                // no trade, for typhoons and a rainstorm
+                || ((d == 17 && m == July) || ((d == 1 || d == 8) && m == September)))
                 return false;
         }
 
@@ -415,7 +431,9 @@ namespace QuantLib
                 // Mid-autumn festival
                 || (d == 18 && m == September)
                 // Chung Yeung festival
-                || (d == 11 && m == October))
+                || (d == 11 && m == October)
+                // no trade, for a typhoon
+                || (d == 6 && m == September))
                 return false;
         }
 

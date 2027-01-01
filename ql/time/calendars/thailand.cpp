@@ -67,7 +67,8 @@ namespace QuantLib
             // Constitution Day
             || ((d == 10 || ((d == 11 || d == 12) && w == Monday)) && m == December)
             // New Year’s Eve
-            || ((d == 31 && m == December) || (d == 2 && w == Monday && m == January && y != 2024)) // Moved 2024
+            || ((d == 31 && m == December && y != 2003) ||            // Moved 2003, see below
+                (d == 2 && w == Monday && m == January && y != 2024)) // Moved 2024
         )
             return false;
 
@@ -87,7 +88,31 @@ namespace QuantLib
                             ))
             return false;
 
-        // 2002, 2003 and 2004 are missing
+        if ((y == 2002) && ((d == 26 && m == February)    // Makha Bucha Day
+                            || (d == 6 && m == May)       // Coronation Day (Substitution Day for Sunday 5 May)
+                            || (d == 27 && m == May)      // Wisakha Bucha Day (Substitution Day for Sunday 26 May)
+                            || (d == 1 && m == July)      // Mid Year Closing Day
+                            || (d == 25 && m == July)     // Buddhist Lent Day
+                            || (d == 30 && m == December) // Special Holiday
+                            ))
+            return false;
+
+        if ((y == 2003) && ((d == 17 && m == February) // Makha Bucha Day (Substitution Day for Sunday 16 February)
+                            || (d == 5 && m == May)    // Coronation Day
+                            || (d == 15 && m == May)   // Wisakha Bucha Day
+                            || (d == 1 && m == July)   // Mid Year Closing Day
+                            || (d == 14 && m == July)  // Buddhist Lent Day
+                            ))
+            return false;
+
+        if ((y == 2004) && ((d == 2 && m == January)   // New Year's Eve, moved from Wednesday 31 December 2003
+                            || (d == 5 && m == March)  // Makha Bucha Day
+                            || (d == 5 && m == May)    // Coronation Day
+                            || (d == 2 && m == June)   // Wisakha Bucha Day
+                            || (d == 1 && m == July)   // Mid Year Closing Day
+                            || (d == 2 && m == August) // Buddhist Lent Day (Substitution Day for Sunday 1 August)
+                            ))
+            return false;
 
         if ((y == 2005) && ((d == 23 && m == February)   // Makha Bucha Day
                             || (d == 5 && m == May)      // Coronation Day
@@ -98,24 +123,26 @@ namespace QuantLib
                             ))
             return false;
 
-        if ((y == 2006) && ((d == 13 && m == February)   // Makha Bucha Day
-                            || (d == 19 && m == April)   // Special Holiday
-                            || (d == 5 && m == May)      // Coronation Day
-                            || (d == 12 && m == May)     // Wisakha Bucha Day
-                            || (d == 12 && m == June)    // Special Holidays (Due to the auspicious occasion of the
-                                                         // celebration of 60th Anniversary of His Majesty's Accession
-                                                         // to the throne. For Bangkok, Samut Prakan, Nonthaburi,
-                                                         // Pathumthani and Nakhon Pathom province)
-                            || (d == 13 && m == June)    // Special Holidays (as above)
-                            || (d == 11 && m == July)    // Buddhist Lent Day
-                            || (d == 23 && m == October) // Chulalongkorn Day
+        if ((y == 2006) && ((d == 13 && m == February)     // Makha Bucha Day
+                            || (d == 19 && m == April)     // Special Holiday
+                            || (d == 5 && m == May)        // Coronation Day
+                            || (d == 12 && m == May)       // Wisakha Bucha Day
+                            || (d == 12 && m == June)      // Special Holidays (Due to the auspicious occasion of the
+                                                           // celebration of 60th Anniversary of His Majesty's Accession
+                                                           // to the throne. For Bangkok, Samut Prakan, Nonthaburi,
+                                                           // Pathumthani and Nakhon Pathom province)
+                            || (d == 13 && m == June)      // Special Holidays (as above)
+                            || (d == 11 && m == July)      // Buddhist Lent Day
+                            || (d == 20 && m == September) // closed on the day after the coup
+                            || (d == 23 && m == October)   // Chulalongkorn Day
                             ))
             return false;
 
-        if ((y == 2007) && ((d == 5 && m == March)        // Makha Bucha Day (Substitution Day for Saturday 3 March)
-                            || (d == 7 && m == May)       // Coronation Day (Substitution Day for Saturday 5 May)
-                            || (d == 31 && m == May)      // Wisakha Bucha Day
-                            || (d == 30 && m == July)     // Asarnha Bucha Day (Substitution Day for Sunday 29 July)
+        if ((y == 2007) && ((d == 2 && m == January)  // New Year's Eve (Substitution Day for Sunday 31 December 2006)
+                            || (d == 5 && m == March) // Makha Bucha Day (Substitution Day for Saturday 3 March)
+                            || (d == 7 && m == May)   // Coronation Day (Substitution Day for Saturday 5 May)
+                            || (d == 31 && m == May)  // Wisakha Bucha Day
+                            || (d == 30 && m == July) // Asarnha Bucha Day (Substitution Day for Sunday 29 July)
                             || (d == 23 && m == October)  // Chulalongkorn Day
                             || (d == 24 && m == December) // Special Holiday
                             ))
@@ -215,17 +242,19 @@ namespace QuantLib
                             ))
             return false;
 
-        if ((y == 2017) && ((d == 13 && m == February)   // Makha Bucha Day
-                            || (d == 10 && m == May)     // Wisakha Bucha Day
-                            || (d == 10 && m == July)    // Asarnha Bucha Day
-                            || (d == 23 && m == October) // Chulalongkorn Day
-                            || (d == 26 && m == October) // Special Holiday
+        if ((y == 2017) && ((d == 3 && m == January)      // Special Holiday
+                            || (d == 13 && m == February) // Makha Bucha Day
+                            || (d == 10 && m == May)      // Wisakha Bucha Day
+                            || (d == 10 && m == July)     // Asarnha Bucha Day
+                            || (d == 23 && m == October)  // Chulalongkorn Day
+                            || (d == 26 && m == October)  // Special Holiday
                             ))
             return false;
 
-        if ((y == 2018) && ((d == 1 && m == March)       // Makha Bucha Day
-                            || (d == 29 && m == May)     // Wisakha Bucha Day
-                            || (d == 27 && m == July)    // Asarnha Bucha Day1
+        if ((y == 2018) && ((d == 2 && m == January)  // New Year's Eve (Substitution Day for Sunday 31 December 2017)
+                            || (d == 1 && m == March) // Makha Bucha Day
+                            || (d == 29 && m == May)  // Wisakha Bucha Day
+                            || (d == 27 && m == July) // Asarnha Bucha Day1
                             || (d == 23 && m == October) // Chulalongkorn Day
                             ))
             return false;
