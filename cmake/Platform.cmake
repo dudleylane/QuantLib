@@ -40,6 +40,6 @@ if (MSVC)
 
     add_compile_options(/wd4267 /wd4819 /wd26812 /w34127 /w34702 /w35262)
 
-    # Silence all C++17 deprecation warnings, same as in the vcxproj files
+    # Silence all C++17 deprecation warnings
     add_compile_definitions(_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS)
 endif()

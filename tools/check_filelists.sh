@@ -28,9 +28,6 @@ find test-suite -name '*.[hc]pp' \
 cd ../..
 rm -rf dist-check
 
-# MSVC vcxproj drift checks removed -- the fork supports RHEL/CentOS 10+
-# only (README.md, "Supported platform").
-
 # same with CMakelists
 
 # reference files above align only to autotools build system
