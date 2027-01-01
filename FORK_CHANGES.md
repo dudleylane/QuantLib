@@ -1905,6 +1905,17 @@ nothing ordered the three stores that published the cache.
   copied `Readme.txt` and `News.txt`, gone since 2018 and 2019, so it
   could make no package.
 
+- The version has one place, `ql/version.hpp` (2026-12-31,
+  [PR #937](https://github.com/dudleylane/QuantLib/pull/937),
+  `0c2dbfabb`; [#839](https://github.com/dudleylane/QuantLib/issues/839)).
+  It was eight values in three files, kept alike by hand. CMake and
+  `configure.ac` read it from the header now, also in a tree that was
+  built before. `tools/check_release.sh` builds the library with CMake,
+  configures it with autotools, and compares what each says of its
+  version, and the names the library gets, with a tag; the Release Tag
+  Check workflow runs it on every tag, and by hand. What both builds say
+  of the version is as before.
+
 ## Sibling repositories
 
 - **dudleylane/QuantLib-SWIG — deleted 2026-08-15.** It was a real GitHub
