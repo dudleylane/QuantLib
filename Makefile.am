@@ -22,6 +22,7 @@ EXTRA_DIST = \
 	FORK_CHANGES.md \
 	LICENSE \
 	LICENSE.TXT \
+	NEWS \
 	QuantLib.natvis \
 	QuantLib.props \
 	QuantLib.sln \

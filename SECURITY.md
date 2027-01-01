@@ -23,7 +23,7 @@ A useful report gives:
 
 - the class or function involved;
 - the configuration: the `QL_*` options, the compiler and the C++ standard;
-- the commit;
+- the release or the commit;
 - the smallest input that reproduces the problem.
 
 A numerical defect with no security impact, such as a wrong price or a failed calibration, is an ordinary
@@ -32,9 +32,9 @@ bug. Open it as an [issue](https://github.com/dudleylane/QuantLib/issues).
 ## What happens next
 
 The report becomes a draft security advisory that only you and the maintainers can see. The fix is worked
-out there, and the advisory is published together with the fix.
+out there, and the advisory is published with the release that has the fix.
 
 ## Supported versions
 
-Fixes go to `master`. This fork has no releases and no maintenance branches. If the problem is also present
+Fixes go to `master` and into the next release; there are no maintenance branches. If the problem is also present
 in upstream QuantLib ([lballabio/QuantLib](https://github.com/lballabio/QuantLib)), say so in the report.

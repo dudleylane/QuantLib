@@ -1,0 +1,304 @@
+1.0.0
+-----
+
+First tagged release of this fork of QuantLib. The soname, the name that programs load the library
+by, is libdudleylane-quantLib.so.1, the same from CMake and from autotools. The fork was taken from
+upstream's master at a commit of 2026-04-19, after upstream's 1.42.1, and nothing that upstream has
+merged since is in it, though many of the faults that upstream has corrected since are corrected
+here too, separately. This isn't a release of the QuantLib project. QL_FORK and QL_FORK_URL in
+ql/version.hpp tell a program which QuantLib it is built against, and QL_FORK_HEX_VERSION which
+release.
+
+The version numbers are the fork's own and don't compare with upstream's: this isn't its 1.0 of
+2010. The first number is the soname's. It goes up with each release for which programs have to be
+rebuilt, because the layout of a class in the headers changed; the other two count releases for
+which they don't. For this one every program has to be, whether it was built against upstream or
+against an earlier state of this repository.
+
+INCOMPATIBLE: the library as a whole, and each file that is new in the fork, is under the GNU
+Affero General Public License, version 3 or later, where upstream is under a BSD licence. Whoever
+distributes the library, or a program that contains it, does so under that licence. Its section 13
+asks whoever lets users work with a modified version over a network, and a program built on the
+library is one, to offer them its source. Upstream's files keep their BSD licence. The texts are in
+LICENSE and LICENSE.TXT, and README.md has a summary of both.
+
+INCOMPATIBLE: the library's file is libdudleylane-quantLib.so, where upstream's is libQuantLib.so,
+so that no program loads the one in place of the other, whose classes have other members.
+find_package(QuantLib), quantlib-config and quantlib.pc keep their names and give the new one. A
+program that links with -lQuantLib by hand has to link with -ldudleylane-quantLib. The headers and
+these files stand where upstream's do, so the two can't be installed in one place; nor can one
+program use both, or load a plugin built with the other, since their classes have the same names.
+
+INCOMPATIBLE: both build systems need C++23, Boost 1.83 and, where the compiler is GCC, GCC 15.2.1
+at least. Upstream accepts C++17 and Boost 1.58 and still builds with GCC 8.3. A program that
+includes the library's headers has to be compiled as C++20 or later, and the package files ask for
+C++23. RHEL and CentOS Stream 10 are the supported platform; the Windows and macOS build files are
+upstream's, and nothing here builds them. There are no language bindings for the fork.
+
+INCOMPATIBLE: the library needs nlohmann/json to be built, for JsonQuoteLoader. Where it isn't
+installed configure stops, and CMake fetches it from GitHub. With --disable-json-marketdata, or
+-DQL_ENABLE_JSON_MARKETDATA=OFF, it isn't needed, and that class's constructor throws, saying so.
+
+INCOMPATIBLE: fourteen headers moved out of ql/experimental/. Their classes keep their names, and
+<ql/quantlib.hpp> includes them as before; the all.hpp of the folder that they left doesn't.
+
+  credit/cdsoption.hpp                                  to ql/instruments/
+  credit/blackcdsoptionengine.hpp                       to ql/pricingengines/credit/
+  asian/analytic_discr_geom_av_price_heston.hpp         to ql/pricingengines/asian/
+  exoticoptions/{everest,himalaya,pagoda}option.hpp,
+  exoticoptions/mc{everest,himalaya,pagoda}engine.hpp   to ql/pricingengines/exotic/
+  volatility/noarbsabr.hpp, volatility/noarbsabr{interpolation,interpolatedsmilesection,
+  smilesection,swaptionvolatilitycube}.hpp              to ql/termstructures/volatility/
+
+INCOMPATIBLE with upstream's 1.42 and 1.42.1: what upstream had deprecated in 1.38 is gone, as it
+is from its own 1.43. That is twelve headers in ql/experimental/exoticoptions/ that only included
+others, whose classes are in ql/instruments/ and ql/pricingengines/; ql/indexes/ibor/tona.hpp, in
+whose place tonar.hpp is included; and the constructors of the year-on-year inflation indexes that
+take interpolated.
+
+INCOMPATIBLE with upstream's 1.43 and 1.44: what those releases added isn't here. Among it are the
+cross-currency swaps, stub Ibor coupons, the NIBOR and SHIR indexes, the L-BFGS-B and CMA-ES
+optimizers, the rough Heston model, two engines for spread options, and the calendars of Croatia,
+Malaysia, Malta, Montenegro, North Macedonia, the Philippines, Serbia, Slovenia and Uzbekistan.
+
+Installing over an earlier version leaves that version's headers and its libQuantLib files where
+they were. Remove both first. Otherwise a program that still includes a header from its old place
+compiles against the old class and runs with the new library, and one that still links with
+-lQuantLib compiles against the new headers and runs with the old library.
+
+INCOMPATIBLE: a program that asks for one of upstream's versions, with find_package(QuantLib 1.43),
+pkg-config 'quantlib >= 1.43' or AM_PATH_QUANTLIB([1.43]), doesn't find this library, which is
+1.0.0 to all three. Ask without a number, or for the fork's: find_package(QuantLib 1), which takes
+any release of the fork whose first number is 1, pkg-config 'quantlib >= 1.0', or
+AM_PATH_QUANTLIB([1.0]). Upstream's library meets these three too, and only the QL_FORK macros tell
+the two apart. QL_HEX_VERSION is still 0x01430000, the number of upstream's master on its way to
+1.43, which is itself 0x014300f0. So a program that tests for 0x01430000 or more takes this library
+for 1.43, though what upstream added to 1.43 after 2026-04-19 isn't here.
+
+INCOMPATIBLE: many prices change, because they were wrong. README.md has a table of the
+corrections, and FORK_CHANGES.md an entry for each with what it moves, by how much, and what it
+costs. A program that compares with stored results from upstream will see the largest changes in:
+
+- options whose curves and volatility start on different dates or count days differently, such as
+  a risk-free curve built from its spot date. Nearly every engine on a Black-Scholes process now
+  reads each curve on its own day counter, and the analytic engines and the trees time the option
+  from the earliest of the dates. Finite differences and Monte Carlo still time it from the
+  risk-free curve's date and leave out what the others ran before it, which with two days between
+  them is up to 0.03 on a spot of 100 (#568). Some analytic engines don't follow yet either (#543,
+  #566, #573).
+- Black's formula far from the forward and next to it, and the implied volatility solvers, which
+  gave a wrong answer, or none, for prices near their limits. On ordinary options its value moves
+  only by rounding; there it's BlackCalculator's volga that changes, by the square root of the time,
+  and a put's probabilities of ending in the money, which were the call's.
+- American options by the approximations of Barone-Adesi and Whaley, Ju, and Bjerksund and
+  Stensland, which threw, or priced below exercise, at low volatility and at negative rates.
+- barrier options by trees, at a European expiry and for American knock-outs, and by the
+  perturbative and partial-time engines; and soft barrier options.
+- Asian options by Levy's, Turnbull and Wakeman's and the geometric engines, where the averaging
+  has already begun, or begins after today.
+- compound, chooser, extensible and partial lookback options on rates or a volatility that change
+  with time; variance swaps on what pays dividends; and forward-start options in Heston's model.
+- the variance gamma and FFT engines, at short expiries and away from a spot of 100.
+- the Heston engine with exponential fitting, up to 5e-4 off on a spot of 100, and the Bates and
+  Heston-Hull-White engines as they are built by default, up to about 1 off, and more with large
+  jumps.
+- FX forwards: the fair forward rate, which was upside down (1.3601 for 1.3399 at a spot of 1.35),
+  as it is in upstream's 1.42, and the value of a forward that settles after today.
+- bonds: duration and convexity at a simple yield, basisPointValue, convertible bonds with dividends
+  and callable bonds.
+- baskets of credit names: what most of the loss models give a tranche, on any basket; and tranches
+  and nth-to-default swaps after a default, on curves that start on different dates, and by the
+  integral engines at any step.
+- overnight coupons with a spread compounded daily, with a lookback and an observation shift, with
+  telescopic value dates, with caps or floors on each day's rate, on a day counter other than their
+  index's, or starting or ending on a day without a fixing; and overnight index futures priced on
+  weekends and holidays.
+- bootstrapped curves, where something reads them while the evaluation date or a quote changes, or
+  where their own date is fixed and their instruments' dates move; and curves with dated spreads on
+  their forward rates, unless the first spread's date is the curve's reference date.
+- year-on-year inflation coupons with a cap or a floor, where several share a pricer or where their
+  market has moved; schedules with a given first or next-to-last date and the end-of-month
+  convention; and the dates of the Australian bank bill rate, Bbsw.
+- whatever is counted on the calendars of Argentina, Australia, Botswana, China, France, Hong Kong,
+  India, Indonesia, Israel, Italy, Japan, Poland, Romania, Saudi Arabia, Singapore, South Africa,
+  South Korea, Taiwan and Thailand, whose holidays or weekends were missing or wrong, and on the
+  United States' bond calendar on September 12th, 2001. The default Israel() now opens on Fridays,
+  and Israel(Israel::TASE) from January 2026 on, when its exchange moved to a week from Monday to
+  Friday. China, Hong Kong, India, Indonesia, Singapore, Taiwan and Thailand now have the holidays
+  of 2027.
+- cat bonds on a BetaRisk, which simulated too many catastrophes: on a risk with one event in two
+  years a five-year bond goes from 25.4 to 43.0.
+- simulations on ZigguratGaussianRng, which draws another sequence, and on a Sobol sequence at seed
+  0 above 32 dimensions, which now repeats; and some calibrations of a Garch11, which could start
+  from a number that nobody had set.
+
+Some classes now refuse what they returned a wrong number for: American options that pay at expiry,
+on trees, on finite differences and by the QD engines; overnight coupons on a pricer of the other
+averaging method; trees built around the strike at zero volatility or too far from the money; the
+FFT engines on tails too heavy for them; and the variance gamma engine on parameters outside its
+range, among others. Some that read past the end of a list, or never returned, now say what is
+missing or what didn't converge; the advisories below name them. Two have a limit now:
+ChoiBasketEngine takes at most ten million nodes, and Heston's analytic engine for discrete averages
+a million fixings.
+
+A few defaults changed. BinomialDoubleBarrierEngine takes Derman and Kani's lattice, and the pool
+loss models integrate over a wider range. In three Monte Carlo builders withControlVariate() or
+withBrownianBridge(), called without an argument, left the feature off, and now turns it on.
+
+Security. 36 advisories are published with this release. Each says who is affected, how to
+tell, and what helps until you can upgrade. Unless an entry says otherwise, every state of this
+repository before the fix that its advisory names has the defect, and so has upstream's code that
+the fork started from. A program meets them through the dates, quotes and parameters it hands to
+the library, so they matter most where those come from outside it. A build with all the fixes
+defines QL_FORK_HEX_VERSION, in ql/version.hpp, which no earlier state of this repository has.
+
+In pricing engines:
+
+- GHSA-wmjf-8mpj-x25h (medium): AnalyticGJRGARCHEngine wrote outside its arrays.
+- GHSA-mv9w-8v73-jwqh (medium): the American Monte Carlo engines could end the process.
+- GHSA-8vxr-vqfr-p9rw (medium): ChoiBasketEngine could take unbounded time and memory.
+- GHSA-9qq5-8w5c-qh9w (low): MCLookbackEngine's partial fixed-strike options read past an array.
+- GHSA-c3pr-fwmm-3r3q (low): ContinuousArithmeticAsianVecerEngine read past an array.
+- GHSA-mq6j-xqq9-rphg (medium): SegmentIntegral, and IntegralEngine with it, might never return.
+- GHSA-xxgc-v6m7-25j4 (medium): the finite-difference engines on a Black-Scholes process could take
+  unbounded memory.
+- GHSA-25w5-vpcq-7qrv (low): the method of lines read boundary values that nobody had set.
+- GHSA-4w7c-8jhr-2q9c (medium): FdHestonVanillaEngine and FdHestonHullWhiteVanillaEngine with
+  several strikes gave a wrong price or could end the process after an error.
+- GHSA-7rqq-2q2g-jf7g (medium): the Monte Carlo engines for averages could end the process.
+- GHSA-44m8-qwf6-c5x2 (medium): the finite-difference engines read theta from memory that nobody had
+  set, or could end the process.
+- GHSA-q794-g9vh-vwwm (low): the finite-difference swaption engines read a map past its end.
+- GHSA-wr48-44p3-g9qj (low): the digital American engines priced from a number that nobody had set.
+- GHSA-p28x-jq4j-3rmm (low): the trinomial tree could end the process.
+- GHSA-j4gj-qjxx-95xw (medium): Black's engines for callable bonds priced from memory that nobody
+  had set.
+- GHSA-jjrh-x5vf-gmfw (low): Gaussian1dJamshidianSwaptionEngine, two swap engines, the engines for
+  power and storage options, the smile sections on quotes, and the market models read past the end
+  of a list.
+- GHSA-mcpc-4m47-fcpx (low): BjerksundStenslandApproximationEngine and
+  AnalyticBSMHullWhiteEngine returned results that nobody had set.
+
+In instruments, coupons and credit:
+
+- GHSA-7887-5q5h-58q6 (low): the partial lookback options used a null pointer.
+- GHSA-3xp2-w86g-jhf5 (low): RandomDefaultLM and RandomLossLM read outside their simulated losses.
+- GHSA-wr42-5cpm-3jf5 (medium): DigitalIborLeg, DigitalCmsLeg and DigitalCmsSpreadLeg took in the
+  underlying rate, or left it out, by what was in memory.
+- GHSA-8q8h-892m-5gp2 (low): some results of an expired instrument were read from memory that nobody
+  had set.
+- GHSA-h8mc-vxx6-w33w (low): several classes gave out numbers from memory that nobody had set.
+- GHSA-vmq3-wjp3-4552 (low): Distribution, in ql/experimental/credit, read outside its vectors.
+- GHSA-p324-r2gh-gr7w (low): eight classes used a null pointer when they were given an object of
+  another type than they need.
+- GHSA-cq24-4292-hgqx (medium): BetaRisk simulated far too many events for cat bonds, and could take
+  up all the memory there is.
+
+In volatility structures, mathematics and utilities:
+
+- GHSA-xvrq-7v29-mm7r (high): PeriodParser::parse() took time that grew with the square of its
+  text's length.
+- GHSA-4h45-8c47-6fvr (medium): AndreasenHugeVolatilityInterpl gave stale prices and read freed
+  memory.
+- GHSA-g5q2-45j5-hrcx (medium): KahaleSmileSection read outside an array and could end the process.
+- GHSA-c263-473j-v6rf (medium): ExtendedBlackVarianceSurface read freed memory after a quote had
+  moved.
+- GHSA-m4rg-7vcr-3xj8 (low): Histogram could take unbounded time and memory.
+- GHSA-fjfj-465v-2jqc (low): matrices of quotes were read outside their arrays.
+- GHSA-vr32-g378-3vf8 (low): the product of a sparse matrix and a vector could write past its
+  result.
+- GHSA-xw7q-pfmr-28h8 (low): GMRES could write outside an array.
+- GHSA-wwqg-7rfw-55hc (low): SVD, TqrEigenDecomposition, the simulated annealing samplers, the
+  estimators of a historical volatility and others never finished on some numbers, and Heston's
+  analytic engine for discrete geometric averages ended the process on a very long list of fixings.
+- GHSA-3vmg-gf6v-5v6w (medium): the particle swarm and firefly optimizers could write outside
+  their arrays, or never finish.
+- GHSA-frwh-rxw9-fcfp (medium): tables that threads share were filled without a lock
+  (PrimeNumbers, PascalTriangle, ExponentialFittingHestonEngine and others).
+
+New classes: FallbackIborIndex, for an Ibor rate that ceases, with ISDA's fallback to an overnight
+rate; AutocallableNote with a Monte Carlo engine; CsvQuoteLoader and JsonQuoteLoader, which fill
+quotes from files; CurveBucketer, which gives an instrument's delta to each quote of a curve;
+FrtbSaGirrDelta, the delta charge of a single bucket in the standardised approach's interest-rate
+risk; and XvaCalculator, for CVA, DVA, FVA, KVA and MVA on exposure profiles that the caller
+supplies. New too is blackFormulaT, Black's formula for a number type of the caller's, such as the
+one that --enable-aad or QL_ENABLE_AAD takes from CoDiPack, tested with its 3.1.0. The headers say
+what they leave out, and USE_CASES.md how far each use is from production.
+
+It's faster where a price reads its curves often: a term structure keeps the time of its last date,
+a date works out its month and day without searching a table, Business/252 counts a month's days at
+once, and overnight coupons, American approximations and repeated prices allocate less. Some
+corrections cost time, and their entries in FORK_CHANGES.md say how much.
+
+Known faults are among the open issues at https://github.com/dudleylane/QuantLib/issues. Those
+likeliest to be met give a wrong price without a sign of it:
+
+- instruments that keep their price after a quote, a volatility or the evaluation date moves: on
+  some twenty engines (#767), variance swaps (#843), bonds with capped or floored coupons (#845),
+  whatever reads some volatility surfaces and smile sections (#794, #799, #808), and geometric Asian
+  options by Heston's analytic engine for discrete averages, which keeps the spot that it was built
+  with (#806).
+- options given to an engine for another kind of exercise, American options that can't be exercised
+  yet (#747, #748, #819), and digital and gap payoffs, which twelve engines price as the plain
+  option, QdFpAmericanEngine and FFTVanillaEngine among them (#824).
+- finite differences: two dividends paid on one date, of which only the first is taken (#745), and
+  any dividend given to FdHestonHullWhiteVanillaEngine, which all but ignores it (#754); American
+  options up to 0.08 below what exercising them pays, on eleven engines (#843); baskets with early
+  exercise by FdndimBlackScholesVanillaEngine, on volatilities that change with time (#796); barrier
+  options on a fine mesh with few steps in time (#769); on Heston's model barrier options, several
+  strikes at once, and dividends (#770, #771, #772, #822); and the Cox-Ingersoll-Ross hybrid, 3 %
+  off at a correlation of 0.1 and without any meaning from about 0.2 on (#766).
+- lookback options whose extreme so far matters (#752, #753).
+- geometric and arithmetic Asian options on a volatility or rates that change with time, by the
+  analytic geometric engines, by MCDiscreteArithmeticAPEngine with its control variate, and by
+  Vecer's (#757, #758).
+- geometric Asian options by Heston's analytic engine for discrete averages: up to 2.8 off on a
+  spot of 100 with one fixing and up to 0.2 with twelve; and the arithmetic ones that
+  MCDiscreteArithmeticAPHestonEngine prices with that engine's price as its control (#392). The
+  one for continuous averages is up to 1.8 off at ten years on ordinary parameters, and 0.13 at one
+  day (#895).
+- the thetas of cliquet and forward-start options, on rates that change with time (#843).
+- quanto options and coupons, on volatilities that change with time (#789), or on an exchange
+  rate's volatility that depends on the strike (#877).
+- every cap and floor by AnalyticCapFloorEngine and TreeCapFloorEngine, which let the rate move
+  until its period starts: up to 1.3 % high over one year and 0.1 % over ten (#882).
+- caps, floors and collars, by some engines, on coupons with a negative gearing, on a rate already
+  fixed, or on a discount curve of their own; collars by MCHullWhiteCapFloorEngine, which prices
+  the floor alone; and swaptions settled in cash at the par yield by FdHullWhiteSwaptionEngine and
+  FdG2SwaptionEngine, priced as physically settled (#842). On short-rate models also caps and floors
+  on rates set in arrears (#861) or compounded overnight (#883); and year-on-year inflation caps and
+  floors on interpolated coupons (#860) or on a rate already published (#842).
+- capped, floored and digital coupons whose underlying coupon's rate has been asked for before
+  theirs (#863).
+- swaptions on overnight-indexed swaps, by Gaussian1dSwaptionEngine (#865); on swaps with several
+  resets a coupon, by that engine and by finite differences (#869); on a fixed leg that counts its
+  days otherwise than the model's curve, by G2SwaptionEngine (#866); and on swaps whose rates are
+  averaged overnight rates, or forecast on another curve than the model's, by
+  JamshidianSwaptionEngine, its Gaussian1d form, TreeSwaptionEngine and G2SwaptionEngine (#868). On
+  Vasicek's and Cox, Ingersoll and Ross's models JamshidianSwaptionEngine also leaves out the days
+  between the exercise and the swap's start (#881). LfmSwaptionEngine gives a payer swaption its
+  value with the wrong sign (#886). The Cox-Ingersoll-Ross models' lattice is up to 32 % off on
+  options at the money (#764).
+- a NonstandardSwap made from an overnight-indexed swap, or from one with several resets a coupon,
+  and the swaption on it: the copy takes one fixing for each coupon (#887).
+- a swap after a swaption on it has been priced by BlackSwaptionEngine, BachelierSwaptionEngine,
+  G2SwaptionEngine or LfmSwaptionEngine: its value moves to that engine's discount curve (#873).
+- calibration to swaptions by SwaptionHelper, which passes over the settlement days it is given
+  (#870).
+- overnight-indexed swaps: the rate that an OvernightIndexedSwapIndex gives for averaged ones, and
+  for compounded ones over a month's end (#864), and the fair rate that MakeOIS sets for averaged
+  ones where it is given none (#867).
+- a bootstrapped curve's jumps, which move along with it when the evaluation date does (#797).
+- Russia's calendars after 2020 (#856), and those of six exchanges, Warsaw's, Sydney's, Shanghai's,
+  Hong Kong's, Taiwan's and Bangkok's, which lack days on which the exchange was closed, or have
+  some too many: Warsaw's is open on every Good Friday, the next on March 26th, 2027 (#848).
+- Student copulas on 342 degrees of freedom or more, for which every name is certain to default,
+  since StudentDistribution's density is 0 there or not a number; and DifferentialEvolution without
+  bounds, which gives back the point it started from (#844).
+- the credit adjustment that CounterpartyAdjSwapEngine makes to a swap that isn't at the money
+  (#872), and risky asset swaps: their fair spread, the curves built from it by AssetSwapHelper, and
+  the option to enter one (#855).
+- volatilities from a history of prices, by ConstantEstimator (#876).
+- credit default swaps whose protection starts after a coupon is paid (#845) or that settle the
+  accrued premium at the period's end (#859), forwards on bonds whose face isn't 100, energy
+  futures and swaps, and rates between the yuan, the offshore yuan and other currencies (#845).

@@ -22,7 +22,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ql/version.hpp)
 set(PACKAGE_NAME          "QuantLib")
 set(PACKAGE_STRING        "${PACKAGE_NAME} ${PACKAGE_VERSION}")
 set(PACKAGE_TARNAME       "${PACKAGE_NAME}-${PACKAGE_VERSION}")
-set(PACKAGE_BUGREPORT     "https://github.com/lballabio/QuantLib/issues/")
+set(PACKAGE_BUGREPORT     "https://github.com/dudleylane/QuantLib/issues")
 
 # Default build type for single-config generators (set this before project() command)
 # For multi-config generators, such as Visual Studio, use: cmake --build . --config=<CONFIG>

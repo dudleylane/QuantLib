@@ -46,7 +46,7 @@ else
 noinst_PROGRAMS = $(EXAMPLES)
 endif
 
-LDADDS = ../ql/libQuantLib.la ${PTHREAD_LIB}
+LDADDS = ../ql/libdudleylane-quantLib.la ${PTHREAD_LIB}
 
 AsianOption_AsianOption_SOURCES = AsianOption/AsianOption.cpp
 AsianOption_AsianOption_LDADD = $(LDADDS)
