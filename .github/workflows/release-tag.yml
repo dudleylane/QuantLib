@@ -1,0 +1,83 @@
+name: Release Tag Check
+
+# A release's tag names a commit on master and the version that ql/version.hpp defines there, and
+# tools/check_release.sh passes on that commit: both build systems give the library the version,
+# with its first number in the name programs load it by, and NEWS has a section for it.  No other
+# workflow looks at a tag, whose push starts none of them.  This one starts by itself once the tag
+# exists, however it was made (git push, gh release create, or the web page), and by hand before
+# that, on the commit to be tagged:
+#
+#   gh workflow run release-tag.yml --ref master -f tag=vMAJOR.MINOR.PATCH
+#
+# Format Check's header says how this CI is laid out, and build-test.yml what the first step does
+# and why it sets CCACHE_BASEDIR for a CMake build.  The script builds the library where the release
+# job does and with its flags, so its objects come from the cache.
+
+on:
+  push:
+    # every tag, so that one of another form, such as 1.2.3 without the v, is refused rather than
+    # passed over
+    tags: ['**']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The tag to check the chosen ref for, vMAJOR.MINOR.PATCH'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Tag, version, library names and NEWS agree
+    runs-on: [self-hosted, Linux, X64, quantlib-dev]
+    # It builds the library as the release job does, without the test suite, and runs configure;
+    # that job's limit is about twice its longest run.
+    timeout-minutes: 110
+    env:
+      PATH: /opt/rh/gcc-toolset-15/root/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      LD_LIBRARY_PATH: /opt/rh/gcc-toolset-15/root/usr/lib64
+      CC: /opt/rh/gcc-toolset-15/root/usr/bin/gcc
+      CXX: /opt/rh/gcc-toolset-15/root/usr/bin/g++
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - name: Set temporary and cache directories
+        shell: bash
+        run: |
+          {
+            echo "TMPDIR=${RUNNER_TEMP:?}"
+            echo "CCACHE_DIR=${HOME:?}/.cache/ccache-quantlib-ci"
+            echo "CCACHE_MAXSIZE=10G"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+            echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE:?}"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v7
+        with:
+          # the next step looks for the commit in master's history
+          fetch-depth: 0
+
+      - name: The commit is on master
+        shell: bash
+        run: |
+          git fetch --quiet --no-tags origin +refs/heads/master:refs/remotes/origin/master
+          commit=$(git rev-parse --short HEAD)
+          if ! git merge-base --is-ancestor HEAD origin/master; then
+            echo "::error::$commit, checked for $TAG, isn't on master"
+            exit 1
+          fi
+          echo "$commit, checked for $TAG, is on master."
+
+      - name: The tree fits the tag
+        shell: bash
+        run: tools/check_release.sh "$TAG"
+
+      - name: Show compile cache statistics
+        if: always()
+        shell: bash
+        run: |
+          stats=$(ccache --show-log-stats)
+          printf '%s\n' "$stats"
+          printf '### ccache\n\n~~~\n%s\n~~~\n' "$stats" >> "$GITHUB_STEP_SUMMARY"
+          if [ -d "$CCACHE_DIR" ]; then du -sh "$CCACHE_DIR" || echo "du exited $? (#401)"; fi

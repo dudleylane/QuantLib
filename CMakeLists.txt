@@ -3,16 +3,23 @@ cmake_minimum_required(VERSION 3.15.0)
 # For MSVC RUNTIME LIBRARY, need CMP0091=NEW and cmake 3.15+
 cmake_policy(SET CMP0091 NEW)
 
-# Version info
-set(QUANTLIB_VERSION_MAJOR 1)
-set(QUANTLIB_VERSION_MINOR 43)
+# Version info, from ql/version.hpp, its one place; configure.ac reads it there too
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/ql/version.hpp" PACKAGE_VERSION REGEX "^#define QL_VERSION ")
+string(REGEX REPLACE "^#define QL_VERSION \"(.*)\"$" "\\1" PACKAGE_VERSION "${PACKAGE_VERSION}")
+if (NOT PACKAGE_VERSION MATCHES "^([0-9]+)\\.([0-9]+)(\\.([0-9]+))?")
+    message(FATAL_ERROR "no version in ql/version.hpp: '${PACKAGE_VERSION}'")
+endif()
+set(QUANTLIB_VERSION_MAJOR ${CMAKE_MATCH_1})
+set(QUANTLIB_VERSION_MINOR ${CMAKE_MATCH_2})
 set(QUANTLIB_VERSION_PATCH 0)
+if (CMAKE_MATCH_4)
+    set(QUANTLIB_VERSION_PATCH ${CMAKE_MATCH_4})
+endif()
 set(QUANTLIB_VERSION ${QUANTLIB_VERSION_MAJOR}.${QUANTLIB_VERSION_MINOR}.${QUANTLIB_VERSION_PATCH})
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ql/version.hpp)
 
 # Project Info
 set(PACKAGE_NAME          "QuantLib")
-set(PACKAGE_VERSION       "1.43-dev")
-set(PACKAGE_VERSION_HEX   "0x01430000")
 set(PACKAGE_STRING        "${PACKAGE_NAME} ${PACKAGE_VERSION}")
 set(PACKAGE_TARNAME       "${PACKAGE_NAME}-${PACKAGE_VERSION}")
 set(PACKAGE_BUGREPORT     "https://github.com/lballabio/QuantLib/issues/")
@@ -242,7 +249,6 @@ endif()
 # Configure files
 set(QL_HAVE_CONFIG_H ON)
 set(QL_VERSION ${PACKAGE_VERSION})
-set(QL_HEX_VERSION ${PACKAGE_VERSION_HEX})
 configure_file(ql/config.hpp.cfg ql/config.hpp @ONLY)
 configure_file(ql/qldefines.hpp.cfg ql/qldefines.hpp @ONLY)
 
