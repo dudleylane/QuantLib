@@ -1917,6 +1917,25 @@ nothing ordered the three stores that published the cache.
   Check workflow runs it on every tag, and by hand. What both builds say
   of the version is as before.
 
+- Release 1.0.0, the fork's first, tagged `v1.0.0` on 2027-01-01 (merged
+  2026-12-31, [PR #938](https://github.com/dudleylane/QuantLib/pull/938),
+  `e71afae23`; [#57](https://github.com/dudleylane/QuantLib/issues/57),
+  [#58](https://github.com/dudleylane/QuantLib/issues/58),
+  [#828](https://github.com/dudleylane/QuantLib/issues/828)).
+  The version is three plain numbers of the fork's own, and the library's
+  file is `libdudleylane-quantLib.so.1` from both build systems, where it
+  had upstream's names, `libQuantLib.so.1` and `libQuantLib.so.0`. The 1
+  is the version's first number, which goes up with each release for
+  which programs must be rebuilt. CMake's package, `quantlib-config` and
+  `quantlib.pc` keep their names, and the package takes any version with
+  the same first number, where it took any newer one. `QL_HEX_VERSION`
+  stays upstream's `0x01430000`; `QL_FORK`, `QL_FORK_URL` and
+  `QL_FORK_HEX_VERSION` say which QuantLib and which release it is. Bug
+  reports go to the fork's tracker. [`NEWS`](./NEWS) says what changes
+  for whoever comes from upstream or from an earlier commit, and lists
+  the 36 [security advisories](https://github.com/dudleylane/QuantLib/security/advisories)
+  that were published with the release.
+
 ## Sibling repositories
 
 - **dudleylane/QuantLib-SWIG — deleted 2026-08-15.** It was a real GitHub
