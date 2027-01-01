@@ -335,7 +335,7 @@ namespace QuantLib
             // F N(cp d), and they cancel to below their rounding: options there priced below zero, down to -6.9e-15
             // (#634), and from 2^-26 up they kept a rounding of the forward's size, 1.4e-7 of the value within two
             // standard deviations at 2^-26, with d from the main root only to about QL_EPSILON / s (#659). So where
-            // sum_i F_i s_i, s_i each asset's standard deviation, is below 2^-26 (detail::blackNearForwardStdDev) of
+            // sum_i F_i s_i, s_i each asset's standard deviation, is below 2^-10, until #849 2^-26, of
             // sum_i |F_i|, or below 2^-3 (detail::blackSeriesStdDev) of it where the basket's forward and the strike
             // lie within a factor 2 of each other, both above 0 or, as a spread's can, both below, as Black's formula
             // takes its forms near the forward, the price is taken as
@@ -351,6 +351,15 @@ namespace QuantLib
             // rounds away near 1; the solver takes it divided by sum_i F_i s_i, so that its test on the function's
             // value can't stop it short of the root. The price is largest at d, so d's error moves it only at second
             // order.
+            //
+            // Below 2^-10 the form is taken at every strike, for the solver's sake. sum_i a_i exp(s_i x) keeps a
+            // rounding of the forwards' size, so in x it moves in steps of about QL_EPSILON sum_i |F_i| / sum_i F_i
+            // s_i. Where those were wider than what the solver closes its bracket to, about half its accuracy, it could
+            // find the root on a step on which the sum is never K, as where the compiler fuses the multiplication and
+            // the addition, and spend its other evaluations on halving the far end of the bracket: the engine refused
+            // spreads of small standard deviations for it (#849). At 2^-10 the steps are a fifth of that at the default
+            // accuracy. In the form's function every term has the sign of x but within |s_i| / 2 of 0, so nothing
+            // cancels.
             Real slope = 0.0, size = 0.0;
             for (Size i = 0; i < n_; ++i)
             {
@@ -360,7 +369,7 @@ namespace QuantLib
 
             const Real forward = std::accumulate(fwdBasket.begin(), fwdBasket.end(), Real(0.0));
             const bool nearTheForward =
-                slope < detail::blackNearForwardStdDev * size ||
+                slope < 0x1p-10 * size ||
                 (slope < detail::blackSeriesStdDev * size && ((0.5 * strike <= forward && forward <= 2.0 * strike) ||
                                                               (2.0 * strike <= forward && forward <= 0.5 * strike)));
             if (slope > 0.0 && nearTheForward)
