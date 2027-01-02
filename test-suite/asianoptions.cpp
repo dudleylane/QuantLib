@@ -53,6 +53,8 @@
 #include <ql/time/daycounters/actual365fixed.hpp>
 #include <ql/utilities/dataformatters.hpp>
 #include <cmath>
+#include <complex>
+#include <iomanip>
 #include <limits>
 #include <map>
 
@@ -2910,9 +2912,9 @@ BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHestonSmallTemp)
                         << "\n    neighbours: " << around << "\n    difference: " << onLine - around);
     }
 
-    // Next to the Black-Scholes limit the price is the Black-Scholes price at sqrt(theta), up to the integral's lower
-    // limit, 1e-8 xiRightLimit (#392), which takes about 4.7e-7 off, and the Heston price's own first-order term in rho
-    // sigma, which adds about 2.4e-7. testAnalyticDiscreteGeometricAveragePriceHestonSmallSigma takes larger kappas.
+    // Next to the Black-Scholes limit the price is the Black-Scholes price at sqrt(theta), up to the Heston price's own
+    // first-order term in rho sigma, which adds about 2.4e-7. testAnalyticDiscreteGeometricAveragePriceHestonSmallSigma
+    // takes larger kappas.
     DiscreteAveragingAsianOption blackScholesOption(Average::Geometric, 1.0, 0, monthly,
                                                     ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
                                                     ext::make_shared<EuropeanExercise>(monthly.back()));
@@ -2971,9 +2973,8 @@ BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHestonSmallSigma)
     // and omega_tilde's recursion in forms whose terms in 1/sigma^2 (2 kappa theta / sigma^2 is 8e10 at kappa 1, sigma
     // 1e-6) amplified the rounding of F near 1, so the price was off by up to 1.1e-3 at sigma 1e-6 and 0.15 at sigma
     // 1e-7, and moved by up to 1.6 when kappa or sigma moved by 1e-8 of itself (#384). What remains here is the
-    // integral's lower limit, 1e-8 xiRightLimit (#392), which takes about 4.7e-7 off; the price's own first-order
-    // term in rho sigma, up to 2.4e-7 at sigma 1e-6; and the closed form's remaining terms in 1/sigma, which move the
-    // price by up to 1.4e-8 at sigma 1e-7.
+    // price's own first-order term in rho sigma, up to 2.3e-7 at sigma 1e-6, and the closed form's remaining terms in
+    // 1/sigma, which move the price by up to 1.4e-8 at sigma 1e-7.
 
     DayCounter dc = Actual365Fixed();
     Date today(18, November, 2026);
@@ -3010,6 +3011,374 @@ BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHestonSmallSigma)
                             << "\n    difference:    " << price - blackScholes);
         }
     }
+}
+
+namespace
+{
+    // An option on the geometric average of the spot at expiry and of nPast fixings already taken, whose product is
+    // runningProduct, priced by the engine at its defaults.
+    Real hestonGeometricOneToCome(const Date& today,
+                                  const DayCounter& dc,
+                                  Rate r,
+                                  Rate q,
+                                  Real kappa,
+                                  Real theta,
+                                  Real sigma,
+                                  Real rho,
+                                  Real v0,
+                                  Option::Type type,
+                                  Real strike,
+                                  const Date& expiry,
+                                  Size nPast,
+                                  Real runningProduct)
+    {
+        Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0));
+        Handle<YieldTermStructure> rTS(flatRate(today, r, dc));
+        Handle<YieldTermStructure> qTS(flatRate(today, q, dc));
+        DiscreteAveragingAsianOption option(Average::Geometric, runningProduct, nPast, {expiry},
+                                            ext::make_shared<PlainVanillaPayoff>(type, strike),
+                                            ext::make_shared<EuropeanExercise>(expiry));
+        option.setPricingEngine(ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianHestonEngine>(
+            ext::make_shared<HestonProcess>(rTS, qTS, spot, v0, kappa, theta, sigma, rho)));
+        return option.NPV();
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHestonOneFixingToCome)
+{
+    BOOST_TEST_MESSAGE("Testing analytic discrete geometric Asians under Heston with one fixing to come...");
+
+    // With one fixing still to come, at expiry, the average is a power of the spot then, and with no past fixings it
+    // is the spot, so the option is the European one. The expected values are those prices to 30 digits: Lewis's form
+    // of the option on that power, integrated in 30-digit arithmetic to where the integrand's bound is below 1e-16 of
+    // the strike, with Heston's characteristic function in a form whose log is checked for continuity. The engine took
+    // Eqs (23)-(24) on 128 Gauss-Legendre nodes from 1e-8 of a fixed cut-off of 100 to the cut-off, with the principal
+    // log of F as written (#392), and was off on these rows by 2.84 on the first two, 0.188 on the third, 2.8e-6 on the
+    // fourth, NaN on the fifth, where F overflowed, 0.015 near rho = 1, 16.8 on the forward's row, up to 0.035 with
+    // three past fixings and 0.041 with five.
+
+    DayCounter dc = Actual365Fixed();
+    Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+
+    const struct
+    {
+        Real kappa, theta, sigma, rho, v0;
+        Rate r, q;
+        Option::Type type;
+        Real strike;
+        Date expiry;
+        Size nPast;
+        Real runningProduct;
+        Real expected;
+    } cases[] = {
+        // no past fixings: European options
+        {5.0, 0.04, 1.5, -0.9, 0.01, 0.03, 0.01, Option::Call, 120.0, today + 6 * Months, 0, 1.0,
+         0.00076498892625379835},
+        {5.0, 0.04, 1.5, -0.9, 0.01, 0.03, 0.01, Option::Put, 120.0, today + 6 * Months, 0, 1.0, 18.723435802904323},
+        {0.05, 0.04, 1.0, -0.9, 0.01, 0.03, 0.01, Option::Call, 120.0, today + 6 * Months, 0, 1.0,
+         0.0016805887240404858},
+        {0.05, 0.04, 0.39, 0.5, 0.09, 0.03, 0.01, Option::Call, 80.0, today + 6 * Months, 0, 1.0, 21.521887511321786},
+        {1.0, 0.04, 1.0, -0.5, 0.04, 0.03, 0.01, Option::Call, 100.0, today + 30 * Years, 0, 1.0, 42.248040323337939},
+        {1.15, 0.04, 1.0, 1.0 - 1e-12, 0.01, 0.03, 0.01, Option::Call, 100.0, today + 182, 0, 1.0, 2.5086925762969776},
+        // where rho sigma - kappa, times the time to the one date, is between 20 and 30, the forward taken from the
+        // characteristic function at 1 is off by up to 3.8e-6 of itself
+        {0.1, 0.04, 1.0, 0.9, 0.25, 0.03, 0.01, Option::Call, 100.0, today + 30 * Years, 0, 1.0, 40.685687117590895},
+        // three past fixings at 95, 100 and 105 and one to come, in 30 days, as in
+        // testDiscreteGeometricAveragePriceHestonPastFixings
+        {1.15, 0.0348, 0.39, -0.64, 0.09, 0.05, 0.0, Option::Call, 90.0, today + 30, 3, 95.0 * 100.0 * 105.0,
+         9.9320596928547182},
+        {1.15, 0.0348, 0.39, -0.64, 0.09, 0.05, 0.0, Option::Call, 100.0, today + 30, 3, 95.0 * 100.0 * 105.0,
+         0.82634660392336479},
+        {1.15, 0.0348, 0.39, -0.64, 0.09, 0.05, 0.0, Option::Call, 110.0, today + 30, 3, 95.0 * 100.0 * 105.0,
+         5.4647861847492e-09},
+        // five past fixings at 160 and one to come, in 30 days: the integrand oscillates with a period of about 16
+        // and decays slowly, so a 15-point rule over a wider interval can agree with its 7-point one and both be wrong;
+        // the put is worth 0 to far below the tolerance, as the average is below the strike only if the spot falls
+        // from 100 to below 9.54 in the 30 days
+        {0.3, 0.04, 1.0, 0.9, 0.01, 0.05, 0.0, Option::Call, 100.0, today + 30, 5, 104857600000.0, 47.840440953779712},
+        {0.3, 0.04, 1.0, 0.9, 0.01, 0.05, 0.0, Option::Put, 100.0, today + 30, 5, 104857600000.0, 0.0},
+    };
+
+    // above the engine's default accuracy on every row, 1e-10 of the larger of the average's forward and the strike:
+    // at most 1.5e-8, on the options with five past fixings
+    const Real tolerance = 2e-8;
+    for (const auto& c : cases)
+    {
+        const Real price = hestonGeometricOneToCome(today, dc, c.r, c.q, c.kappa, c.theta, c.sigma, c.rho, c.v0, c.type,
+                                                    c.strike, c.expiry, c.nPast, c.runningProduct);
+        BOOST_CHECK_MESSAGE(std::fabs(price - c.expected) <= tolerance,
+                            "failed to reproduce the price with one fixing to come"
+                                << "\n    kappa:         " << c.kappa << "\n    sigma:         " << c.sigma
+                                << "\n    rho:           " << c.rho << "\n    v0:            " << c.v0
+                                << "\n    type:          " << c.type << "\n    strike:        " << c.strike
+                                << "\n    expiry:        " << c.expiry << "\n    past fixings:  " << c.nPast
+                                << std::setprecision(17) << "\n    price:         " << price << "\n    expected:      "
+                                << c.expected << "\n    difference:    " << price - c.expected
+                                << "\n    tolerance:     " << tolerance);
+    }
+
+    // where the characteristic function falls more slowly than either of the two asymptotics that give the engine its
+    // first guess at the integral's end: ended there, the price is 1.2e-9 off at an accuracy of 1e-12
+    const Date tenYears = today + 10 * Years;
+    DiscreteAveragingAsianOption option(Average::Geometric, 1.0, 0, {tenYears},
+                                        ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                                        ext::make_shared<EuropeanExercise>(tenYears));
+    const Handle<YieldTermStructure> noRate(flatRate(today, 0.0, dc));
+    option.setPricingEngine(ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianHestonEngine>(
+        ext::make_shared<HestonProcess>(noRate, noRate, Handle<Quote>(ext::make_shared<SimpleQuote>(100.0)), 0.56, 2.5,
+                                        0.46, 1.4, -0.3),
+        1e-12, 100000));
+    const Real expected = 69.294674050428124;
+    const Real difference = option.NPV() - expected;
+    BOOST_CHECK_MESSAGE(std::fabs(difference) <= 1e-10,
+                        "failed to reproduce the price at an accuracy of 1e-12"
+                            << std::setprecision(17) << "\n    price:         " << option.NPV()
+                            << "\n    expected:      " << expected << "\n    difference:    " << difference);
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHestonKnownAverage)
+{
+    BOOST_TEST_MESSAGE("Testing analytic discrete geometric Asians under Heston whose average is known...");
+
+    // Where no fixing is to come after today, or the variance starts at 0 and stays there, the average is known, and
+    // the option is worth its discounted intrinsic value, which the engine takes exactly: Phi(s) is F^s there, and the
+    // integrand doesn't decay. Eqs (23)-(24) on their fixed nodes were off by up to 0.33 on these rows. A schedule with
+    // no fixings, past or to come, is refused; Eqs (23)-(24) gave NaN.
+
+    DayCounter dc = Actual365Fixed();
+    Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const Real s0 = 100.0;
+    const Rate r = 0.05, q = 0.01;
+    Handle<Quote> spot(ext::make_shared<SimpleQuote>(s0));
+    Handle<YieldTermStructure> rTS(flatRate(today, r, dc));
+    Handle<YieldTermStructure> qTS(flatRate(today, q, dc));
+    const auto engine = [&](Real v0, Real kappa, Real theta)
+    {
+        return ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianHestonEngine>(
+            ext::make_shared<HestonProcess>(rTS, qTS, spot, v0, kappa, theta, 0.39, -0.64));
+    };
+
+    std::vector<Date> monthly;
+    Real meanTime = 0.0;
+    for (Integer i = 1; i <= 12; ++i)
+    {
+        monthly.push_back(today + i * Months);
+        meanTime += dc.yearFraction(today, monthly.back()) / 12.0;
+    }
+
+    const Real tolerance = 1e-12;
+    const auto check = [&](const std::string& schedule, DiscreteAveragingAsianOption& option, Real average,
+                           const Date& expiry, Option::Type type, Real strike)
+    {
+        const Real expected = std::exp(-r * dc.yearFraction(today, expiry)) *
+                              std::max(type == Option::Call ? average - strike : strike - average, 0.0);
+        const Real calculated = option.NPV();
+        BOOST_CHECK_MESSAGE(std::fabs(calculated - expected) <= tolerance,
+                            "failed to price an option on a known average at its discounted intrinsic value"
+                                << std::setprecision(17) << "\n    schedule:    " << schedule << "\n    type:        "
+                                << type << "\n    strike:      " << strike << "\n    calculated:  " << calculated
+                                << "\n    expected:    " << expected << "\n    tolerance:   " << tolerance);
+    };
+
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        for (Real strike : {90.0, 100.0, 110.0})
+        {
+            const auto payoff = ext::make_shared<PlainVanillaPayoff>(type, strike);
+
+            DiscreteAveragingAsianOption allPast(Average::Geometric, 95.0 * 100.0 * 105.0, 3, {}, payoff,
+                                                 ext::make_shared<EuropeanExercise>(today + 30));
+            allPast.setPricingEngine(engine(0.09, 1.15, 0.0348));
+            check("three past fixings, none to come", allPast, std::cbrt(95.0 * 100.0 * 105.0), today + 30, type,
+                  strike);
+
+            DiscreteAveragingAsianOption lastToday(Average::Geometric, {today - 60, today - 30, today}, payoff,
+                                                   ext::make_shared<EuropeanExercise>(today + 5), {95.0, 105.0});
+            lastToday.setPricingEngine(engine(0.09, 1.15, 0.0348));
+            check("two past fixings, the last today", lastToday, std::cbrt(95.0 * 105.0 * s0), today + 5, type, strike);
+
+            DiscreteAveragingAsianOption onlyToday(Average::Geometric, 1.0, 0, {today}, payoff,
+                                                   ext::make_shared<EuropeanExercise>(today + 30));
+            onlyToday.setPricingEngine(engine(0.09, 1.15, 0.0348));
+            check("the only fixing today, none past", onlyToday, s0, today + 30, type, strike);
+
+            DiscreteAveragingAsianOption noVariance(Average::Geometric, 1.0, 0, monthly, payoff,
+                                                    ext::make_shared<EuropeanExercise>(monthly.back()));
+            noVariance.setPricingEngine(engine(0.0, 1.15, 0.0));
+            check("v0 and theta 0", noVariance, s0 * std::exp((r - q) * meanTime), monthly.back(), type, strike);
+            noVariance.setPricingEngine(engine(0.0, 0.0, 0.0348));
+            check("v0 and kappa 0", noVariance, s0 * std::exp((r - q) * meanTime), monthly.back(), type, strike);
+
+            // expiring today, where today's events count, so that the option isn't expired
+            Settings::instance().includeReferenceDateEvents() = true;
+            DiscreteAveragingAsianOption expiringToday(Average::Geometric, {today - 30, today}, payoff,
+                                                       ext::make_shared<EuropeanExercise>(today), {95.0});
+            expiringToday.setPricingEngine(engine(0.09, 1.15, 0.0348));
+            check("one past fixing, the last today, expiring today", expiringToday, std::sqrt(95.0 * s0), today, type,
+                  strike);
+            Settings::instance().includeReferenceDateEvents() = false;
+        }
+    }
+
+    DiscreteAveragingAsianOption noFixings(Average::Geometric, 1.0, 0, {},
+                                           ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                                           ext::make_shared<EuropeanExercise>(today + 30));
+    noFixings.setPricingEngine(engine(0.09, 1.15, 0.0348));
+    BOOST_CHECK_EXCEPTION(noFixings.NPV(), Error, ExpectedErrorMessage("no fixing dates and no past fixings given"));
+
+    // As an arithmetic engine's control variate, which leaves the past fixings out, an option with no fixing to come
+    // throws what that engine throws there; Eqs (23)-(24) gave NaN. The MC engine prices its control variate before
+    // it checks the schedule, so its caller gets the same exception as before. Any other error fails the check
+    // rather than ending the case.
+    const auto pastFixingsOnly = [](const Error& e)
+    { return dynamic_cast<const detail::PastFixingsOnly*>(&e) != nullptr; };
+    DiscreteAveragingAsianOption seasonedOut(Average::Arithmetic, 12 * 100.0, 12, {},
+                                             ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                                             ext::make_shared<EuropeanExercise>(today + 14));
+    seasonedOut.setPricingEngine(engine(0.09, 1.15, 0.0348));
+    BOOST_CHECK_EXCEPTION(seasonedOut.NPV(), Error, pastFixingsOnly);
+    seasonedOut.setPricingEngine(MakeMCDiscreteArithmeticAPHestonEngine<LowDiscrepancy>(
+                                     ext::make_shared<HestonProcess>(rTS, qTS, spot, 0.09, 1.15, 0.0348, 0.39, -0.64))
+                                     .withSamples(1023)
+                                     .withSteps(12)
+                                     .withControlVariate(true));
+    BOOST_CHECK_EXCEPTION(seasonedOut.NPV(), Error, pastFixingsOnly);
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHestonUnits)
+{
+    BOOST_TEST_MESSAGE("Testing analytic discrete geometric Asians under Heston in other units of the spot...");
+
+    // The price is homogeneous of degree one in the spot and the strike. The engine's integrator takes an absolute
+    // tolerance, relativeAccuracy times the larger of the forward and the strike, and refuses one at or below
+    // QL_EPSILON, which small units of the spot would give; so the engine divides the integrand and the tolerance by
+    // the power of two at or below that larger value, which changes nothing else the integrator computes.
+
+    DayCounter dc = Actual365Fixed();
+    Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    Handle<YieldTermStructure> rTS(flatRate(today, 0.03, dc));
+    Handle<YieldTermStructure> qTS(flatRate(today, 0.01, dc));
+
+    std::vector<Date> monthly;
+    for (Integer i = 1; i <= 12; ++i)
+        monthly.push_back(today + i * Months);
+
+    const auto price = [&](Real unit)
+    {
+        Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0 * unit));
+        DiscreteAveragingAsianOption option(Average::Geometric, 1.0, 0, monthly,
+                                            ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0 * unit),
+                                            ext::make_shared<EuropeanExercise>(monthly.back()));
+        option.setPricingEngine(ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianHestonEngine>(
+            ext::make_shared<HestonProcess>(rTS, qTS, spot, 0.04, 1.15, 0.0348, 0.39, -0.64)));
+        return option.NPV() / unit;
+    };
+
+    const Real reference = price(1.0);
+    // the integrator decides alike in every unit, so the prices differ only by the inputs' rounding (2.0e-13 at most
+    // with GCC, contracted or not)
+    const Real tolerance = 1e-10;
+    for (Real unit : {std::ldexp(1.0, -30), 1e-9, 1e9})
+    {
+        const Real scaled = price(unit);
+        BOOST_CHECK_MESSAGE(std::fabs(scaled - reference) <= tolerance,
+                            "price not homogeneous in the spot and the strike"
+                                << std::setprecision(17) << "\n    unit:          " << unit
+                                << "\n    price / unit:  " << scaled << "\n    at unit 1:     " << reference);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHestonBudget)
+{
+    BOOST_TEST_MESSAGE("Testing analytic discrete geometric Asians under Heston with a small budget...");
+
+    // A budget too small for the integrand's oscillation, or an accuracy the integrator can't resolve, is refused
+    // before any integration, with the engine's own message, and so is a budget that the first pieces' refinements
+    // use up, once they have.
+
+    DayCounter dc = Actual365Fixed();
+    Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0));
+    Handle<YieldTermStructure> rTS(flatRate(today, 0.03, dc));
+    Handle<YieldTermStructure> qTS(flatRate(today, 0.01, dc));
+    const auto process = ext::make_shared<HestonProcess>(rTS, qTS, spot, 0.04, 1.15, 0.0348, 0.39, -0.64);
+
+    const Date expiry = today + 6 * Months;
+    DiscreteAveragingAsianOption option(Average::Geometric, 1.0, 0, {expiry},
+                                        ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0),
+                                        ext::make_shared<EuropeanExercise>(expiry));
+
+    option.setPricingEngine(
+        ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianHestonEngine>(process, 1e-10, 100));
+    BOOST_CHECK_EXCEPTION(option.NPV(), Error, ExpectedErrorMessage("needed to resolve the integrand's oscillation"));
+
+    // the eleven pieces need 165 evaluations, and their refinements 90 more
+    option.setPricingEngine(
+        ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianHestonEngine>(process, 1e-10, 200));
+    BOOST_CHECK_EXCEPTION(option.NPV(), Error, ExpectedErrorMessage("as refinements took the rest"));
+
+    option.setPricingEngine(
+        ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianHestonEngine>(process, 1e-17, 100000));
+    BOOST_CHECK_EXCEPTION(option.NPV(), Error, ExpectedErrorMessage("is below what the integrator resolves"));
+
+    // the defaults, given explicitly, and the deprecated constructor, whose limit is no longer used
+    option.setPricingEngine(ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianHestonEngine>(process));
+    const Real byDefault = option.NPV();
+    option.setPricingEngine(
+        ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianHestonEngine>(process, 1e-10, 100000));
+    const Real explicitDefaults = option.NPV();
+    QL_DEPRECATED_DISABLE_WARNING
+    option.setPricingEngine(ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianHestonEngine>(process, 50.0));
+    QL_DEPRECATED_ENABLE_WARNING
+    const Real deprecated = option.NPV();
+    BOOST_CHECK_MESSAGE(explicitDefaults == byDefault && deprecated == byDefault,
+                        "constructors disagree" << std::setprecision(17) << "\n    by default:          " << byDefault
+                                                << "\n    explicit defaults:   " << explicitDefaults
+                                                << "\n    deprecated (50.0):   " << deprecated);
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHestonPhiWinding)
+{
+    BOOST_TEST_MESSAGE("Testing analytic discrete geometric Asians under Heston where Phi's log winds...");
+
+    // Phi needs log F on each interval continued from tau = 0, where F is 1. The engine takes it as
+    // x + log(1 + q e^{-2x}) - log(1 + q), which doesn't overflow where F's cosh and sinh would, and adds 2 pi i for
+    // each time 1 + q e^{-2 s x} crosses the negative real axis as s goes from 0 to 1. On the pricing integral's line
+    // no option measured has a crossing (#392), but Phi is public: at this s and w one interval has one, and without
+    // it Phi is 25 % off. The expected value is Phi in 40-digit arithmetic, each log F followed along tau from 0.
+
+    DayCounter dc = Actual365Fixed();
+    Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0));
+    Handle<YieldTermStructure> rTS(flatRate(today, 0.03, dc));
+    Handle<YieldTermStructure> qTS(flatRate(today, 0.01, dc));
+
+    // twelve annual fixings, the last at expiry; the parameters are from a search for crossings
+    std::vector<Time> fixingTimes, tauK(1, 0.0);
+    for (Integer i = 1; i <= 12; ++i)
+    {
+        fixingTimes.push_back(i);
+        tauK.push_back(i);
+    }
+    tauK.push_back(12.0);
+    const AnalyticDiscreteGeometricAveragePriceAsianHestonEngine engine(
+        ext::make_shared<HestonProcess>(rTS, qTS, spot, 0.10224678607179259, 0.60441683049688499, 0.21870800266844304,
+                                        2.5675952674609004, 0.87858534316430714));
+
+    const std::complex<Real> s(-3.4205515932330841, -1.1139558121348538), w(0.54664583090670282, 0.34869077235989737);
+    const std::complex<Real> phi = engine.Phi(s, w, 0.0, 12.0, 0, fixingTimes, tauK);
+    const std::complex<Real> expected(-3.07451636069188247456392422107e-06, -1.61206255617019937799918234866e-07);
+    const Real tolerance = 1e-10;
+    BOOST_CHECK_MESSAGE(std::abs(phi - expected) <= tolerance * std::abs(expected),
+                        "failed to reproduce Phi where its log's factor winds"
+                            << std::setprecision(17) << "\n    Phi:            " << phi << "\n    expected:       "
+                            << expected << "\n    relative error: " << std::abs(phi - expected) / std::abs(expected)
+                            << "\n    tolerance:      " << tolerance);
 }
 
 BOOST_AUTO_TEST_CASE(testChoiAsianEngineVsMC)

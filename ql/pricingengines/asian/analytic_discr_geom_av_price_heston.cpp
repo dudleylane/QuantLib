@@ -18,57 +18,49 @@
 */
 
 #include <ql/math/expm1.hpp>
+#include <ql/math/integrals/kronrodintegral.hpp>
 #include <ql/pricingengines/asian/analytic_discr_geom_av_price_heston.hpp>
+#include <ql/pricingengines/asian/mcdiscreteasianenginebase.hpp>
+#include <ql/pricingengines/vanilla/analytichestonengine.hpp>
 #include <algorithm>
 #include <cmath>
-#include <limits>
+#include <numeric>
 #include <utility>
 
 namespace QuantLib
 {
 
-    // A class to perform the integrations in Eqs (23) and (24)
-    class AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::Integrand
+    namespace
     {
-      private:
-        Real t_, T_, K_, logK_;
-        Size kStar_;
-        const std::vector<Time> t_n_, tauK_;
-        const Carry& carry_;
-        const AnalyticDiscreteGeometricAveragePriceAsianHestonEngine* const parent_;
-        Real xiRightLimit_;
-        std::complex<Real> i_;
-
-      public:
-        Integrand(Real t,
-                  Real T,
-                  Size kStar,
-                  std::vector<Time> t_n,
-                  std::vector<Time> tauK,
-                  const Carry& carry,
-                  Real K,
-                  const AnalyticDiscreteGeometricAveragePriceAsianHestonEngine* const parent,
-                  Real xiRightLimit)
-        : t_(t), T_(T), K_(K), logK_(std::log(K)), kStar_(kStar), t_n_(std::move(t_n)), tauK_(std::move(tauK)),
-          carry_(carry), parent_(parent), xiRightLimit_(xiRightLimit), i_(std::complex<Real>(0.0, 1.0))
+        /* log F continued in tau from tau = 0, where F is 1 (#392). With g = c / temp and q = (1 - g) / (1 + g),
+           F = e^x (1 + q e^-2x) / (1 + q), so the principal logs give x + Log(1 + q e^-2x) - Log(1 + q) up to 2 pi i n,
+           where n counts the crossings of w(s) = 1 + q e^(-2 s x), s from 0 to 1, over its negative real axis. w is on
+           that axis where |q| e^(-2 s Re x) > 1 and arg q - 2 s Im x is pi modulo 2 pi; as Re x >= 0, that is only
+           below s* = min(1, log|q| / (2 Re x)), and never where |q| <= 1. The crossings are the points pi + 2 pi k the
+           phase passes on [0, s*): downwards where Im x > 0, upwards where it is below 0. */
+        std::complex<Real> continuedLogOfF(const std::complex<Real>& q, const std::complex<Real>& x)
         {
+            const std::complex<Real> principal = x + std::log(1.0 + q * std::exp(-2.0 * x)) - std::log(1.0 + q);
+            const Real modulus = std::abs(q);
+            if (!(modulus > 1.0))
+                return principal;
+            const Real a = x.real(), b = x.imag(), phase0 = std::arg(q);
+            const Real sStar = a > 0.0 ? std::min(1.0, std::log(modulus) / (2.0 * a)) : 1.0;
+            const Real phase1 = phase0 - 2.0 * b * sStar;
+            // the counts are held in Reals: exact below 2^53, and defined beyond, where no price is resolved anyway
+            const Real k0 = std::ceil((phase0 - M_PI) / (2.0 * M_PI)), k1 = std::ceil((phase1 - M_PI) / (2.0 * M_PI));
+            Real n = 0.0;
+            if (b > 0.0)
+                n = -std::max(0.0, k0 - k1);
+            else if (b < 0.0)
+                n = std::max(0.0, k1 - k0);
+            return principal + std::complex<Real>(0.0, 2.0 * M_PI * n);
         }
-
-        Real operator()(Real xi) const
-        {
-            Real xiDash = (0.5 + 1e-8 + 0.5 * xi) * xiRightLimit_; // Map xi to full range
-
-            std::complex<Real> inner1 = parent_->phiOnCarry(1.0 + xiDash * i_, 0, t_, T_, kStar_, t_n_, tauK_, carry_);
-            std::complex<Real> inner2 = -K_ * parent_->phiOnCarry(xiDash * i_, 0, t_, T_, kStar_, t_n_, tauK_, carry_);
-
-            return 0.5 * xiRightLimit_ * std::real((inner1 + inner2) * std::exp(-xiDash * logK_ * i_) / (xiDash * i_));
-        }
-    };
-
+    }
 
     AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::AnalyticDiscreteGeometricAveragePriceAsianHestonEngine(
-        ext::shared_ptr<HestonProcess> process, Real xiRightLimit)
-    : process_(std::move(process)), xiRightLimit_(xiRightLimit), integrator_(128)
+        ext::shared_ptr<HestonProcess> process, Real relativeAccuracy, Size maxEvaluations)
+    : process_(std::move(process)), relativeAccuracy_(relativeAccuracy), maxEvaluations_(maxEvaluations)
     {
         registerWith(process_);
 
@@ -84,6 +76,18 @@ namespace QuantLib
         dividendYield_ = process_->dividendYield();
     }
 
+    AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::AnalyticDiscreteGeometricAveragePriceAsianHestonEngine(
+        ext::shared_ptr<HestonProcess> process)
+    : AnalyticDiscreteGeometricAveragePriceAsianHestonEngine(std::move(process), 1e-10, 100000)
+    {
+    }
+
+    AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::AnalyticDiscreteGeometricAveragePriceAsianHestonEngine(
+        ext::shared_ptr<HestonProcess> process, Real)
+    : AnalyticDiscreteGeometricAveragePriceAsianHestonEngine(std::move(process))
+    {
+    }
+
     std::complex<Real> AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::F(const std::complex<Real>& z1,
                                                                                  const std::complex<Real>& z2,
                                                                                  Time tau) const
@@ -97,14 +101,6 @@ namespace QuantLib
             return cosh(x) + (kappa_ - z2 * sigma_ * sigma_) * (0.5 * tau) * (1.0 + x * x / 6.0);
         }
         return cosh(x) + (kappa_ - z2 * sigma_ * sigma_) * sinh(x) / temp;
-    }
-
-    std::complex<Real> AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::F_tilde(const std::complex<Real>& z1,
-                                                                                       const std::complex<Real>& z2,
-                                                                                       Time tau) const
-    {
-        std::complex<Real> temp = std::sqrt(kappa_ * kappa_ - 2.0 * z1 * sigma_ * sigma_);
-        return 0.5 * temp * sinh(0.5 * tau * temp) + 0.5 * (kappa_ - z2 * sigma_ * sigma_) * cosh(0.5 * tau * temp);
     }
 
     std::complex<Real> AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::z(const std::complex<Real>& s,
@@ -293,7 +289,7 @@ namespace QuantLib
         // (2 kappa theta / sigma^2)(kappa dTau / 2 - log F), with log F = x + log(1 + q), q = (c - temp) e^-x sinh(x) /
         // temp and c - temp = sigma^2 [2z / (kappa + temp) - w'], is 2 kappa theta z dTau / (kappa + temp) - (2 kappa
         // theta / sigma^2) log(1 + q). q is of order sigma^2, so no two terms of order 1 / sigma^2 cancel (#384). The
-        // log takes the branch of the principal log of F.
+        // log takes the branch of log F continued in tau from tau = 0 (#392).
         std::complex<Real> sum34 = 0.0;
         for (Size i = kStar + 1; i <= n + 1; i++)
         {
@@ -318,12 +314,18 @@ namespace QuantLib
             }
             const std::complex<Real> zPart =
                 kpt == 0.0 ? std::complex<Real>(0.0) : 2.0 * kappa_ * theta_ * z_k * dTau / kpt;
-            // The branch is the principal log of F as written: m turns of 2 pi between it and x + log(1 + q). Where
-            // that F has overflowed, its log's angle no longer follows F's, so m isn't known and no value is returned.
-            const std::complex<Real> f = F(z_k, omega_tilde_k, dTau);
-            if (!std::isfinite(f.real()) || !std::isfinite(f.imag()))
-                return {std::numeric_limits<Real>::quiet_NaN(), std::numeric_limits<Real>::quiet_NaN()};
-            const Real m = std::round((std::log(f).imag() - x.imag() - l1.imag()) / (2.0 * M_PI));
+            // m: the turns of 2 pi between x + log(1 + q) and log F continued in tau from 0, where F is 1, without
+            // forming F where |x| >= 1e-4 (it overflows past Re x of about 710). Below, F is near 1 and its principal
+            // log is that branch. Where 1 + g is 0, F is e^-x.
+            std::complex<Real> logF;
+            if (small)
+                logF = std::log(F(z_k, omega_tilde_k, dTau));
+            else
+            {
+                const std::complex<Real> g = c / temp;
+                logF = 1.0 + g == 0.0 ? -x + std::log(0.5 * (1.0 - g)) : continuedLogOfF((1.0 - g) / (1.0 + g), x);
+            }
+            const Real m = std::round((logF.imag() - x.imag() - l1.imag()) / (2.0 * M_PI));
             sum34 += zPart - 2.0 * kappa_ * theta_ * (l1 + std::complex<Real>(0.0, 2.0 * M_PI * m)) / (sigma_ * sigma_);
         }
 
@@ -389,6 +391,15 @@ namespace QuantLib
         fixingTimes.insert(fixingTimes.begin(), pastFixings, -1.0);
         tauK.insert(tauK.begin(), pastFixings, -1.0);
 
+        if (fixingTimes.empty())
+        {
+            /* Used as an arithmetic engine's control variate, which leaves the past fixings out, throw what that
+               engine itself throws when no fixing is to come: it prices the control variate before it checks its
+               schedule. */
+            if (arguments_.averageType != Average::Geometric)
+                throw detail::PastFixingsOnly();
+            QL_FAIL("no fixing dates and no past fixings given");
+        }
         Size kStar = pastFixings;
 
         // Need the log of some discount factors to calculate the r-adjusted a factor (Eq 16)
@@ -398,13 +409,172 @@ namespace QuantLib
         Real prefactor = std::exp(runningLog / fixingTimes.size());
         Real adjustedStrike = strike / prefactor;
 
-        // Calculate the two terms in eq (23) - Phi(1,0) is real (asian forward) but need to type convert
-        Real term1 = 0.5 * (std::real(phiOnCarry(1, 0, startTime, expiryTime, kStar, fixingTimes, tauK, carry)) -
-                            adjustedStrike);
+        // Eq (23)'s first term, (F - K) / 2, with F = Phi(1), the forward of the geometric average. Where no fixing has
+        // passed and every fixing still to come falls on one date, the average is the spot on that date, and F is its
+        // forward, S0 D_q / D_r there, taken exactly: Phi(1) is ill-conditioned there where kappa < rho sigma, as
+        // 1 + g is 0 at s = 1 on the interval to that date (#392).
+        const bool oneDate = kStar == 0 && fixingTimes.front() == fixingTimes.back();
+        Real term1 =
+            0.5 * ((oneDate ? std::exp(logS0_ + carry.toFixing[0]) :
+                              std::real(phiOnCarry(1, 0, startTime, expiryTime, kStar, fixingTimes, tauK, carry))) -
+                   adjustedStrike);
+        const Real forward = 2.0 * term1 + adjustedStrike;
+        QL_REQUIRE(std::isfinite(forward), "non-finite forward of the average: " << forward);
 
-        Integrand integrand(startTime, expiryTime, kStar, fixingTimes, tauK, carry, adjustedStrike, this,
-                            xiRightLimit_);
-        Real term2 = integrator_(integrand) / M_PI;
+        /* Lewis's form on Re s = 1/2 (#392): the call is F less sqrt(K) / pi times the integral over u from 0 to
+           infinity of Re[Phi(1/2 + iu) e^{-iu log K}] / (u^2 + 1/4), so term2 is (F + K) / 2 less that. It takes one
+           Phi a node, and its integrand is finite at u = 0, so the integral starts there. Eqs (23)-(24) took two Phi a
+           node, on 128 Gauss-Legendre nodes from 1e-8 of a fixed cut-off of 100 to the cut-off. */
+        const Real logK = std::log(adjustedStrike), sqrtK = std::sqrt(adjustedStrike);
+        const std::complex<Real> i(0.0, 1.0);
+        const auto phi = [&](Real u)
+        { return phiOnCarry(0.5 + u * i, 0.0, startTime, expiryTime, kStar, fixingTimes, tauK, carry); };
+
+        /* Where the average is known, Phi(s) is F^s, and the integrand, with nothing random left, doesn't decay:
+           where no fixing is to come after today, or the variance starts at 0 and stays there (v0 = 0, with
+           theta or kappa 0). The integral is then min(F, K) exactly, so term2 is |F - K| / 2, which is |term1|,
+           and the price the discounted intrinsic value. */
+        const bool averageKnown =
+            (v0_ == 0.0 && (theta_ == 0.0 || kappa_ == 0.0)) ||
+            std::all_of(fixingTimes.begin() + kStar, fixingTimes.end(), [](Time t) { return t == 0.0; });
+        Real term2 = std::fabs(term1), U = 0.0;
+        Size used = 0;
+        if (!averageKnown)
+        {
+            /* The cut-off U. Beyond u the integrand's tail is at most K crit(u), crit(u) = u |Phi(1/2 + iu)| / (pi
+               sqrt(K) (u^2 + 1/4)), where |Phi| doesn't rise past u; U is where crit falls to relativeAccuracy / 100.
+               The search starts from Andersen and Piterbarg's limit, at the average's decay rate c and its Gaussian
+               variance V (the average weights each interval's variance by the share w of the fixings still to come
+               after it): it doubles while crit is above that (at most 64 times) or halves while crit at half is not
+               (down to 1), then bisects 30 times between the last two points. */
+            const Real eps = relativeAccuracy_ / 100.0;
+            const Size nFixings = fixingTimes.size();
+            Real sumW = 0.0, sumW2 = 0.0;
+            for (Size k = kStar + 1; k <= nFixings; ++k)
+            {
+                const Real w = Real(nFixings - k + 1) / Real(nFixings), dTau = tauK[k] - tauK[k - 1];
+                sumW += dTau * w;
+                sumW2 += dTau * w * w;
+            }
+            const Real c = std::sqrt(1.0 - rho_ * rho_) / sigma_ *
+                           (v0_ * Real(nFixings - kStar) / Real(nFixings) + kappa_ * theta_ * sumW);
+            const Real V = (theta_ + (v0_ - theta_) * detail::decayRatio(kappa_ * expiryTime)) * sumW2;
+            U = c > 0.0 ? AnalyticHestonEngine::Integration::andersenPiterbargIntegrationLimit(c, eps, V, 1.0) :
+                          (V > 0.0 ? std::sqrt(-2.0 * std::log(eps) / V) : 1.0);
+            const auto crit = [&](Real u)
+            {
+                const Real bound = u * std::abs(phi(u)) / (M_PI * sqrtK * (u * u + 0.25));
+                QL_REQUIRE(std::isfinite(bound), "non-finite integrand bound at u = " << u);
+                return bound;
+            };
+            if (crit(U) > eps)
+            {
+                Real lo = U, hi = 2.0 * U;
+                for (Size doublings = 0; doublings < 64 && crit(hi) > eps; ++doublings)
+                {
+                    lo = hi;
+                    hi *= 2.0;
+                }
+                for (Size b = 0; b < 30; ++b)
+                {
+                    const Real mid = 0.5 * (lo + hi);
+                    (crit(mid) > eps ? lo : hi) = mid;
+                }
+                U = hi;
+            }
+            else
+            {
+                Real hi = U;
+                while (hi > 1.0 && crit(0.5 * hi) <= eps)
+                    hi *= 0.5;
+                if (hi < U && hi > 1.0)
+                {
+                    Real lo = 0.5 * hi;
+                    for (Size b = 0; b < 30; ++b)
+                    {
+                        const Real mid = 0.5 * (lo + hi);
+                        (crit(mid) > eps ? lo : hi) = mid;
+                    }
+                }
+                U = hi;
+            }
+
+            /* Panels [0, 1], [1, 2], [2, 4], ... up to U. At each panel end, the rate at which the integrand's phase
+               turns, |arg(Phi(1/2 + i(u + d)) e^{-id log K} / Phi(1/2 + iu))| / d, the larger of its values at steps d
+               and d / 2, d = 1e-3 max(1, 1e-6 u). A panel with p > 1 periods at the larger of its ends' rates is split
+               into ceil(p) equal pieces, each integrated by adaptive Gauss-Kronrod from 15 points: on a wider piece,
+               the 15- and 7-point estimates can agree with each other and both be wrong. Where the pieces need more
+               evaluations than the budget, the price is refused. */
+            std::vector<Real> edges{0.0};
+            for (Real e = 1.0; e < U; e *= 2.0)
+                edges.push_back(e);
+            edges.push_back(U);
+            const Size panels = edges.size() - 1;
+            const auto rate = [&](Real u)
+            {
+                const Real d = 1e-3 * std::max(1.0, 1e-6 * u);
+                const std::complex<Real> p0 = phi(u);
+                const Real r1 = std::fabs(std::arg(phi(u + d) * std::polar(1.0, -d * logK) / p0) / d),
+                           r2 = std::fabs(std::arg(phi(u + 0.5 * d) * std::polar(1.0, -0.5 * d * logK) / p0) /
+                                          (0.5 * d));
+                QL_REQUIRE(std::isfinite(r1) && std::isfinite(r2), "non-finite phase rate at u = " << u);
+                return std::max(r1, r2);
+            };
+            std::vector<Real> rates(panels + 1);
+            for (Size j = 0; j <= panels; ++j)
+                rates[j] = rate(edges[j]);
+            std::vector<Size> pieces(panels, 1);
+            Real needed = 0.0;
+            for (Size j = 0; j < panels; ++j)
+            {
+                const Real periods = (edges[j + 1] - edges[j]) * std::max(rates[j], rates[j + 1]) / (2.0 * M_PI);
+                // more pieces than any budget could take are refused below, whatever their count
+                if (periods > 1.0)
+                    pieces[j] = Size(std::min(std::ceil(periods), 1e15));
+                needed += 15.0 * Real(pieces[j]);
+            }
+            QL_REQUIRE(needed <= Real(maxEvaluations_), "maximum number of function evaluations exceeded: "
+                                                            << needed
+                                                            << " needed to resolve the integrand's oscillation");
+
+            /* The tolerance, relativeAccuracy times the larger of F and K, is shared out equally between the panels,
+               and a panel's between its pieces. The integrand is taken over the power of two 2^e at or below the larger
+               of F and K, which leaves every sum and comparison the integrator makes the same to the bit, and the
+               integral, times 2^e again, too; but the tolerance it sees, relativeAccuracy (F or K) / 2^e over the
+               pieces, is then above its floor, QL_EPSILON, whatever the units of S and K, unless a piece's share is
+               below about 2.2e-16 of relativeAccuracy. */
+            const Real scale = std::ldexp(1.0, std::ilogb(std::max(forward, adjustedStrike)));
+            const Real tolerance = relativeAccuracy_ * (std::max(forward, adjustedStrike) / scale) / Real(panels);
+            const Size mostPieces = *std::max_element(pieces.begin(), pieces.end());
+            QL_REQUIRE(tolerance / Real(mostPieces) > QL_EPSILON,
+                       "the accuracy asked for, " << relativeAccuracy_ << " shared between " << panels
+                                                  << " panels and up to " << mostPieces
+                                                  << " pieces a panel, is below what the integrator resolves");
+            const auto scaled = [&](Real u)
+            { return sqrtK / M_PI / scale * std::real(phi(u) * std::exp(-u * logK * i)) / (u * u + 0.25); };
+            Size piecesLeft = std::accumulate(pieces.begin(), pieces.end(), Size(0));
+            Real integral = 0.0;
+            for (Size j = 0; j < panels; ++j)
+            {
+                const Real width = (edges[j + 1] - edges[j]) / Real(pieces[j]);
+                Real part = 0.0;
+                for (Size k = 0; k < pieces[j]; ++k, --piecesLeft)
+                {
+                    // refinements of earlier pieces may have taken what the pieces still to come need
+                    QL_REQUIRE(maxEvaluations_ - used >= 15 * piecesLeft,
+                               "maximum number of function evaluations exceeded: "
+                                   << maxEvaluations_ - used << " left for the " << piecesLeft
+                                   << " pieces still to integrate, as refinements took the rest");
+                    const Real lo = edges[j] + width * Real(k),
+                               hi = k + 1 == pieces[j] ? edges[j + 1] : edges[j] + width * Real(k + 1);
+                    GaussKronrodAdaptive integrator(tolerance / Real(pieces[j]), maxEvaluations_ - used, 0);
+                    part += integrator(scaled, lo, hi);
+                    used += integrator.numberOfEvaluations();
+                }
+                integral += part;
+            }
+            term2 = 0.5 * (forward + adjustedStrike) - scale * integral;
+        }
 
         // Apply the payoff functions
         Real value = 0.0;
@@ -428,7 +598,8 @@ namespace QuantLib
         results_.additionalResults["expiryTime"] = expiryTime;
         results_.additionalResults["term1"] = term1;
         results_.additionalResults["term2"] = term2;
-        results_.additionalResults["xiRightLimit"] = xiRightLimit_;
+        results_.additionalResults["cutoff"] = U;
+        results_.additionalResults["evaluations"] = used;
         results_.additionalResults["fixingTimes"] = fixingTimes;
         results_.additionalResults["tauK"] = tauK;
         results_.additionalResults["adjustedStrike"] = adjustedStrike;
