@@ -59,6 +59,158 @@ namespace QuantLib
         }
     }
 
+    namespace detail
+    {
+
+        LewisIntegral lewisIntegral(const std::function<std::complex<Real>(Real)>& phi,
+                                    Real forward,
+                                    Real strike,
+                                    Real cutoff,
+                                    Real relativeAccuracy,
+                                    Size maxEvaluations)
+        {
+            /* The cut-off U. Beyond u the integrand's tail is at most K crit(u), crit(u) = u |phi(u)| / (pi sqrt(K)
+               (u^2 + 1/4)), where |phi| doesn't rise past u; U is where crit falls to relativeAccuracy / 100. The
+               search starts from the cut-off given: it doubles while crit is above that (at most 64 times) or halves
+               while crit at half is not (down to 1), then bisects 30 times between the last two points. */
+            const Real eps = relativeAccuracy / 100.0;
+            const Real logK = std::log(strike), sqrtK = std::sqrt(strike);
+            const std::complex<Real> i(0.0, 1.0);
+            Real U = cutoff;
+            Size used = 0;
+            const auto crit = [&](Real u)
+            {
+                const Real bound = u * std::abs(phi(u)) / (M_PI * sqrtK * (u * u + 0.25));
+                QL_REQUIRE(std::isfinite(bound), "non-finite integrand bound at u = " << u);
+                return bound;
+            };
+            if (crit(U) > eps)
+            {
+                Real lo = U, hi = 2.0 * U;
+                for (Size doublings = 0; doublings < 64 && crit(hi) > eps; ++doublings)
+                {
+                    lo = hi;
+                    hi *= 2.0;
+                }
+                for (Size b = 0; b < 30; ++b)
+                {
+                    const Real mid = 0.5 * (lo + hi);
+                    (crit(mid) > eps ? lo : hi) = mid;
+                }
+                U = hi;
+            }
+            else
+            {
+                Real hi = U;
+                while (hi > 1.0 && crit(0.5 * hi) <= eps)
+                    hi *= 0.5;
+                if (hi < U && hi > 1.0)
+                {
+                    Real lo = 0.5 * hi;
+                    for (Size b = 0; b < 30; ++b)
+                    {
+                        const Real mid = 0.5 * (lo + hi);
+                        (crit(mid) > eps ? lo : hi) = mid;
+                    }
+                }
+                U = hi;
+            }
+
+            /* Panels [0, 1], [1, 2], [2, 4], ... up to U. At each panel end, the rate at which the integrand's phase
+               turns, |arg(Phi(1/2 + i(u + d)) e^{-id log K} / Phi(1/2 + iu))| / d, the larger of its values at steps d
+               and d / 2, d = 1e-3 max(1, 1e-6 u). A panel with p > 1 periods at the larger of its ends' rates is split
+               into ceil(p) equal pieces, each integrated by adaptive Gauss-Kronrod from 15 points: on a wider piece,
+               the 15- and 7-point estimates can agree with each other and both be wrong. Where the pieces need more
+               evaluations than the budget, the price is refused. */
+            std::vector<Real> edges{0.0};
+            for (Real e = 1.0; e < U; e *= 2.0)
+                edges.push_back(e);
+            edges.push_back(U);
+            const Size panels = edges.size() - 1;
+            const auto rate = [&](Real u)
+            {
+                const Real d = 1e-3 * std::max(1.0, 1e-6 * u);
+                const std::complex<Real> p0 = phi(u);
+                const Real r1 = std::fabs(std::arg(phi(u + d) * std::polar(1.0, -d * logK) / p0) / d),
+                           r2 = std::fabs(std::arg(phi(u + 0.5 * d) * std::polar(1.0, -0.5 * d * logK) / p0) /
+                                          (0.5 * d));
+                QL_REQUIRE(std::isfinite(r1) && std::isfinite(r2), "non-finite phase rate at u = " << u);
+                return std::max(r1, r2);
+            };
+            std::vector<Real> rates(panels + 1);
+            for (Size j = 0; j <= panels; ++j)
+                rates[j] = rate(edges[j]);
+            std::vector<Size> pieces(panels, 1);
+            Real needed = 0.0;
+            for (Size j = 0; j < panels; ++j)
+            {
+                const Real periods = (edges[j + 1] - edges[j]) * std::max(rates[j], rates[j + 1]) / (2.0 * M_PI);
+                // more pieces than any budget could take are refused below, whatever their count
+                if (periods > 1.0)
+                    pieces[j] = Size(std::min(std::ceil(periods), 1e15));
+                needed += 15.0 * Real(pieces[j]);
+            }
+            QL_REQUIRE(needed <= Real(maxEvaluations), "maximum number of function evaluations exceeded: "
+                                                           << needed
+                                                           << " needed to resolve the integrand's oscillation");
+
+            /* The tolerance, relativeAccuracy times the larger of F and K, is shared out equally between the panels,
+               and a panel's between its pieces. The integrand is taken over the power of two 2^e at or below the larger
+               of F and K, which leaves every sum and comparison the integrator makes the same to the bit, and the
+               integral, times 2^e again, too; but the tolerance it sees, relativeAccuracy (F or K) / 2^e over the
+               pieces, is then above its floor, QL_EPSILON, whatever the units of S and K, unless a piece's share is
+               below about 2.2e-16 of relativeAccuracy. */
+            const Real scale = std::ldexp(1.0, std::ilogb(std::max(forward, strike)));
+            const Real tolerance = relativeAccuracy * (std::max(forward, strike) / scale) / Real(panels);
+            const Size mostPieces = *std::max_element(pieces.begin(), pieces.end());
+            QL_REQUIRE(tolerance / Real(mostPieces) > QL_EPSILON,
+                       "the accuracy asked for, " << relativeAccuracy << " shared between " << panels
+                                                  << " panels and up to " << mostPieces
+                                                  << " pieces a panel, is below what the integrator resolves");
+            const auto scaled = [&](Real u)
+            { return sqrtK / M_PI / scale * std::real(phi(u) * std::exp(-u * logK * i)) / (u * u + 0.25); };
+            Size piecesLeft = std::accumulate(pieces.begin(), pieces.end(), Size(0));
+            Real integral = 0.0;
+            for (Size j = 0; j < panels; ++j)
+            {
+                const Real width = (edges[j + 1] - edges[j]) / Real(pieces[j]);
+                Real part = 0.0;
+                for (Size k = 0; k < pieces[j]; ++k, --piecesLeft)
+                {
+                    // refinements of earlier pieces may have taken what the pieces still to come need
+                    QL_REQUIRE(maxEvaluations - used >= 15 * piecesLeft,
+                               "maximum number of function evaluations exceeded: "
+                                   << maxEvaluations - used << " left for the " << piecesLeft
+                                   << " pieces still to integrate, as refinements took the rest");
+                    const Real lo = edges[j] + width * Real(k),
+                               hi = k + 1 == pieces[j] ? edges[j + 1] : edges[j] + width * Real(k + 1);
+                    GaussKronrodAdaptive integrator(tolerance / Real(pieces[j]), maxEvaluations - used, 0);
+                    part += integrator(scaled, lo, hi);
+                    used += integrator.numberOfEvaluations();
+                }
+                integral += part;
+            }
+            return {scale * integral, U, used};
+        }
+
+        bool negligibleTimeValue(const std::function<Real(Real)>& logMoment,
+                                 Real forward,
+                                 Real strike,
+                                 Real relativeAccuracy)
+        {
+            /* At any p above 1 where K is above F, and at any p below 0 where K is below it, the time value is at most
+               K^(1 - p) times the moment of order p, as (A - K)+ or (K - A)+ is at most K (A / K)^p, if that moment is
+               finite. By Jensen's inequality it takes a p, or 1 - p, of at least -log(relativeAccuracy) / |log(F / K)|,
+               and the nearer p is to [0, 1], the surer is its moment to be finite. Of 1,973 random options that needed
+               more than 100,000 evaluations 1.1 times that settled 1,967, and no multiple from 1.02 to 5 settled the
+               other six (#397). */
+            const Real logF = std::log(forward), logK = std::log(strike), logAccuracy = std::log(relativeAccuracy);
+            const Real q = std::max(1.5, 1.1 * std::fabs(logAccuracy / (logK - logF))), p = logK > logF ? q : 1.0 - q;
+            return logMoment(p) + (1.0 - p) * logK <= logAccuracy + std::max(logK, logF);
+        }
+
+    }
+
     AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::AnalyticDiscreteGeometricAveragePriceAsianHestonEngine(
         ext::shared_ptr<HestonProcess> process, Real relativeAccuracy, Size maxEvaluations)
     : process_(std::move(process)), relativeAccuracy_(relativeAccuracy), maxEvaluations_(maxEvaluations)
@@ -461,15 +613,6 @@ namespace QuantLib
         const Real forward = 2.0 * term1 + adjustedStrike;
         QL_REQUIRE(std::isfinite(forward), "non-finite forward of the average: " << forward);
 
-        /* Lewis's form on Re s = 1/2 (#392): the call is F less sqrt(K) / pi times the integral over u from 0 to
-           infinity of Re[Phi(1/2 + iu) e^{-iu log K}] / (u^2 + 1/4), so term2 is (F + K) / 2 less that. It takes one
-           Phi a node, and its integrand is finite at u = 0, so the integral starts there. Eqs (23)-(24) took two Phi a
-           node, on 128 Gauss-Legendre nodes from 1e-8 of a fixed cut-off of 100 to the cut-off. */
-        const Real logK = std::log(adjustedStrike), sqrtK = std::sqrt(adjustedStrike);
-        const std::complex<Real> i(0.0, 1.0);
-        const auto phi = [&](Real u)
-        { return phiOnCarry(0.5 + u * i, 0.0, startTime, expiryTime, kStar, fixingTimes, tauK, carry); };
-
         /* Where the average is known, Phi(s) is F^s, and the integrand, with nothing random left, doesn't decay:
            where no fixing is to come after today, or the variance starts at 0 and stays there (v0 = 0, with
            theta or kappa 0). The integral is then min(F, K) exactly, so term2 is |F - K| / 2, which is |term1|,
@@ -480,30 +623,21 @@ namespace QuantLib
             std::all_of(fixingTimes.begin() + kStar, fixingTimes.end(), [](Time t) { return t == 0.0; });
         /* Far from the forward for the average's deviation, the time value is below the accuracy asked, while the
            integrand still turns at the rate |log(F / K)| up to a cut-off that grows as the fixings pass: hundreds of
-           thousands of evaluations (#397). At any p above 1 where K is above F, and at any p below 0 where K is below
-           it, the time value is at most K^(1 - p) Phi(p), as (A - K)+ or (K - A)+ is at most K (A / K)^p, if that
-           moment is finite. Where this is at most relativeAccuracy times the larger of F and K, the price is the
-           discounted intrinsic value. By Jensen's inequality it takes a p, or 1 - p, of at least
-           -log(relativeAccuracy) / |log(F / K)|, and the nearer p is to [0, 1], the surer is its moment to be finite.
-           Of 1,973 random options that needed more than 100,000 evaluations 1.1 times that settled 1,967, and no
-           multiple from 1.02 to 5 settled the other six. */
-        const auto timeValueNegligible = [&]()
-        {
-            const Real logF = std::log(forward), logAccuracy = std::log(relativeAccuracy_);
-            const Real q = std::max(1.5, 1.1 * std::fabs(logAccuracy / (logK - logF))), p = logK > logF ? q : 1.0 - q;
-            return logMoment(p, expiryTime, kStar, fixingTimes, tauK, carry) + (1.0 - p) * logK <=
-                   logAccuracy + std::max(logK, logF);
-        };
+           thousands of evaluations (#397). Where a moment bounds the time value by that accuracy, the price is the
+           discounted intrinsic value. */
+        const auto logMomentOfOrder = [&](Real p) { return logMoment(p, expiryTime, kStar, fixingTimes, tauK, carry); };
         Real term2 = std::fabs(term1), U = 0.0;
         Size used = 0;
-        if (!averageKnown && adjustedStrike > 0.0 && !timeValueNegligible())
+        if (!averageKnown && adjustedStrike > 0.0 &&
+            !detail::negligibleTimeValue(logMomentOfOrder, forward, adjustedStrike, relativeAccuracy_))
         {
-            /* The cut-off U. Beyond u the integrand's tail is at most K crit(u), crit(u) = u |Phi(1/2 + iu)| / (pi
-               sqrt(K) (u^2 + 1/4)), where |Phi| doesn't rise past u; U is where crit falls to relativeAccuracy / 100.
-               The search starts from Andersen and Piterbarg's limit, at the average's decay rate c and its Gaussian
-               variance V (the average weights each interval's variance by the share w of the fixings still to come
-               after it): it doubles while crit is above that (at most 64 times) or halves while crit at half is not
-               (down to 1), then bisects 30 times between the last two points. */
+            /* Lewis's form on Re s = 1/2 (#392): the call is F less sqrt(K) / pi times the integral over u from 0 to
+               infinity of Re[Phi(1/2 + iu) e^{-iu log K}] / (u^2 + 1/4), so term2 is (F + K) / 2 less that. It takes
+               one Phi a node, and its integrand is finite at u = 0, so the integral starts there. Eqs (23)-(24) took
+               two Phi a node, on 128 Gauss-Legendre nodes from 1e-8 of a fixed cut-off of 100 to the cut-off. The
+               search for the cut-off starts from Andersen and Piterbarg's limit, at the average's decay rate c and its
+               Gaussian variance V (the average weights each interval's variance by the share w of the fixings still to
+               come after it). */
             const Real eps = relativeAccuracy_ / 100.0;
             const Size nFixings = fixingTimes.size();
             Real sumW = 0.0, sumW2 = 0.0;
@@ -516,121 +650,19 @@ namespace QuantLib
             const Real c = std::sqrt(1.0 - rho_ * rho_) / sigma_ *
                            (v0_ * Real(nFixings - kStar) / Real(nFixings) + kappa_ * theta_ * sumW);
             const Real V = (theta_ + (v0_ - theta_) * detail::decayRatio(kappa_ * expiryTime)) * sumW2;
-            U = c > 0.0 ? AnalyticHestonEngine::Integration::andersenPiterbargIntegrationLimit(c, eps, V, 1.0) :
+            const Real cutoff =
+                c > 0.0 ? AnalyticHestonEngine::Integration::andersenPiterbargIntegrationLimit(c, eps, V, 1.0) :
                           (V > 0.0 ? std::sqrt(-2.0 * std::log(eps) / V) : 1.0);
-            const auto crit = [&](Real u)
+            const auto phi = [&](Real u)
             {
-                const Real bound = u * std::abs(phi(u)) / (M_PI * sqrtK * (u * u + 0.25));
-                QL_REQUIRE(std::isfinite(bound), "non-finite integrand bound at u = " << u);
-                return bound;
+                return phiOnCarry(std::complex<Real>(0.5, u), 0.0, startTime, expiryTime, kStar, fixingTimes, tauK,
+                                  carry);
             };
-            if (crit(U) > eps)
-            {
-                Real lo = U, hi = 2.0 * U;
-                for (Size doublings = 0; doublings < 64 && crit(hi) > eps; ++doublings)
-                {
-                    lo = hi;
-                    hi *= 2.0;
-                }
-                for (Size b = 0; b < 30; ++b)
-                {
-                    const Real mid = 0.5 * (lo + hi);
-                    (crit(mid) > eps ? lo : hi) = mid;
-                }
-                U = hi;
-            }
-            else
-            {
-                Real hi = U;
-                while (hi > 1.0 && crit(0.5 * hi) <= eps)
-                    hi *= 0.5;
-                if (hi < U && hi > 1.0)
-                {
-                    Real lo = 0.5 * hi;
-                    for (Size b = 0; b < 30; ++b)
-                    {
-                        const Real mid = 0.5 * (lo + hi);
-                        (crit(mid) > eps ? lo : hi) = mid;
-                    }
-                }
-                U = hi;
-            }
-
-            /* Panels [0, 1], [1, 2], [2, 4], ... up to U. At each panel end, the rate at which the integrand's phase
-               turns, |arg(Phi(1/2 + i(u + d)) e^{-id log K} / Phi(1/2 + iu))| / d, the larger of its values at steps d
-               and d / 2, d = 1e-3 max(1, 1e-6 u). A panel with p > 1 periods at the larger of its ends' rates is split
-               into ceil(p) equal pieces, each integrated by adaptive Gauss-Kronrod from 15 points: on a wider piece,
-               the 15- and 7-point estimates can agree with each other and both be wrong. Where the pieces need more
-               evaluations than the budget, the price is refused. */
-            std::vector<Real> edges{0.0};
-            for (Real e = 1.0; e < U; e *= 2.0)
-                edges.push_back(e);
-            edges.push_back(U);
-            const Size panels = edges.size() - 1;
-            const auto rate = [&](Real u)
-            {
-                const Real d = 1e-3 * std::max(1.0, 1e-6 * u);
-                const std::complex<Real> p0 = phi(u);
-                const Real r1 = std::fabs(std::arg(phi(u + d) * std::polar(1.0, -d * logK) / p0) / d),
-                           r2 = std::fabs(std::arg(phi(u + 0.5 * d) * std::polar(1.0, -0.5 * d * logK) / p0) /
-                                          (0.5 * d));
-                QL_REQUIRE(std::isfinite(r1) && std::isfinite(r2), "non-finite phase rate at u = " << u);
-                return std::max(r1, r2);
-            };
-            std::vector<Real> rates(panels + 1);
-            for (Size j = 0; j <= panels; ++j)
-                rates[j] = rate(edges[j]);
-            std::vector<Size> pieces(panels, 1);
-            Real needed = 0.0;
-            for (Size j = 0; j < panels; ++j)
-            {
-                const Real periods = (edges[j + 1] - edges[j]) * std::max(rates[j], rates[j + 1]) / (2.0 * M_PI);
-                // more pieces than any budget could take are refused below, whatever their count
-                if (periods > 1.0)
-                    pieces[j] = Size(std::min(std::ceil(periods), 1e15));
-                needed += 15.0 * Real(pieces[j]);
-            }
-            QL_REQUIRE(needed <= Real(maxEvaluations_), "maximum number of function evaluations exceeded: "
-                                                            << needed
-                                                            << " needed to resolve the integrand's oscillation");
-
-            /* The tolerance, relativeAccuracy times the larger of F and K, is shared out equally between the panels,
-               and a panel's between its pieces. The integrand is taken over the power of two 2^e at or below the larger
-               of F and K, which leaves every sum and comparison the integrator makes the same to the bit, and the
-               integral, times 2^e again, too; but the tolerance it sees, relativeAccuracy (F or K) / 2^e over the
-               pieces, is then above its floor, QL_EPSILON, whatever the units of S and K, unless a piece's share is
-               below about 2.2e-16 of relativeAccuracy. */
-            const Real scale = std::ldexp(1.0, std::ilogb(std::max(forward, adjustedStrike)));
-            const Real tolerance = relativeAccuracy_ * (std::max(forward, adjustedStrike) / scale) / Real(panels);
-            const Size mostPieces = *std::max_element(pieces.begin(), pieces.end());
-            QL_REQUIRE(tolerance / Real(mostPieces) > QL_EPSILON,
-                       "the accuracy asked for, " << relativeAccuracy_ << " shared between " << panels
-                                                  << " panels and up to " << mostPieces
-                                                  << " pieces a panel, is below what the integrator resolves");
-            const auto scaled = [&](Real u)
-            { return sqrtK / M_PI / scale * std::real(phi(u) * std::exp(-u * logK * i)) / (u * u + 0.25); };
-            Size piecesLeft = std::accumulate(pieces.begin(), pieces.end(), Size(0));
-            Real integral = 0.0;
-            for (Size j = 0; j < panels; ++j)
-            {
-                const Real width = (edges[j + 1] - edges[j]) / Real(pieces[j]);
-                Real part = 0.0;
-                for (Size k = 0; k < pieces[j]; ++k, --piecesLeft)
-                {
-                    // refinements of earlier pieces may have taken what the pieces still to come need
-                    QL_REQUIRE(maxEvaluations_ - used >= 15 * piecesLeft,
-                               "maximum number of function evaluations exceeded: "
-                                   << maxEvaluations_ - used << " left for the " << piecesLeft
-                                   << " pieces still to integrate, as refinements took the rest");
-                    const Real lo = edges[j] + width * Real(k),
-                               hi = k + 1 == pieces[j] ? edges[j + 1] : edges[j] + width * Real(k + 1);
-                    GaussKronrodAdaptive integrator(tolerance / Real(pieces[j]), maxEvaluations_ - used, 0);
-                    part += integrator(scaled, lo, hi);
-                    used += integrator.numberOfEvaluations();
-                }
-                integral += part;
-            }
-            term2 = 0.5 * (forward + adjustedStrike) - scale * integral;
+            const detail::LewisIntegral integral =
+                detail::lewisIntegral(phi, forward, adjustedStrike, cutoff, relativeAccuracy_, maxEvaluations_);
+            U = integral.cutoff;
+            used = integral.evaluations;
+            term2 = 0.5 * (forward + adjustedStrike) - integral.value;
         }
 
         // Apply the payoff functions
