@@ -24,6 +24,7 @@
 #include <ql/pricingengines/vanilla/analytichestonengine.hpp>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <utility>
 
@@ -274,6 +275,19 @@ namespace QuantLib
                                                                                           const std::vector<Time>& tauK,
                                                                                           const Carry& carry) const
     {
+        return std::exp(logPhiOnCarry(s, w, t, T, kStar, t_n, tauK, carry));
+    }
+
+    std::complex<Real>
+    AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::logPhiOnCarry(const std::complex<Real> s,
+                                                                          const std::complex<Real> w,
+                                                                          Time t,
+                                                                          Time T,
+                                                                          Size kStar,
+                                                                          const std::vector<Time>& t_n,
+                                                                          const std::vector<Time>& tauK,
+                                                                          const Carry& carry) const
+    {
 
         // Clear the mutable lookup map before evaluating Phi
         omegaTildeLookupTable_ = std::map<Size, std::complex<Real>>();
@@ -329,7 +343,33 @@ namespace QuantLib
             sum34 += zPart - 2.0 * kappa_ * theta_ * (l1 + std::complex<Real>(0.0, 2.0 * M_PI * m)) / (sigma_ * sigma_);
         }
 
-        return std::exp(aTerm + omegaTerm + sum34);
+        return aTerm + omegaTerm + sum34;
+    }
+
+    Real AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::logMoment(Real p,
+                                                                           Time T,
+                                                                           Size kStar,
+                                                                           const std::vector<Time>& t_n,
+                                                                           const std::vector<Time>& tauK,
+                                                                           const Carry& carry) const
+    {
+        const Real result = std::real(logPhiOnCarry(p, 0.0, 0.0, T, kStar, t_n, tauK, carry));
+        /* The moment is finite where on each interval F stays above 0 from the interval's end, where it is 1, back to
+           its start; beyond F's first zero the formula goes on giving numbers that are no moments. At a real p, with
+           d = kappa^2 - 2 z sigma^2, m = sqrt|d|, c = kappa - omega~ sigma^2 and x = tau m / 2, F is
+           cosh x + (c / m) sinh x where d > 0, which has a zero only where c < -m, at x = atanh(-m / c), and
+           cos x + (c / m) sin x where d < 0, whose first zero is at x = atan2(m, -c). */
+        const Size n = t_n.size();
+        for (Size k = kStar + 1; k <= n + 1; ++k)
+        {
+            const Real d = kappa_ * kappa_ - 2.0 * std::real(z(p, 0.0, k, n)) * sigma_ * sigma_;
+            const Real c = kappa_ - std::real(omega_tilde(p, 0.0, k, kStar, n, tauK)) * sigma_ * sigma_;
+            const Real m = std::sqrt(std::fabs(d)), x = 0.5 * (tauK[k] - tauK[k - 1]) * m;
+            const bool finite = d > 0.0 ? c >= -m || x < std::atanh(-m / c) : x < std::atan2(m, -c);
+            if (!finite)
+                return std::numeric_limits<Real>::infinity();
+        }
+        return result;
     }
 
     void AnalyticDiscreteGeometricAveragePriceAsianHestonEngine::calculate() const
@@ -438,9 +478,25 @@ namespace QuantLib
         const bool averageKnown =
             (v0_ == 0.0 && (theta_ == 0.0 || kappa_ == 0.0)) ||
             std::all_of(fixingTimes.begin() + kStar, fixingTimes.end(), [](Time t) { return t == 0.0; });
+        /* Far from the forward for the average's deviation, the time value is below the accuracy asked, while the
+           integrand still turns at the rate |log(F / K)| up to a cut-off that grows as the fixings pass: hundreds of
+           thousands of evaluations (#397). At any p above 1 where K is above F, and at any p below 0 where K is below
+           it, the time value is at most K^(1 - p) Phi(p), as (A - K)+ or (K - A)+ is at most K (A / K)^p, if that
+           moment is finite. Where this is at most relativeAccuracy times the larger of F and K, the price is the
+           discounted intrinsic value. By Jensen's inequality it takes a p, or 1 - p, of at least
+           -log(relativeAccuracy) / |log(F / K)|, and the nearer p is to [0, 1], the surer is its moment to be finite.
+           Of 1,973 random options that needed more than 100,000 evaluations 1.1 times that settled 1,967, and no
+           multiple from 1.02 to 5 settled the other six. */
+        const auto timeValueNegligible = [&]()
+        {
+            const Real logF = std::log(forward), logAccuracy = std::log(relativeAccuracy_);
+            const Real q = std::max(1.5, 1.1 * std::fabs(logAccuracy / (logK - logF))), p = logK > logF ? q : 1.0 - q;
+            return logMoment(p, expiryTime, kStar, fixingTimes, tauK, carry) + (1.0 - p) * logK <=
+                   logAccuracy + std::max(logK, logF);
+        };
         Real term2 = std::fabs(term1), U = 0.0;
         Size used = 0;
-        if (!averageKnown && adjustedStrike > 0.0)
+        if (!averageKnown && adjustedStrike > 0.0 && !timeValueNegligible())
         {
             /* The cut-off U. Beyond u the integrand's tail is at most K crit(u), crit(u) = u |Phi(1/2 + iu)| / (pi
                sqrt(K) (u^2 + 1/4)), where |Phi| doesn't rise past u; U is where crit falls to relativeAccuracy / 100.

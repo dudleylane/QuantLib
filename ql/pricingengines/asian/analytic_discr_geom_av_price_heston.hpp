@@ -92,9 +92,14 @@ namespace QuantLib
         forward, taken exactly. Where the average is known, as where no
         fixing is to come after today or the variance starts at 0 and
         stays there, and at a strike at or below 0, the price is its
-        discounted intrinsic value, with no integral taken. A schedule
-        with no fixings, past or to come, is refused, as is a running
-        product of past fixings that isn't finite.
+        discounted intrinsic value, with no integral taken. So it is
+        where a moment of the average bounds the time value by
+        relativeAccuracy times the larger of F and K: at strikes far
+        from F for the average's deviation, where the integrand would
+        turn thousands of times, as on most strikes once most of the
+        fixings have passed. A schedule with no fixings, past or to
+        come, is refused, as is a running product of past fixings that
+        isn't finite.
 
         \ingroup asianengines
 
@@ -174,6 +179,24 @@ namespace QuantLib
                                       const std::vector<Time>& t_n,
                                       const std::vector<Time>& tauK,
                                       const Carry& carry) const;
+
+        // the logarithm of phiOnCarry()
+        std::complex<Real> logPhiOnCarry(std::complex<Real> s,
+                                         std::complex<Real> w,
+                                         Time t,
+                                         Time T,
+                                         Size kStar,
+                                         const std::vector<Time>& t_n,
+                                         const std::vector<Time>& tauK,
+                                         const Carry& carry) const;
+
+        // log Phi(p) from today at a real p, with w = 0, or infinity where the average has no such moment (#397)
+        Real logMoment(Real p,
+                       Time T,
+                       Size kStar,
+                       const std::vector<Time>& t_n,
+                       const std::vector<Time>& tauK,
+                       const Carry& carry) const;
 
         // Equation (11)
         std::complex<Real> F(const std::complex<Real>& z1, const std::complex<Real>& z2, Time tau) const;
