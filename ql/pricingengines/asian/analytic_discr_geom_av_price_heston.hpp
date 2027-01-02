@@ -27,7 +27,6 @@
 
 #include <ql/exercise.hpp>
 #include <ql/instruments/asianoption.hpp>
-#include <ql/math/integrals/gaussianquadratures.hpp>
 #include <ql/processes/hestonprocess.hpp>
 #include <complex>
 
@@ -59,9 +58,43 @@ namespace QuantLib
         sigma falls: the recursion for omega tilde (Equation 19), and
         kappa^2 theta (T - t) / sigma^2 against the sum of the logs of
         F, are recast so that neither forms them (#384). Terms in
-        1/sigma remain, so rounding still grows as sigma falls. Where
-        an interval's F, as published, isn't finite, the branch of its
-        log can't be followed, and the price is NaN (#392).
+        1/sigma remain, so rounding still grows as sigma falls.
+
+        Each interval's log F is taken on its branch continued in tau
+        from tau = 0, where F is 1, by counting F's crossings of its
+        negative real axis, and without forming F where it would
+        overflow (#392). The price comes from Lewis's form on
+        Re s = 1/2,
+
+        \f[
+        C = F - \frac{\sqrt{K}}{\pi} \int_0^\infty
+            \frac{\mathrm{Re}\left[\Phi(1/2 + iu) e^{-iu \log K}\right]}{u^2 + 1/4} du,
+        \f]
+
+        with F the average's forward and K the strike net of past
+        fixings, and puts by parity, in place of Equations 23 and 24 on
+        a fixed range. The cut-off is where the integrand's tail bound
+        falls to relativeAccuracy / 100 of K. The range up to it is cut
+        into panels [0, 1], [1, 2], [2, 4] and so on, each split into
+        as many equal pieces as it has periods of the integrand's
+        oscillation at the faster of its ends, and each piece is
+        integrated by adaptive Gauss-Kronrod, to relativeAccuracy times
+        the larger of F and K in all, though on the options measured
+        the terms in 1/sigma take some prices further off than that,
+        without an error, from a volatility of variance of 8e-8 down.
+        Where the pieces need more than maxEvaluations evaluations, the
+        price is refused: before any is integrated where 15 evaluations
+        a piece already need more, and otherwise once refinements have
+        spent them, which on the options measured happens only at a
+        volatility of variance of 2e-8 or less, where the terms in
+        1/sigma above dominate (#384). Where no fixing has passed and
+        every fixing still to come falls on one date, F is that date's
+        forward, taken exactly. Where the average is known, as where no
+        fixing is to come after today or the variance starts at 0 and
+        stays there, the price is its discounted intrinsic value, with no
+        integral taken. A schedule with no fixings, past or to come, is
+        refused, as is a running product of past fixings that isn't
+        finite.
 
         \ingroup asianengines
 
@@ -74,8 +107,23 @@ namespace QuantLib
     class AnalyticDiscreteGeometricAveragePriceAsianHestonEngine : public DiscreteAveragingAsianOption::engine
     {
       public:
-        explicit AnalyticDiscreteGeometricAveragePriceAsianHestonEngine(ext::shared_ptr<HestonProcess> process,
-                                                                        Real xiRightLimit = 100.0);
+        //! relativeAccuracy 1e-10 and maxEvaluations 100,000
+        explicit AnalyticDiscreteGeometricAveragePriceAsianHestonEngine(ext::shared_ptr<HestonProcess> process);
+        /*! relativeAccuracy is relative to the larger of the average's forward and the strike, net of past fixings:
+            the integral is taken to relativeAccuracy times that value, its cut-off where the integrand's tail bound
+            falls to relativeAccuracy / 100 of the strike, and the price is refused where that needs more than
+            maxEvaluations evaluations of the integrand.
+        */
+        AnalyticDiscreteGeometricAveragePriceAsianHestonEngine(ext::shared_ptr<HestonProcess> process,
+                                                               Real relativeAccuracy,
+                                                               Size maxEvaluations);
+        /*! \deprecated The integral's cut-off is found from its integrand, so xiRightLimit is ignored. Use one of
+                        the other constructors.
+                        Deprecated after version 1.0.0.
+        */
+        [[deprecated("The cut-off is found from the integrand; use a constructor without xiRightLimit")]]
+        AnalyticDiscreteGeometricAveragePriceAsianHestonEngine(ext::shared_ptr<HestonProcess> process,
+                                                               Real xiRightLimit);
         void calculate() const override;
 
         /*! Equation (21): the mean of exp(s Y + w log S(T)) seen from t, with Y the sum of log S over the times in t_n
@@ -103,14 +151,9 @@ namespace QuantLib
         // A lookup table for the reuslts of omega_tilde() to avoid repeated calls for given Phi call
         mutable std::map<Size, std::complex<Real>> omegaTildeLookupTable_;
 
-        // Cutoff parameter for integral in Eqs (23) and (24)
-        Real xiRightLimit_;
-
-        // Integrator for equation (23) and (24)
-        GaussLegendreIntegration integrator_;
-
-        // Integrand
-        class Integrand;
+        // The integral's accuracy, relative to the larger of the forward and the strike, and its budget (#392)
+        Real relativeAccuracy_;
+        Size maxEvaluations_;
 
         // The logs of the discount factors that Eq (16) needs: what the risk-free rate less the dividend yield comes to
         // until the start, the expiry and each fixing
@@ -134,8 +177,6 @@ namespace QuantLib
 
         // Equation (11)
         std::complex<Real> F(const std::complex<Real>& z1, const std::complex<Real>& z2, Time tau) const;
-
-        std::complex<Real> F_tilde(const std::complex<Real>& z1, const std::complex<Real>& z2, Time tau) const;
 
         // Equation (14)
         std::complex<Real> z(const std::complex<Real>& s, const std::complex<Real>& w, Size k, Size n) const;
