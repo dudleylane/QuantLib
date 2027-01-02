@@ -3247,6 +3247,73 @@ BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHestonKnownAverage
     BOOST_CHECK_EXCEPTION(seasonedOut.NPV(), Error, pastFixingsOnly);
 }
 
+BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHestonStrikesAtOrBelowZero)
+{
+    BOOST_TEST_MESSAGE("Testing analytic discrete geometric Asians under Heston struck at or below zero...");
+
+    // At a strike at or below 0 the call is exercised on every path and the put on none, so the call is worth the
+    // discounted forward of the average less the discounted strike, and the put nothing (#398). On one fixing to come
+    // the forward is the spot's; on more it comes from put-call parity at a strike of 100, where the engine integrates.
+
+    DayCounter dc = Actual365Fixed();
+    Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const Real s0 = 100.0;
+    const Rate r = 0.05, q = 0.01;
+    Handle<Quote> spot(ext::make_shared<SimpleQuote>(s0));
+    Handle<YieldTermStructure> rTS(flatRate(today, r, dc));
+    Handle<YieldTermStructure> qTS(flatRate(today, q, dc));
+    const auto process = ext::make_shared<HestonProcess>(rTS, qTS, spot, 0.09, 1.15, 0.0348, 0.39, -0.64);
+    const auto engine = ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianHestonEngine>(process);
+
+    const Date expiry = today + 60;
+    const DiscountFactor discount = rTS->discount(expiry);
+    struct Schedule
+    {
+        std::string description;
+        Real product;
+        Size past;
+        std::vector<Date> toCome;
+        Real forward;
+    };
+    const auto price = [&](const Schedule& schedule, Option::Type type, Real strike)
+    {
+        DiscreteAveragingAsianOption option(Average::Geometric, schedule.product, schedule.past, schedule.toCome,
+                                            ext::make_shared<PlainVanillaPayoff>(type, strike),
+                                            ext::make_shared<EuropeanExercise>(expiry));
+        option.setPricingEngine(engine);
+        return option.NPV();
+    };
+
+    std::vector<Schedule> schedules = {
+        {"one fixing to come", 1.0, 0, {today + 30}, s0 * std::exp((r - q) * dc.yearFraction(today, today + 30))},
+        {"two fixings to come", 1.0, 0, {today + 30, today + 60}, Null<Real>()},
+        {"two past fixings, two to come", 95.0 * 105.0, 2, {today + 30, today + 60}, Null<Real>()}};
+
+    const Real tolerance = 1e-12;
+    for (Schedule& schedule : schedules)
+    {
+        if (schedule.forward == Null<Real>())
+            schedule.forward =
+                100.0 + (price(schedule, Option::Call, 100.0) - price(schedule, Option::Put, 100.0)) / discount;
+        for (Real strike : {0.0, -1e-10, -10.0})
+        {
+            const Real expected = discount * (schedule.forward - strike);
+            const Real call = price(schedule, Option::Call, strike);
+            BOOST_CHECK_MESSAGE(std::fabs(call - expected) <= tolerance * expected,
+                                "failed to price a call struck at or below zero at its discounted intrinsic value"
+                                    << std::setprecision(17) << "\n    schedule:    " << schedule.description
+                                    << "\n    strike:      " << strike << "\n    calculated:  " << call
+                                    << "\n    expected:    " << expected << "\n    tolerance:   " << tolerance);
+            const Real put = price(schedule, Option::Put, strike);
+            BOOST_CHECK_MESSAGE(put == 0.0, "a put struck at or below zero isn't worth nothing"
+                                                << std::setprecision(17)
+                                                << "\n    schedule:    " << schedule.description
+                                                << "\n    strike:      " << strike << "\n    calculated:  " << put);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHestonUnits)
 {
     BOOST_TEST_MESSAGE("Testing analytic discrete geometric Asians under Heston in other units of the spot...");

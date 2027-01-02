@@ -91,10 +91,10 @@ namespace QuantLib
         every fixing still to come falls on one date, F is that date's
         forward, taken exactly. Where the average is known, as where no
         fixing is to come after today or the variance starts at 0 and
-        stays there, the price is its discounted intrinsic value, with no
-        integral taken. A schedule with no fixings, past or to come, is
-        refused, as is a running product of past fixings that isn't
-        finite.
+        stays there, and at a strike at or below 0, the price is its
+        discounted intrinsic value, with no integral taken. A schedule
+        with no fixings, past or to come, is refused, as is a running
+        product of past fixings that isn't finite.
 
         \ingroup asianengines
 
