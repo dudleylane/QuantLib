@@ -3314,6 +3314,92 @@ BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHestonStrikesAtOrB
     }
 }
 
+BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHestonTimeValueBound)
+{
+    BOOST_TEST_MESSAGE("Testing analytic discrete geometric Asians under Heston whose time value is negligible...");
+
+    // Once most of its fixings have passed the average hardly moves, and away from its forward the option is worth its
+    // discounted intrinsic value to far below the accuracy asked. The integral would take up to 685,905 evaluations
+    // there, more than the budget, so the engine first bounds the time value by a moment of the average (#397).
+
+    DayCounter dc = Actual365Fixed();
+    Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    Handle<Quote> spot(ext::make_shared<SimpleQuote>(1.0));
+    Handle<YieldTermStructure> rTS(flatRate(today, 0.05, dc));
+    Handle<YieldTermStructure> qTS(flatRate(today, 0.01, dc));
+    const auto price = [&](Size past, const std::vector<Date>& toCome, Real v0, Real kappa, Real theta, Real sigma,
+                           Real rho, Option::Type type, Real strike)
+    {
+        DiscreteAveragingAsianOption option(Average::Geometric, 1.0, past, toCome,
+                                            ext::make_shared<PlainVanillaPayoff>(type, strike),
+                                            ext::make_shared<EuropeanExercise>(toCome.back()));
+        option.setPricingEngine(ext::make_shared<AnalyticDiscreteGeometricAveragePriceAsianHestonEngine>(
+            ext::make_shared<HestonProcess>(rTS, qTS, spot, v0, kappa, theta, sigma, rho)));
+        return option.NPV();
+    };
+
+    // 250 past fixings at the spot and one to come, and strikes forty orders of magnitude away on four to come
+    const auto intrinsic = [&](Size past, const std::vector<Date>& toCome, const std::vector<Real>& strikes)
+    {
+        const auto at = [&](Option::Type type, Real strike)
+        { return price(past, toCome, 0.01, 0.3, 0.04, 1.0, 0.9, type, strike); };
+        const DiscountFactor discount = rTS->discount(toCome.back());
+        const Real forward = 1.0 + (at(Option::Call, 1.0) - at(Option::Put, 1.0)) / discount;
+        for (Real strike : strikes)
+        {
+            for (Option::Type type : {Option::Call, Option::Put})
+            {
+                const Real expected =
+                    discount * std::max(type == Option::Call ? forward - strike : strike - forward, 0.0);
+                const Real calculated = at(type, strike);
+                BOOST_CHECK_MESSAGE(
+                    std::fabs(calculated - expected) <= 1e-12 * expected,
+                    "failed to price an option of negligible time value at its discounted intrinsic value"
+                        << std::setprecision(17) << "\n    past fixings:  " << past << "\n    last fixing:   "
+                        << toCome.back() << "\n    type:          " << type << "\n    strike:        " << strike
+                        << "\n    calculated:    " << calculated << "\n    expected:      " << expected);
+            }
+        }
+    };
+    intrinsic(250, {today + 1}, {0.7, 0.8, 0.9, 1.1, 1.2, 1.3});
+    intrinsic(250, {today + 7}, {0.7, 0.8, 0.9, 1.1, 1.2, 1.3});
+    intrinsic(0, {today + 30, today + 60, today + 90, today + 120}, {1e-40, 1e40});
+
+    // Where the moment is infinite its formula gives a number all the same, a small one on the first three options
+    // below, and the bound on the fourth is 8.7e-6, above the accuracy: each has a time value, which has to be kept.
+    // The expected values are Lewis's integral on a characteristic function that small steps of the model's linear
+    // system give, without the closed form.
+    struct Row
+    {
+        Size past;
+        Integer toCome, every;
+        Real v0, kappa, theta, sigma, rho;
+        Option::Type type;
+        Real strike, expected;
+    };
+    const Row rows[] = {{2, 1, 365, 0.04, 0.1, 0.13, 0.6, 0.996, Option::Call, 1.2, 0.003380637800552},
+                        {0, 2, 90, 0.025, 1.0, 0.09, 0.2, -0.9, Option::Put, 0.8, 0.001264867901313},
+                        {0, 4, 90, 0.011, 0.9, 0.05, 0.4, -0.1, Option::Put, 0.8, 0.000794100983513},
+                        {0, 1, 365, 0.018, 0.3, 0.12, 0.1, 0.6, Option::Put, 0.5, 1.4365983e-08}};
+    const Real tolerance = 1e-11;
+    for (const Row& row : rows)
+    {
+        std::vector<Date> toCome;
+        for (Integer i = 1; i <= row.toCome; ++i)
+            toCome.push_back(today + i * row.every);
+        const Real calculated =
+            price(row.past, toCome, row.v0, row.kappa, row.theta, row.sigma, row.rho, row.type, row.strike);
+        BOOST_CHECK_MESSAGE(std::fabs(calculated - row.expected) <= tolerance,
+                            "failed to reproduce the price of an option with a time value"
+                                << std::setprecision(17) << "\n    past fixings:  " << row.past
+                                << "\n    to come:       " << row.toCome << "\n    sigma, rho:    " << row.sigma << ", "
+                                << row.rho << "\n    strike:        " << row.strike
+                                << "\n    calculated:    " << calculated << "\n    expected:      " << row.expected
+                                << "\n    tolerance:     " << tolerance);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHestonUnits)
 {
     BOOST_TEST_MESSAGE("Testing analytic discrete geometric Asians under Heston in other units of the spot...");
