@@ -430,6 +430,7 @@ nothing here builds them.
 | #398 | `ql/pricingengines/asian/analytic_discr_geom_av_price_heston.cpp` | Geometric averages under Heston's model struck at or below 0 are worth their discounted intrinsic value, where the engine gave NaN |
 | #397 | `ql/pricingengines/asian/analytic_discr_geom_av_price_heston.cpp` | Geometric averages under Heston's model that are nearly known, as in a daily average's last week, are priced at their discounted intrinsic value away from the money, where the engine refused them |
 | #895, #552, #942 | `ql/experimental/asian/analytic_cont_geom_av_price_heston.{hpp,cpp}` | Continuous geometric averages under Heston's model are priced to a stated accuracy; they were up to 3.7 off on a spot of 100, some of them below 0, and up to 24 off at a very small volatility of variance |
+| #955 | `ql/experimental/asian/analytic_cont_geom_av_price_heston.cpp` | A continuous geometric average under Heston's model that starts on another day than the risk-free curve is refused, where it was priced as if it started with it |
 
 ### New in this fork
 
