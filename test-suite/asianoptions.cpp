@@ -3095,6 +3095,40 @@ BOOST_AUTO_TEST_CASE(testAnalyticContinuousGeometricAveragePriceHestonBudget)
     QL_DEPRECATED_ENABLE_WARNING
 }
 
+BOOST_AUTO_TEST_CASE(testAnalyticContinuousGeometricAveragePriceHestonStartDate)
+{
+    BOOST_TEST_MESSAGE("Testing the start date of continuous geometric Asians under Heston...");
+
+    // The engine prices an averaging that starts on the risk-free curve's reference date, which can be a settlement
+    // date. It priced an option that names another start date as one of these, 53 % too high at the money where the
+    // averaging began half a year ago (#955).
+
+    const DayCounter dc = Actual365Fixed();
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0));
+    const auto payoff = ext::make_shared<PlainVanillaPayoff>(Option::Call, 100.0);
+    const auto exercise = ext::make_shared<EuropeanExercise>(today + 365);
+    for (const Date& reference : {today, today + 2})
+    {
+        const Handle<YieldTermStructure> rTS(flatRate(reference, 0.05, dc));
+        const Handle<YieldTermStructure> qTS(flatRate(reference, 0.01, dc));
+        const auto engine = ext::make_shared<AnalyticContinuousGeometricAveragePriceAsianHestonEngine>(
+            ext::make_shared<HestonProcess>(rTS, qTS, spot, 0.04, 1.15, 0.0348, 0.39, -0.64));
+        ContinuousAveragingAsianOption unnamed(Average::Geometric, payoff, exercise);
+        unnamed.setPricingEngine(engine);
+        ContinuousAveragingAsianOption named(Average::Geometric, reference, payoff, exercise);
+        named.setPricingEngine(engine);
+        BOOST_CHECK_EQUAL(named.NPV(), unnamed.NPV());
+        for (Integer days : {-180, -1, 1, 180})
+        {
+            ContinuousAveragingAsianOption other(Average::Geometric, reference + days, payoff, exercise);
+            other.setPricingEngine(engine);
+            BOOST_CHECK_EXCEPTION(other.NPV(), Error, ExpectedErrorMessage("the averaging must start on"));
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHeston)
 {
 
