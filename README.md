@@ -427,6 +427,7 @@ nothing here builds them.
 | #844 | `ql/math/` | The Student density has a value beyond 341 degrees of freedom, so the one-factor Student copulas do too; `Newton` and `Halley` go on from the estimate before a step that leaves the bracket, and `Halley` no longer stops next to a point where the derivative is 0; `BiCGstab` may converge on its last iteration; the flat interpolations' primitives are right outside their points; `DifferentialEvolution` refuses parameters without bounds, for which it had returned the start |
 | #819 | `ql/pricingengines/swaption/`, `ql/legacy/libormarketmodels/` | Three one-factor Gaussian swaption engines refuse an American exercise, which they priced as a Bermudan one on two dates, and `G2SwaptionEngine` and `LfmSwaptionEngine` any but a European one, which they priced as European |
 | #392 | `ql/pricingengines/asian/analytic_discr_geom_av_price_heston.cpp` | Geometric averages under Heston's model are priced to a stated accuracy; they were up to 2.84 off on a spot of 100, and some below 0 |
+| #398 | `ql/pricingengines/asian/analytic_discr_geom_av_price_heston.cpp` | Geometric averages under Heston's model struck at or below 0 are worth their discounted intrinsic value, where the engine gave NaN |
 
 ### New in this fork
 
