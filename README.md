@@ -428,6 +428,7 @@ nothing here builds them.
 | #819 | `ql/pricingengines/swaption/`, `ql/legacy/libormarketmodels/` | Three one-factor Gaussian swaption engines refuse an American exercise, which they priced as a Bermudan one on two dates, and `G2SwaptionEngine` and `LfmSwaptionEngine` any but a European one, which they priced as European |
 | #392 | `ql/pricingengines/asian/analytic_discr_geom_av_price_heston.cpp` | Geometric averages under Heston's model are priced to a stated accuracy; they were up to 2.84 off on a spot of 100, and some below 0 |
 | #398 | `ql/pricingengines/asian/analytic_discr_geom_av_price_heston.cpp` | Geometric averages under Heston's model struck at or below 0 are worth their discounted intrinsic value, where the engine gave NaN |
+| #397 | `ql/pricingengines/asian/analytic_discr_geom_av_price_heston.cpp` | Geometric averages under Heston's model that are nearly known, as in a daily average's last week, are priced at their discounted intrinsic value away from the money, where the engine refused them |
 
 ### New in this fork
 
