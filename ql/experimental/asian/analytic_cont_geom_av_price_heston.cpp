@@ -222,6 +222,11 @@ namespace QuantLib
         ext::shared_ptr<PlainVanillaPayoff> payoff = ext::dynamic_pointer_cast<PlainVanillaPayoff>(arguments_.payoff);
         QL_REQUIRE(payoff, "non-plain payoff given");
 
+        // the averaging that is priced here starts where the process does (#955)
+        QL_REQUIRE(arguments_.startDate == Date() || arguments_.startDate == riskFreeRate_->referenceDate(),
+                   "the averaging must start on the risk-free curve's reference date, "
+                       << riskFreeRate_->referenceDate() << ", not on " << arguments_.startDate);
+
         Real strike = payoff->strike();
         Date exercise = arguments_.exercise->lastDate();
 

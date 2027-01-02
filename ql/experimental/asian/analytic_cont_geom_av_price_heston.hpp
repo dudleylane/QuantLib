@@ -83,6 +83,9 @@ namespace QuantLib
         integral taken. So it is where a moment of the average bounds
         the time value by relativeAccuracy times the larger of F and K.
 
+        The averaging starts on the risk-free curve's reference date. An
+        option that names another start date is refused (#955).
+
         \ingroup asianengines
 
         \test
