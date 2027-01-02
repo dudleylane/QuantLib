@@ -433,13 +433,14 @@ namespace QuantLib
         /* Where the average is known, Phi(s) is F^s, and the integrand, with nothing random left, doesn't decay:
            where no fixing is to come after today, or the variance starts at 0 and stays there (v0 = 0, with
            theta or kappa 0). The integral is then min(F, K) exactly, so term2 is |F - K| / 2, which is |term1|,
-           and the price the discounted intrinsic value. */
+           and the price the discounted intrinsic value. At a strike at or below 0 it is that whatever the variance
+           (#398): the call is exercised on every path, so its value is F - K, and the put never is. */
         const bool averageKnown =
             (v0_ == 0.0 && (theta_ == 0.0 || kappa_ == 0.0)) ||
             std::all_of(fixingTimes.begin() + kStar, fixingTimes.end(), [](Time t) { return t == 0.0; });
         Real term2 = std::fabs(term1), U = 0.0;
         Size used = 0;
-        if (!averageKnown)
+        if (!averageKnown && adjustedStrike > 0.0)
         {
             /* The cut-off U. Beyond u the integrand's tail is at most K crit(u), crit(u) = u |Phi(1/2 + iu)| / (pi
                sqrt(K) (u^2 + 1/4)), where |Phi| doesn't rise past u; U is where crit falls to relativeAccuracy / 100.
