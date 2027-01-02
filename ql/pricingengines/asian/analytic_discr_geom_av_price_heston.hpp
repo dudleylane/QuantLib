@@ -29,9 +29,46 @@
 #include <ql/instruments/asianoption.hpp>
 #include <ql/processes/hestonprocess.hpp>
 #include <complex>
+#include <functional>
 
 namespace QuantLib
 {
+
+    namespace detail
+    {
+        //! what lewisIntegral() returns: the integral, where it was cut off and the evaluations it took
+        struct LewisIntegral
+        {
+            Real value = 0.0, cutoff = 0.0;
+            Size evaluations = 0;
+        };
+
+        /*! The integral that Lewis's form on Re s = 1/2 takes off the forward to price a call on A, undiscounted:
+
+            \f[
+            \frac{\sqrt{K}}{\pi} \int_0^\infty
+                \frac{\mathrm{Re}\left[\phi(u) e^{-iu \log K}\right]}{u^2 + 1/4} du,
+            \f]
+
+            with phi(u) the mean of A^(1/2 + iu), at a strike above 0. It is taken to relativeAccuracy times the larger
+            of the forward and the strike, the search for its cut-off starting from the one given, and refused where
+            that needs more than maxEvaluations evaluations.
+        */
+        LewisIntegral lewisIntegral(const std::function<std::complex<Real>(Real)>& phi,
+                                    Real forward,
+                                    Real strike,
+                                    Real cutoff,
+                                    Real relativeAccuracy,
+                                    Size maxEvaluations);
+
+        /*! Whether a moment of A bounds an option's time value by relativeAccuracy times the larger of the forward and
+            the strike. logMoment(p) is the logarithm of the mean of A^p, or infinity where A has no such moment.
+        */
+        bool negligibleTimeValue(const std::function<Real(Real)>& logMoment,
+                                 Real forward,
+                                 Real strike,
+                                 Real relativeAccuracy);
+    }
 
     //! Pricing engine for European discrete geometric average price Asian
     /*! This class implements a discrete geometric average price

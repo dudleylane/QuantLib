@@ -27,10 +27,10 @@
 
 #include <ql/exercise.hpp>
 #include <ql/instruments/asianoption.hpp>
-#include <ql/math/integrals/gaussianquadratures.hpp>
-#include <ql/math/integrals/simpsonintegral.hpp>
 #include <ql/processes/hestonprocess.hpp>
 #include <complex>
+#include <concepts>
+#include <utility>
 
 namespace QuantLib
 {
@@ -50,31 +50,85 @@ namespace QuantLib
 
         References:
 
-        Implements the analytical solution for continuous geometric Asian
-        options developed in "Pricing of geometric Asian options under
-        Heston's stochastic volatility model", B. Kim & I. S. Wee, Quantative
-        Finance 14:10, 1795-1809 (2014)
+        The joint transform of the average and the spot is that of
+        "Pricing of geometric Asian options under Heston's stochastic
+        volatility model", B. Kim & I. S. Wee, Quantative Finance 14:10,
+        1795-1809 (2014). The paper gives it as a series in powers of
+        the time to expiry, of which the engine took 50 terms until
+        #895: too few at a high volatility of variance or a long expiry.
+        Its exponent is now integrated from the model's own equations,
+        by Taylor steps whose length follows the solution, with no term
+        in 1/sigma^2 where the variance hardly moves (#552) and with the
+        logarithm on its branch.
+
+        The price comes from Lewis's form on Re s = 1/2,
+
+        \f[
+        C = F - \frac{\sqrt{K}}{\pi} \int_0^\infty
+            \frac{\mathrm{Re}\left[\Phi(1/2 + iu) e^{-iu \log K}\right]}{u^2 + 1/4} du,
+        \f]
+
+        with F the average's forward and K the strike, and puts by
+        parity, as AnalyticDiscreteGeometricAveragePriceAsianHestonEngine
+        takes it: the cut-off is where the integrand's tail bound falls
+        to relativeAccuracy / 100 of K, the range up to it is cut into
+        pieces no longer than a period of the integrand's oscillation,
+        and each is integrated by adaptive Gauss-Kronrod, to
+        relativeAccuracy times the larger of F and K in all. The price
+        is refused where that needs more than maxEvaluations evaluations
+        of the integrand, or more than 10 times as many Taylor steps.
+        Where the average is known, as where the option expires today or
+        the variance starts at 0 and stays there, and at a strike at or
+        below 0, the price is its discounted intrinsic value, with no
+        integral taken. So it is where a moment of the average bounds
+        the time value by relativeAccuracy times the larger of F and K.
 
         \ingroup asianengines
 
         \test
         - the correctness of the returned value is tested by reproducing
-              results in Table 1 and Table 4 of the paper
+              results in Table 1 and Table 4 of the paper, and prices
+              found by an integration of their own
 
         \todo handle seasoned options
     */
     class AnalyticContinuousGeometricAveragePriceAsianHestonEngine : public ContinuousAveragingAsianOption::engine
     {
       public:
-        explicit AnalyticContinuousGeometricAveragePriceAsianHestonEngine(ext::shared_ptr<HestonProcess> process,
-                                                                          Size summationCutoff = 50,
-                                                                          Real xiRightLimit = 100.0);
+        //! relativeAccuracy 1e-10 and maxEvaluations 100,000
+        explicit AnalyticContinuousGeometricAveragePriceAsianHestonEngine(ext::shared_ptr<HestonProcess> process);
+        /*! The integral is taken to relativeAccuracy times the larger of the average's forward and the strike, and cut
+            off where a bound on its tail falls to relativeAccuracy / 100 of the strike. The price is refused where that
+            needs more than maxEvaluations evaluations of the integrand, or more than 10 times as many Taylor steps.
+        */
+        AnalyticContinuousGeometricAveragePriceAsianHestonEngine(ext::shared_ptr<HestonProcess> process,
+                                                                 Real relativeAccuracy,
+                                                                 Size maxEvaluations);
+        /*! \deprecated No series is summed, and the integral's cut-off is found from its integrand, so both arguments
+                        are ignored. Use one of the other constructors.
+                        Deprecated after version 1.0.0.
+        */
+        template <std::integral Terms>
+        [[deprecated("No series is summed and the cut-off is found from the integrand; use another constructor")]]
+        AnalyticContinuousGeometricAveragePriceAsianHestonEngine(ext::shared_ptr<HestonProcess> process,
+                                                                 Terms /*summationCutoff*/,
+                                                                 Real /*xiRightLimit*/ = 100.0)
+        : AnalyticContinuousGeometricAveragePriceAsianHestonEngine(std::move(process))
+        {
+        }
         void calculate() const override;
 
-        // Phi, defined in eq (25). Must be public so the integrand can access it (Could
-        // use friend functions I think, but perhaps overkill?)
+        /*! Equation (25): the mean of exp(s Y + w log S(T)) seen from t, where Y is the integral of log S from t to T,
+            over T, and the spot and the variance at t are the process's own. Where s and w are real and that mean is
+            infinite, this returns infinity.
+        */
+        std::complex<Real> Phi(const std::complex<Real>& s, const std::complex<Real>& w, Real T, Real t = 0.0) const;
+        /*! \deprecated No series is summed, so its number of terms is ignored. Use the other overload.
+                        Deprecated after version 1.0.0.
+        */
+        [[deprecated("No series is summed; use the overload without cutoff")]]
         std::complex<Real>
-        Phi(const std::complex<Real>& s, const std::complex<Real>& w, Real T, Real t = 0.0, Size cutoff = 50) const;
+        Phi(const std::complex<Real>& s, const std::complex<Real>& w, Real T, Real t, Size cutoff) const;
 
       private:
         // Initial process params
@@ -85,45 +139,27 @@ namespace QuantLib
 
         ext::shared_ptr<HestonProcess> process_;
 
-        // Some intermediate calculation constant parameters
-        Real a1_, a2_;
-        mutable Real a3_ = 0.0, a4_ = 0.0, a5_ = 0.0;
+        // The integral's accuracy, relative to the larger of the forward and the strike, and its budget
+        Real relativeAccuracy_;
+        Size maxEvaluations_;
 
-        // A lookup table for the reuslts of f() to avoid repeated calls
-        mutable std::map<int, std::complex<Real>> fLookupTable_;
+        // What the risk-free rate less the dividend yield comes to from t to T, and the integral over the times between
+        // of what it comes to until then
+        struct Carry
+        {
+            Real toExpiry = 0.0, integral = 0.0;
+        };
 
-        // Cutoff parameters for summation (19), (20) and for integral (29)
-        Size summationCutoff_;
-        Real xiRightLimit_;
+        Carry carryTo(Time t, Time T) const;
 
-        // Integrator for equation (29)
-        GaussLegendreIntegration integrator_;
-
-        // Integrands
-        class Integrand;
-        class DcfIntegrand;
-
-        // Equations (13)
-        std::complex<Real> z1_f(const std::complex<Real>& s, const std::complex<Real>& w, Real T) const;
-        std::complex<Real> z2_f(const std::complex<Real>& s, const std::complex<Real>& w, Real T) const;
-        std::complex<Real> z3_f(const std::complex<Real>& s, const std::complex<Real>& w, Real T) const;
-        std::complex<Real> z4_f(const std::complex<Real>& s, const std::complex<Real>& w) const;
-
-        // Equations (19), (20)
-        std::pair<std::complex<Real>, std::complex<Real>> F_F_tilde(const std::complex<Real>& z1,
-                                                                    const std::complex<Real>& z2,
-                                                                    const std::complex<Real>& z3,
-                                                                    const std::complex<Real>& z4,
-                                                                    Real tau,
-                                                                    Size cutoff = 50) const;
-
-        // Equation (21)
-        std::complex<Real> f(const std::complex<Real>& z1,
-                             const std::complex<Real>& z2,
-                             const std::complex<Real>& z3,
-                             const std::complex<Real>& z4,
-                             int n,
-                             Real tau) const;
+        // The logarithm of Phi, on what carryTo() returns for the same times. It adds the steps it takes to steps, and
+        // is refused where they come to more than 10 times maxEvaluations.
+        std::complex<Real> logPhi(const std::complex<Real>& s,
+                                  const std::complex<Real>& w,
+                                  Time T,
+                                  Time t,
+                                  const Carry& carry,
+                                  Size& steps) const;
     };
 }
 

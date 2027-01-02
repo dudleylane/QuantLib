@@ -28,6 +28,8 @@
 #include <ql/experimental/asian/analytic_cont_geom_av_price_heston.hpp>
 #include <ql/experimental/exoticoptions/continuousarithmeticasianvecerengine.hpp>
 #include <ql/instruments/asianoption.hpp>
+#include <ql/math/integrals/gaussianquadratures.hpp>
+#include <ql/math/interpolations/backwardflatinterpolation.hpp>
 #include <ql/pricingengines/asian/analytic_cont_geom_av_price.hpp>
 #include <ql/pricingengines/asian/analytic_discr_geom_av_price.hpp>
 #include <ql/pricingengines/asian/analytic_discr_geom_av_price_heston.hpp>
@@ -42,10 +44,12 @@
 #include <ql/pricingengines/asian/mc_discr_geom_av_price_heston.hpp>
 #include <ql/pricingengines/asian/turnbullwakemanasianengine.hpp>
 #include <ql/pricingengines/blackformula.hpp>
+#include <ql/pricingengines/vanilla/analytichestonengine.hpp>
 #include <ql/termstructures/volatility/equityfx/blackconstantvol.hpp>
 #include <ql/termstructures/volatility/equityfx/blackvariancecurve.hpp>
 #include <ql/termstructures/volatility/equityfx/blackvariancesurface.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
+#include <ql/termstructures/yield/forwardcurve.hpp>
 #include <ql/termstructures/yield/zerocurve.hpp>
 #include <ql/time/calendars/nullcalendar.hpp>
 #include <ql/time/calendars/target.hpp>
@@ -2671,6 +2675,424 @@ BOOST_AUTO_TEST_CASE(testAnalyticContinuousGeometricAveragePriceHeston)
                            qRate->value(), rRate->value(), today, std::sqrt(v0), expected, calculated, tolerance);
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticContinuousGeometricAveragePriceHestonAccuracy)
+{
+    BOOST_TEST_MESSAGE("Testing the accuracy of analytic continuous geometric Asians under Heston...");
+
+    // The expected calls are Lewis's integral on the average's characteristic function, whose exponent comes from the
+    // model's Riccati equations by an adaptive Runge-Kutta method, and the forwards come from the same. The puts are
+    // theirs by parity. The engine summed 50 terms of a series for the exponent, took the principal logarithm of its
+    // sum and integrated up to 100 on 128 nodes (#895): it was up to 3.3 off on these rows, and had two calls below
+    // zero.
+
+    const DayCounter dc = Actual365Fixed();
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0));
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.05, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.0, dc));
+
+    struct Model
+    {
+        Real v0, kappa, theta, sigma, rho;
+    };
+    const Model first = {0.09, 1.15, 0.348, 0.39, -0.64}, second = {0.09, 2.0, 0.09, 1.0, -0.3},
+                third = {0.09, 1.15, 0.0348, 0.39, -0.64}, upward = {0.04, 0.3, 0.04, 1.0, 0.9},
+                downward = {0.09, 0.5, 0.09, 1.5, -0.9};
+    const struct
+    {
+        Model model;
+        Integer days;
+        Real strike, forward, call;
+    } cases[] = {
+        {third, 1, 95.0, 100.004797110122, 5.0041115728157},
+        {third, 1, 100.0, 100.004797110122, 0.363948950257152},
+        {third, 1, 105.0, 100.004797110122, 1.55911463012463e-09},
+        {third, 30, 110.0, 100.14610179662, 0.0335052945829254},
+        {upward, 365, 130.0, 102.081674021753, 0.819366324695834},
+        {downward, 365, 130.0, 102.018263421094, 0.00187322266382175},
+        {second, 548, 100.0, 102.744908753931, 8.780899560411},
+        {first, 1095, 100.0, 100.918844708787, 16.2894551178881},
+        {upward, 1825, 100.0, 109.050404185991, 7.74986486979692},
+        {downward, 1825, 130.0, 111.581745786658, 0.745869802272143},
+        {third, 3650, 70.0, 124.969428029765, 34.679277366192},
+        {third, 3650, 130.0, 124.969428029765, 9.78235870040112},
+        {upward, 3650, 130.0, 117.796312453372, 1.34049248167522},
+        {downward, 3650, 70.0, 124.628864540006, 35.9255315823103},
+    };
+
+    // a tenth of the accuracy that the engine is asked for on a spot of 100
+    const Real tolerance = 1e-9;
+    for (const auto& c : cases)
+    {
+        const Date expiry = today + c.days;
+        const auto engine =
+            ext::make_shared<AnalyticContinuousGeometricAveragePriceAsianHestonEngine>(ext::make_shared<HestonProcess>(
+                rTS, qTS, spot, c.model.v0, c.model.kappa, c.model.theta, c.model.sigma, c.model.rho));
+        for (Option::Type type : {Option::Call, Option::Put})
+        {
+            ContinuousAveragingAsianOption option(Average::Geometric,
+                                                  ext::make_shared<PlainVanillaPayoff>(type, c.strike),
+                                                  ext::make_shared<EuropeanExercise>(expiry));
+            option.setPricingEngine(engine);
+            const Real expected =
+                type == Option::Call ? c.call : c.call - rTS->discount(expiry) * (c.forward - c.strike);
+            const Real calculated = option.NPV();
+            BOOST_CHECK_MESSAGE(std::fabs(calculated - expected) <= tolerance,
+                                "failed to reproduce the price of a continuous geometric average"
+                                    << "\n    sigma, rho:    " << c.model.sigma << ", " << c.model.rho
+                                    << "\n    days:          " << c.days << "\n    type:          " << type
+                                    << "\n    strike:        " << c.strike << std::setprecision(15)
+                                    << "\n    calculated:    " << calculated << "\n    expected:      " << expected
+                                    << "\n    difference:    " << calculated - expected
+                                    << "\n    tolerance:     " << tolerance);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticContinuousGeometricAveragePriceHestonSmallSigma)
+{
+    BOOST_TEST_MESSAGE(
+        "Testing analytic continuous geometric Asians under Heston at small volatilities of variance...");
+
+    // Without a volatility of variance the variance runs along a fixed path and the average is lognormal, so the option
+    // is worth Black's formula. From there the price moves in proportion to rho sigma, by up to 23.3 of it over ten
+    // years. The engine's exponent had terms in 1 / sigma^2 that cancel (#552): at a sigma of 1e-8 prices were up to 54
+    // off, and at 0 they were NaN.
+
+    const DayCounter dc = Actual365Fixed();
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const Real s0 = 100.0, v0 = 0.04, theta = 0.09;
+    const Rate r = 0.05, q = 0.01;
+    const Handle<Quote> spot(ext::make_shared<SimpleQuote>(s0));
+    const Handle<YieldTermStructure> rTS(flatRate(today, r, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, q, dc));
+    const auto price = [&](Real kappa, Real sigma, Real rho, Real strike, const Date& expiry)
+    {
+        ContinuousAveragingAsianOption option(Average::Geometric,
+                                              ext::make_shared<PlainVanillaPayoff>(Option::Call, strike),
+                                              ext::make_shared<EuropeanExercise>(expiry));
+        option.setPricingEngine(ext::make_shared<AnalyticContinuousGeometricAveragePriceAsianHestonEngine>(
+            ext::make_shared<HestonProcess>(rTS, qTS, spot, v0, kappa, theta, sigma, rho)));
+        return option.NPV();
+    };
+
+    const GaussLegendreIntegration integral(32);
+    for (Integer days : {30, 3650})
+    {
+        const Date expiry = today + days;
+        const Time T = dc.yearFraction(today, expiry);
+        for (Real kappa : {0.0, 1.5})
+        {
+            // a variance that runs at the time t weighs (T - t) / T in the average's logarithm
+            const auto weighted = [&](Natural power)
+            {
+                return 0.5 * T *
+                       integral(
+                           [&](Real x)
+                           {
+                               const Time t = 0.5 * T * (1.0 + x);
+                               return std::pow((T - t) / T, Real(power)) *
+                                      (theta + (v0 - theta) * std::exp(-kappa * t));
+                           });
+            };
+            const Real variance = weighted(2);
+            const Real forward = s0 * std::exp(0.5 * ((r - q) * T - weighted(1) + variance));
+            for (Real strike : {80.0, 100.0, 120.0})
+            {
+                const Real expected =
+                    blackFormula(Option::Call, strike, forward, std::sqrt(variance), rTS->discount(expiry));
+                for (Real rho : {-0.7, 1.0})
+                {
+                    for (Real sigma : {0.0, 1e-12, 1e-8, 1e-6, 1e-4})
+                    {
+                        const Real calculated = price(kappa, sigma, rho, strike, expiry);
+                        const Real tolerance = 1e-10 + 25.0 * sigma;
+                        BOOST_CHECK_MESSAGE(std::fabs(calculated - expected) <= tolerance,
+                                            "failed to reproduce Black's formula at a small volatility of variance"
+                                                << "\n    days:          " << days << "\n    kappa:         " << kappa
+                                                << "\n    sigma, rho:    " << sigma << ", " << rho
+                                                << "\n    strike:        " << strike << std::setprecision(15)
+                                                << "\n    calculated:    " << calculated << "\n    expected:      "
+                                                << expected << "\n    difference:    " << calculated - expected
+                                                << "\n    tolerance:     " << tolerance);
+                    }
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticContinuousGeometricAveragePriceHestonIntrinsicValue)
+{
+    BOOST_TEST_MESSAGE("Testing analytic continuous geometric Asians under Heston worth their intrinsic value...");
+
+    // Where the average is known, at a strike at or below zero, and far from the forward, where a moment of the average
+    // shows the time value to be negligible, the option is worth its discounted intrinsic value. An average without
+    // variance was priced up to 0.29 off, an expiry today and a strike at or below zero gave NaN, and a put struck at
+    // 1e-40 was worth -31.
+
+    const DayCounter dc = Actual365Fixed();
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const Real s0 = 100.0;
+    const Rate r = 0.05, q = 0.01;
+    const Handle<Quote> spot(ext::make_shared<SimpleQuote>(s0));
+    const Handle<YieldTermStructure> rTS(flatRate(today, r, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, q, dc));
+    const auto price = [&](Real v0, Real kappa, Real theta, Option::Type type, Real strike, const Date& expiry)
+    {
+        ContinuousAveragingAsianOption option(Average::Geometric, ext::make_shared<PlainVanillaPayoff>(type, strike),
+                                              ext::make_shared<EuropeanExercise>(expiry));
+        option.setPricingEngine(ext::make_shared<AnalyticContinuousGeometricAveragePriceAsianHestonEngine>(
+            ext::make_shared<HestonProcess>(rTS, qTS, spot, v0, kappa, theta, 0.39, -0.64)));
+        return option.NPV();
+    };
+    const auto check =
+        [&](const std::string& why, Option::Type type, Real strike, const Date& expiry, Real forward, Real calculated)
+    {
+        const Real expected =
+            rTS->discount(expiry) * std::max(type == Option::Call ? forward - strike : strike - forward, 0.0);
+        BOOST_CHECK_MESSAGE(std::fabs(calculated - expected) <= 1e-12 * std::max(forward, std::fabs(strike)),
+                            "failed to price an option at its discounted intrinsic value"
+                                << "\n    why:           " << why << "\n    type:          " << type
+                                << "\n    strike:        " << strike << std::setprecision(15)
+                                << "\n    calculated:    " << calculated << "\n    expected:      " << expected);
+    };
+
+    const Date expiry = today + 1 * Years;
+    const Real certain = s0 * std::exp(0.5 * (r - q) * dc.yearFraction(today, expiry));
+    const auto forwardByParity = [&](Real v0, Real kappa, Real theta, const Date& last)
+    {
+        return 100.0 + (price(v0, kappa, theta, Option::Call, 100.0, last) -
+                        price(v0, kappa, theta, Option::Put, 100.0, last)) /
+                           rTS->discount(last);
+    };
+    const Real forward = forwardByParity(0.09, 1.15, 0.0348, expiry);
+    const Real forwardTomorrow = forwardByParity(1e-6, 1.15, 1e-6, today + 1);
+    for (Option::Type type : {Option::Call, Option::Put})
+    {
+        for (Real strike : {90.0, 100.0, 110.0})
+        {
+            check("v0 and theta 0", type, strike, expiry, certain, price(0.0, 1.15, 0.0, type, strike, expiry));
+            check("v0 and kappa 0", type, strike, expiry, certain, price(0.0, 0.0, 0.0348, type, strike, expiry));
+            // where today's events count, an option that expires today isn't expired
+            Settings::instance().includeReferenceDateEvents() = true;
+            check("expiring today", type, strike, today, s0, price(0.09, 1.15, 0.0348, type, strike, today));
+            Settings::instance().includeReferenceDateEvents() = false;
+        }
+        for (Real strike : {0.0, -1e-10, -10.0})
+            check("a strike at or below zero", type, strike, expiry, forward,
+                  price(0.09, 1.15, 0.0348, type, strike, expiry));
+        for (Real strike : {1e-40, 1e40})
+            check("a strike far from the forward", type, strike, expiry, forward,
+                  price(0.09, 1.15, 0.0348, type, strike, expiry));
+        // with so little variance the integrand hardly decays, and the integral would need more than its budget
+        for (Real strike : {50.0, 200.0})
+            check("a strike far from the forward for its variance", type, strike, today + 1, forwardTomorrow,
+                  price(1e-6, 1.15, 1e-6, type, strike, today + 1));
+    }
+
+    // Next to the forward it would take a moment of an order without limit to show that. The price goes on through it.
+    const Real atForward = price(0.09, 1.15, 0.0348, Option::Call, forward, expiry);
+    for (Real strike : {std::nextafter(forward, 0.0), std::nextafter(forward, 200.0), forward * (1.0 + 1e-13)})
+    {
+        const Real calculated = price(0.09, 1.15, 0.0348, Option::Call, strike, expiry);
+        BOOST_CHECK_MESSAGE(std::fabs(calculated - atForward) <= 1e-10,
+                            "the price jumps next to the forward" << std::setprecision(17)
+                                                                  << "\n    strike:            " << strike
+                                                                  << "\n    calculated:        " << calculated
+                                                                  << "\n    at the forward:    " << atForward);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticContinuousGeometricAveragePriceHestonPhi)
+{
+    BOOST_TEST_MESSAGE("Testing the joint transform of a continuous geometric average and the spot under Heston...");
+
+    // Phi(s, w, T, t) is the mean of exp(s Y + w log S(T)), Y the integral of log S from t to T over T. It is public,
+    // and has to work before the engine has priced anything (#942), when it gave 0.276 for the mean of 1.
+
+    const DayCounter dc = Actual365Fixed();
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const Real s0 = 100.0;
+    const Rate r = 0.05, q = 0.01;
+    const Handle<Quote> spot(ext::make_shared<SimpleQuote>(s0));
+    const Handle<YieldTermStructure> rTS(flatRate(today, r, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, q, dc));
+    const auto process = [&](Real v0, Real kappa, Real theta, Real sigma, Real rho)
+    { return ext::make_shared<HestonProcess>(rTS, qTS, spot, v0, kappa, theta, sigma, rho); };
+    using Engine = AnalyticContinuousGeometricAveragePriceAsianHestonEngine;
+    using Complex = std::complex<Real>;
+    const auto check = [](const std::string& what, const Complex& calculated, const Complex& expected, Real tolerance)
+    {
+        BOOST_CHECK_MESSAGE(std::abs(calculated - expected) <= tolerance * std::abs(expected),
+                            "failed to reproduce "
+                                << what << std::setprecision(15) << "\n    calculated:    " << calculated
+                                << "\n    expected:      " << expected << "\n    tolerance:     " << tolerance);
+    };
+
+    const auto heston = process(0.09, 1.15, 0.0348, 0.39, -0.64);
+    check("the mean of 1", Engine(heston).Phi(0.0, 0.0, 2.0), 1.0, 0.0);
+    check("the spot's forward", Engine(heston).Phi(0.0, 1.0, 2.0), s0 * std::exp((r - q) * 2.0), 1e-13);
+
+    // Without s it is the spot's own characteristic function. Without rho and with next to no kappa every other term of
+    // the series in the exponent is nothing.
+    for (const auto& p : {heston, process(0.09, 1e-20, 0.0348, 0.39, 0.0)})
+    {
+        const AnalyticHestonEngine plain(ext::make_shared<HestonModel>(p));
+        for (const Complex& w : {Complex(0.5, 3.0), Complex(0.2, -40.0), Complex(-0.3, 0.1)})
+            check("the spot's characteristic function", Engine(p).Phi(0.0, w, 2.0),
+                  std::exp(w * (std::log(s0) + (r - q) * 2.0)) * plain.chF(Complex(w.imag(), -w.real()), 2.0), 1e-12);
+    }
+
+    // on flat curves, seen from t it is what it is today on what is left of the time, with s in proportion
+    const Complex s(0.7, 9.0), w(0.2, -3.0);
+    check("the transform seen from a later time", Engine(heston).Phi(s, w, 2.0, 0.5),
+          Engine(heston).Phi(0.75 * s, w, 1.5), 1e-13);
+    check("the transform seen from the end", Engine(heston).Phi(s, w, 2.0, 2.0), std::exp(w * std::log(s0)), 1e-13);
+
+    // At a variance that stays as it is, log S moves as a Brownian motion of drift mu and variance v, and the exponent
+    // is normal.
+    const Real v = 0.04, mu = r - q - 0.5 * v;
+    for (Time t : {0.0, 0.5, 1.5})
+    {
+        const Time T = 2.0, x = T - t;
+        const Complex mean = s * (x / T * std::log(s0) + 0.5 * mu * x * x / T) + w * (std::log(s0) + mu * x);
+        const Complex variance = v * x * (s * s * x * x / (3.0 * T * T) + s * w * x / T + w * w);
+        check("the normal transform", Engine(process(v, 1.0, v, 0.0, 0.3)).Phi(s, w, T, t),
+              std::exp(mean + 0.5 * variance), 1e-12);
+    }
+
+    // The mean of S(T)^w becomes infinite at a time that has a closed form: with b = rho sigma w - kappa and
+    // D = b^2 - sigma^2 w (w - 1), at log((b + sqrt(D)) / (b - sqrt(D))) / sqrt(D) where D and b are above 0, at
+    // 2 atan2(sqrt(-D), b) / sqrt(-D) where D is below 0, and never elsewhere.
+    const struct
+    {
+        Real power, sigma, rho;
+    } powers[] = {{3.0, 1.0, 1.0}, {5.0, 0.3, 0.9}, {2.5, 1.0, -0.5}, {-3.0, 1.0, 0.3}};
+    for (const auto& c : powers)
+    {
+        const Real kappa = 0.5, b = c.rho * c.sigma * c.power - kappa,
+                   D = b * b - c.sigma * c.sigma * c.power * (c.power - 1.0), root = std::sqrt(std::fabs(D));
+        const Time last = D > 0.0 ? std::log((b + root) / (b - root)) / root : 2.0 * std::atan2(root, b) / root;
+        const Engine engine(process(0.04, kappa, 0.05, c.sigma, c.rho));
+        const Real before = engine.Phi(0.0, c.power, 0.999 * last).real();
+        const Real after = engine.Phi(0.0, c.power, 1.001 * last).real();
+        BOOST_CHECK_MESSAGE(std::isfinite(before) && std::isinf(after),
+                            "the mean of a power of the spot isn't finite before its last time and infinite after it"
+                                << "\n    power:         " << c.power << "\n    sigma, rho:    " << c.sigma << ", "
+                                << c.rho << "\n    last time:     " << last << "\n    before it:     " << before
+                                << "\n    after it:      " << after);
+    }
+
+    QL_DEPRECATED_DISABLE_WARNING
+    check("the transform with a number of terms", Engine(heston).Phi(s, w, 2.0, 0.5, 50),
+          Engine(heston).Phi(s, w, 2.0, 0.5), 0.0);
+    QL_DEPRECATED_ENABLE_WARNING
+
+    const std::vector<std::pair<Time, Time>> outside = {{0.0, 0.0}, {-1.0, 0.0}, {1.0, 1.5}, {1.0, -0.5}};
+    for (const auto& [T, t] : outside)
+        BOOST_CHECK_EXCEPTION(Engine(heston).Phi(s, w, T, t), Error, ExpectedErrorMessage("must lie between 0 and T"));
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticContinuousGeometricAveragePriceHestonCurves)
+{
+    BOOST_TEST_MESSAGE("Testing analytic continuous geometric Asians under Heston on curves that bend...");
+
+    // The average's forward takes the integral of what the rates come to until each time. On curves whose forward rates
+    // jump it is a sum over their pieces. The engine took one rule over the whole time to expiry, which left prices on
+    // these curves up to 1.2e-4 off.
+
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const Real s0 = 100.0, v = 0.04;
+    const Handle<Quote> spot(ext::make_shared<SimpleQuote>(s0));
+    const std::vector<Date> dates = {today, today + 40, today + 41, today + 200, today + 400};
+    const std::vector<Rate> risky = {0.01, 0.01, 3.0, 0.03, -0.02}, paid = {0.02, 0.02, 0.02, 0.06, 0.0};
+    for (const DayCounter& dc : {DayCounter(Actual365Fixed()), DayCounter(Actual360())})
+    {
+        const Handle<YieldTermStructure> rTS(
+            ext::make_shared<InterpolatedForwardCurve<BackwardFlat>>(dates, risky, dc));
+        const Handle<YieldTermStructure> qTS(ext::make_shared<InterpolatedForwardCurve<BackwardFlat>>(dates, paid, dc));
+        for (Integer days : {41, 120, 365})
+        {
+            const Date expiry = today + days;
+            const Time T = dc.yearFraction(today, expiry);
+            Real carry = 0.0, integral = 0.0;
+            for (Size i = 1; i < dates.size() && dates[i - 1] < expiry; ++i)
+            {
+                const Time dt = dc.yearFraction(dates[i - 1], std::min(dates[i], expiry));
+                integral += (carry + 0.5 * (risky[i] - paid[i]) * dt) * dt;
+                carry += (risky[i] - paid[i]) * dt;
+            }
+            // at a variance that stays as it is the average's logarithm has a variance of v T / 3
+            const Real forward = s0 * std::exp(integral / T - v * T / 4.0 + v * T / 6.0);
+            const Real expected =
+                blackFormula(Option::Call, 105.0, forward, std::sqrt(v * T / 3.0), rTS->discount(expiry));
+            ContinuousAveragingAsianOption option(Average::Geometric,
+                                                  ext::make_shared<PlainVanillaPayoff>(Option::Call, 105.0),
+                                                  ext::make_shared<EuropeanExercise>(expiry));
+            option.setPricingEngine(ext::make_shared<AnalyticContinuousGeometricAveragePriceAsianHestonEngine>(
+                ext::make_shared<HestonProcess>(rTS, qTS, spot, v, 1.0, v, 0.0, -0.5)));
+            const Real calculated = option.NPV();
+            BOOST_CHECK_MESSAGE(std::fabs(calculated - expected) <= 1e-10,
+                                "failed to reproduce the price on curves that bend"
+                                    << "\n    day counter:   " << dc.name() << "\n    days:          " << days
+                                    << std::setprecision(15) << "\n    calculated:    " << calculated
+                                    << "\n    expected:      " << expected);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(testAnalyticContinuousGeometricAveragePriceHestonBudget)
+{
+    BOOST_TEST_MESSAGE("Testing analytic continuous geometric Asians under Heston with a small budget...");
+
+    // What can't be priced to the accuracy asked within the budget is refused, and so are parameters that aren't finite
+    // numbers.
+
+    const DayCounter dc = Actual365Fixed();
+    const Date today(18, November, 2026);
+    Settings::instance().evaluationDate() = today;
+    const Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0));
+    const Handle<YieldTermStructure> rTS(flatRate(today, 0.05, dc));
+    const Handle<YieldTermStructure> qTS(flatRate(today, 0.0, dc));
+    const auto process = [&](Real kappa, Real sigma)
+    { return ext::make_shared<HestonProcess>(rTS, qTS, spot, 0.09, kappa, 0.09, sigma, -0.9); };
+    using Engine = AnalyticContinuousGeometricAveragePriceAsianHestonEngine;
+
+    ContinuousAveragingAsianOption option(Average::Geometric, ext::make_shared<PlainVanillaPayoff>(Option::Call, 130.0),
+                                          ext::make_shared<EuropeanExercise>(today + 1825));
+    const auto refused = [&](const ext::shared_ptr<Engine>& engine, const std::string& message)
+    {
+        option.setPricingEngine(engine);
+        BOOST_CHECK_EXCEPTION(option.NPV(), Error, ExpectedErrorMessage(message));
+    };
+    const auto downward = process(0.5, 1.5);
+    refused(ext::make_shared<Engine>(downward, 1e-10, 100), "maximum number of function evaluations exceeded");
+    refused(ext::make_shared<Engine>(downward, 1e-10, 400), "maximum number of steps exceeded: more than 4000");
+    refused(ext::make_shared<Engine>(downward, 1e-15, 100000), "is below what the integrator resolves");
+    refused(ext::make_shared<Engine>(process(0.5, std::numeric_limits<Real>::infinity())), "no step can be taken");
+    refused(ext::make_shared<Engine>(process(std::numeric_limits<Real>::quiet_NaN(), 1.5)),
+            "non-finite forward of the average");
+
+    option.setPricingEngine(ext::make_shared<Engine>(downward));
+    const Real expected = option.NPV();
+    BOOST_CHECK(option.result<Size>("evaluations") > 0 && option.result<Size>("steps") > 0);
+    option.setPricingEngine(ext::make_shared<Engine>(downward, 1e-10, 100000));
+    BOOST_CHECK_EQUAL(option.NPV(), expected);
+
+    QL_DEPRECATED_DISABLE_WARNING
+    option.setPricingEngine(ext::make_shared<Engine>(downward, 50));
+    BOOST_CHECK_EQUAL(option.NPV(), expected);
+    option.setPricingEngine(ext::make_shared<Engine>(downward, 50, 100));
+    BOOST_CHECK_EQUAL(option.NPV(), expected);
+    QL_DEPRECATED_ENABLE_WARNING
 }
 
 BOOST_AUTO_TEST_CASE(testAnalyticDiscreteGeometricAveragePriceHeston)
